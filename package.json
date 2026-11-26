@@ -1,0 +1,19 @@
+{
+  "name": "@zhexin/cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "workers/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "fmt": "oxfmt",
+    "lint": "oxlint"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "typescript": "^7.1.0-dev.20261130.1"
+  }
+}

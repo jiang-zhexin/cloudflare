@@ -1,0 +1,250 @@
+---
+import Icon from "@/assets/icons/favicon.svg";
+import GitHubIcon from "@/assets/icons/github.svg";
+import LockIcon from "@/assets/icons/lock.svg";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Layout from "@/layouts/Layout.astro";
+---
+
+<Layout title="登录 Zhexin Cloud">
+  <SiteHeader />
+  <main class="login-page">
+    <auth-login class="login-stack" callback-url="/" error-callback-url="/login">
+      <section class="login-card" aria-labelledby="login-title">
+        <Icon class="brand-mark" width={56} height={48} aria-hidden="true" />
+
+        <header class="login-heading">
+          <h1 id="login-title">登录 Zhexin Cloud</h1>
+          <p>使用你的 GitHub 账号继续。</p>
+        </header>
+
+        <button class="github-button" type="button" data-provider="github">
+          <GitHubIcon width={20} height={20} aria-hidden="true" />
+          使用 GitHub 登录
+        </button>
+
+        <p class="login-error" data-error role="alert" hidden></p>
+      </section>
+
+      <p class="login-footer">
+        <LockIcon width={15} height={15} aria-hidden="true" />
+        <span>由 Zhexin Cloud Auth 提供身份验证</span>
+      </p>
+    </auth-login>
+  </main>
+</Layout>
+
+<script>
+  import { authClient } from "@/lib/auth-client.ts";
+  import { resolveCallbackURL } from "@/lib/origins.ts";
+
+  function currentCallbackURL(fallback = "/") {
+    return resolveCallbackURL(new URLSearchParams(location.search).get("callbackURL"), fallback);
+  }
+
+  class AuthLogin extends HTMLElement {
+    #controller?: AbortController;
+
+    get #errorBox() {
+      return this.querySelector<HTMLElement>("[data-error]");
+    }
+
+    connectedCallback() {
+      this.#controller?.abort();
+      this.#controller = new AbortController();
+
+      if (new URLSearchParams(location.search).get("error")) {
+        this.#showError("登录未完成，请重试。");
+      }
+
+      this.addEventListener("click", (event) => void this.#onClick(event), {
+        signal: this.#controller.signal,
+      });
+    }
+
+    disconnectedCallback() {
+      this.#controller?.abort();
+    }
+
+    #showError(message: string) {
+      const box = this.#errorBox;
+      if (!box) return;
+      box.textContent = message;
+      box.hidden = false;
+    }
+
+    #clearError() {
+      const box = this.#errorBox;
+      if (!box) return;
+      box.hidden = true;
+      box.textContent = "";
+    }
+
+    async #onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLButtonElement>("button[data-provider]");
+      const provider = button?.dataset.provider;
+      if (!button || !provider || button.disabled) return;
+
+      button.disabled = true;
+      this.#clearError();
+
+      const fallbackCallbackURL = this.getAttribute("callback-url") || "/";
+      const callbackURL = currentCallbackURL(fallbackCallbackURL);
+      const baseErrorURL = this.getAttribute("error-callback-url") || "/login";
+      const errorCallbackURL =
+        callbackURL === fallbackCallbackURL
+          ? baseErrorURL
+          : `${baseErrorURL}?callbackURL=${encodeURIComponent(callbackURL)}`;
+
+      try {
+        const { error } = await authClient.signIn.social({
+          provider,
+          callbackURL,
+          errorCallbackURL,
+        });
+        if (error) {
+          this.#showError(error.message || "登录失败，请稍后重试。");
+          button.disabled = false;
+        }
+      } catch {
+        this.#showError("网络异常，请稍后重试。");
+        button.disabled = false;
+      }
+    }
+  }
+
+  customElements.define("auth-login", AuthLogin);
+
+  void authClient.getSession().then(({ data }) => {
+    if (data) location.replace(currentCallbackURL());
+  });
+</script>
+
+<style>
+  @property --login-glow-color {
+    syntax: "<color>";
+    inherits: false;
+    initial-value: transparent;
+  }
+
+  .login-page {
+    --login-glow-color: var(--accent-soft);
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    min-block-size: calc(100dvh - var(--topbar-height));
+    padding-block: 1rem calc(1rem + var(--topbar-height));
+    background: radial-gradient(
+      ellipse 24rem 19rem at center,
+      var(--login-glow-color),
+      transparent
+    );
+    transition: --login-glow-color var(--theme-transition, 0s);
+    font:
+      1rem / 1.5 system-ui,
+      sans-serif;
+  }
+
+  .login-stack {
+    inline-size: min(calc(100% - 2 * clamp(1rem, 3vw, 2rem)), 26rem);
+  }
+
+  .login-card {
+    display: grid;
+    justify-items: center;
+    gap: 1.125rem;
+    padding: clamp(1.5rem, 6vw, 2.25rem);
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--surface);
+    transition:
+      background-color var(--theme-transition, 0s),
+      border-color var(--theme-transition, 0s);
+    box-shadow:
+      0 0.75rem 2rem oklch(0.15 0.012 65 / 0.1),
+      0 0.125rem 0.375rem oklch(0.15 0.012 65 / 0.07);
+    text-align: center;
+  }
+
+  .brand-mark {
+    color: var(--accent-fg);
+  }
+
+  .brand-mark,
+  .login-heading p,
+  .login-footer {
+    transition: color var(--theme-transition, 0s);
+  }
+
+  .login-heading h1 {
+    margin: 0;
+    font-size: 1.625rem;
+    font-weight: 650;
+    line-height: 1.25;
+  }
+
+  .login-heading p {
+    margin: 0.5rem 0 0;
+    color: var(--fg-muted);
+    font-size: 0.9375rem;
+  }
+
+  .github-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.625rem;
+    inline-size: 100%;
+    min-block-size: 2.875rem;
+    margin-block-start: 0.5rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid transparent;
+    border-radius: 0.5rem;
+    background: var(--accent);
+    color: var(--accent-on);
+    cursor: pointer;
+    transition:
+      background-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s),
+      opacity var(--theme-transition, 0s);
+    font: inherit;
+    font-weight: 600;
+  }
+
+  .github-button:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .github-button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .github-button:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
+  .login-error {
+    margin: 0;
+    color: var(--danger-fg);
+    font-size: 0.875rem;
+  }
+
+  .github-button svg,
+  .login-footer svg {
+    flex: none;
+  }
+
+  .login-footer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    margin: 1.375rem 0 0;
+    color: var(--fg-muted);
+    font-size: 0.8125rem;
+    text-align: center;
+  }
+</style>
