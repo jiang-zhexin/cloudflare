@@ -247,7 +247,7 @@ import Layout from "@/layouts/Layout.astro";
     }
 
     async #load(signal: AbortSignal) {
-      let result: Awaited<ReturnType<typeof authClient.getSession>>;
+      let result: Awaited<ReturnType<typeof authClient.getSession<{}>>>;
       try {
         result = await authClient.getSession();
       } catch {
