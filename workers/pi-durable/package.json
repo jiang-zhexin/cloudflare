@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "astro": "astro",
-    "build": "cf build",
+    "build": "reylo migrate deploy && cf build",
     "check": "tsc -b --runExternalCode",
     "dev": "cf dev",
     "dev:init": "cf workers types && reylo migrate dev && cf d1 migrations apply bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0 --local --dir reylo/migrations",
-    "deploy": "cf deploy",
+    "deploy": "cf d1 migrations apply bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0 --dir reylo/migrations && cf deploy",
     "reylo": "reylo"
   },
   "dependencies": {

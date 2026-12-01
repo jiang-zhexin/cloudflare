@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "astro": "astro",
-    "build": "cf build",
+    "build": "reylo migrate deploy && cf build",
     "check": "tsc -b --runExternalCode",
     "db:schema": "auth generate --config ./auth.cli.ts --output ./reylo/schema.sql -y",
     "dev": "cf dev",
     "dev:init": "cf workers types && reylo migrate dev && cf d1 migrations apply 637c0a66-ffbd-47c0-94c1-4b67333f798c --local --dir reylo/migrations",
-    "deploy": "cf deploy",
+    "deploy": "cf d1 migrations apply 637c0a66-ffbd-47c0-94c1-4b67333f798c --dir reylo/migrations && cf deploy",
     "reylo": "reylo"
   },
   "dependencies": {
