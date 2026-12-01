@@ -1,0 +1,74 @@
+---
+import Icon from "@/assets/icons/favicon.svg";
+import ThemeSwitch from "@/components/ThemeSwitch.astro";
+
+interface Props {
+  compact?: boolean;
+}
+
+const { compact = false } = Astro.props;
+---
+
+<header class:list={["topbar", { compact }]}>
+  <div class="topbar-start">
+    <a class="brand" href="/" aria-label="Zhexin Cloud">
+      <Icon width={32} height={28} aria-hidden="true" />
+      <span class="brand-name">Zhexin Cloud</span>
+    </a>
+    <slot name="start" />
+  </div>
+  <div class="topbar-end">
+    <slot />
+    <ThemeSwitch />
+  </div>
+</header>
+
+<style>
+  :global(html) {
+    --topbar-height: 3.5rem;
+  }
+  .topbar,
+  .topbar-start,
+  .topbar-end,
+  .brand {
+    display: flex;
+    align-items: center;
+  }
+  .topbar {
+    justify-content: space-between;
+    gap: 0.75rem;
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    block-size: var(--topbar-height);
+    padding: 0.5rem clamp(1rem, 3vw, 2.5rem);
+    box-sizing: border-box;
+    background-color: var(--bg);
+    transition:
+      background-color var(--theme-transition, 0s),
+      border-color var(--theme-transition, 0s);
+  }
+  .topbar.compact {
+    padding-inline: clamp(0.75rem, 2vw, 1.25rem);
+  }
+  .topbar-start,
+  .topbar-end {
+    gap: 0.65rem;
+    min-inline-size: 0;
+  }
+  .brand {
+    flex: none;
+    gap: 0.45rem;
+    color: inherit;
+    text-decoration: none;
+    font:
+      650 1.2rem/1.6 system-ui,
+      sans-serif;
+    letter-spacing: -0.04em;
+  }
+  @media (max-width: 48rem) {
+    .topbar.compact .brand-name {
+      display: none;
+    }
+  }
+</style>

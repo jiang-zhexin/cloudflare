@@ -1,0 +1,1342 @@
+---
+import ArrowLeftIcon from "@/assets/icons/arrow-left.svg";
+import PlusIcon from "@/assets/icons/plus.svg";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Layout from "@/layouts/Layout.astro";
+---
+
+<Layout title="项目设置 · Zhexin Cloud">
+  <div class="dashboard">
+    <SiteHeader />
+
+    <main>
+      <p class="eyebrow" lang="en">
+        Project settings
+      </p>
+      <h1 data-page-title>项目设置</h1>
+      <p class="intro">配置项目的默认模型、System Prompt、API 凭证授权与协作成员。</p>
+      <noscript>请启用 JavaScript 以管理项目设置。</noscript>
+
+      <p class="global-status" data-global-status role="status">
+        正在加载项目设置…
+      </p>
+
+      <project-settings class="workspace" hidden>
+        <nav aria-label="项目设置目录">
+          <a class="nav-back" data-back-chat href="/">
+            <ArrowLeftIcon width={14} height={14} aria-hidden="true" />
+            返回对话
+          </a>
+          <a href="#general">基本信息</a>
+          <a href="#model">模型与提示词</a>
+          <a href="#credentials">凭证授权</a>
+          <a href="#members">协作成员</a>
+          <a href="#danger">危险操作</a>
+        </nav>
+
+        <div class="cards">
+          <section class="card" id="general">
+            <h2>基本信息</h2>
+            <p class="readonly-hint" data-owner-note hidden>
+              你当前是项目协作成员（Member），仅项目 Owner 可以修改项目配置。
+            </p>
+            <form class="stack-form" data-rename-form>
+              <div class="field">
+                <label for="project-name-input">项目名称</label>
+                <input id="project-name-input" name="name" type="text" maxlength="100" required />
+              </div>
+              <div class="form-footer">
+                <span class="inline-status" data-rename-status role="status"></span>
+                <button type="submit" class="primary" data-owner-only>
+                  保存名称
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card" id="model">
+            <h2>模型与提示词</h2>
+            <form class="stack-form" data-agent-form>
+              <div class="field">
+                <label for="default-model-select">默认模型</label>
+                <select id="default-model-select" name="defaultModel"></select>
+              </div>
+              <div class="field">
+                <label for="system-prompt-input">System Prompt</label>
+                <textarea
+                  id="system-prompt-input"
+                  name="systemPrompt"
+                  rows="4"
+                  maxlength="20000"
+                  placeholder="留空则使用默认助手提示词…"
+                ></textarea>
+              </div>
+              <div class="form-footer">
+                <span class="inline-status" data-agent-status role="status"></span>
+                <button type="submit" class="primary" data-owner-only>
+                  保存配置
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card" id="credentials">
+            <div class="card-head">
+              <div>
+                <h2>凭证授权</h2>
+                <p>从你名下的 API 凭证中选择授权给本项目使用。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                data-bind-cred-trigger
+                popovertarget="bind-credential-dialog"
+                aria-label="授权凭证"
+                title="授权凭证"
+                hidden
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+            <p class="section-status" data-creds-status role="status"></p>
+            <ul class="item-list" data-provider-bindings></ul>
+
+            <template data-provider-binding-template>
+              <li class="row item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <strong data-binding-name></strong>
+                    <span class="badge neutral" data-provider-label></span>
+                  </div>
+                  <p data-binding-detail></p>
+                </div>
+                <button type="button" class="danger-btn" data-action="unbind-credential" hidden>
+                  解绑
+                </button>
+              </li>
+            </template>
+          </section>
+
+          <section class="card" id="members">
+            <div class="card-head">
+              <div>
+                <h2>协作成员</h2>
+                <p>成员可以加入本项目的实时对话并共享已授权的模型凭证。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                data-add-member-trigger
+                popovertarget="add-member-dialog"
+                aria-label="添加协作成员"
+                title="添加协作成员"
+                hidden
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+            <p class="section-status" data-members-status role="status"></p>
+            <ul class="item-list" data-member-list></ul>
+
+            <template data-member-template>
+              <li class="row item">
+                <div class="identity">
+                  <span class="avatar" aria-hidden="true">
+                    <span data-avatar-fallback></span>
+                    <img
+                      class="avatar-image"
+                      data-avatar-image
+                      alt=""
+                      width="36"
+                      height="36"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                      hidden
+                    />
+                  </span>
+                  <div>
+                    <div class="item-title">
+                      <strong data-member-name></strong>
+                      <span class="badge" data-member-role></span>
+                    </div>
+                    <p data-member-email></p>
+                  </div>
+                </div>
+                <button type="button" class="danger-btn" data-action="remove-member" hidden>
+                  移除
+                </button>
+              </li>
+            </template>
+          </section>
+
+          <section class="card danger" id="danger">
+            <h2>危险操作</h2>
+            <div class="row">
+              <div>
+                <strong>删除此项目</strong>
+                <p>将永久删除本项目的所有对话历史与设置，但不会删除你名下的 API 凭证。</p>
+              </div>
+              <button type="button" data-action="delete-project" data-owner-only>
+                删除项目
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <dialog
+          id="bind-credential-dialog"
+          popover="auto"
+          data-bind-credential-dialog
+          aria-labelledby="bind-cred-title"
+        >
+          <h1 id="bind-cred-title" class="dialog-title">
+            授权 API 凭证
+          </h1>
+          <form class="dialog-form" data-bind-credential-form>
+            <div class="field" data-bind-select-field>
+              <label for="bind-cred-select">选择你的凭证</label>
+              <select id="bind-cred-select" name="credentialId" required></select>
+            </div>
+            <p class="dialog-body" data-bind-empty-hint hidden>
+              你尚未添加任何 API 凭证，请先前往工作台添加后再授权给此项目。
+            </p>
+            <p class="dialog-helper">
+              <a class="text-link" href="/#credentials">
+                前往工作台管理我的凭证 →
+              </a>
+            </p>
+            <p class="dialog-error" data-bind-cred-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                popovertarget="bind-credential-dialog"
+                popovertargetaction="hide"
+              >
+                取消
+              </button>
+              <button type="submit" class="primary" data-bind-submit-btn>
+                授权
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="add-member-dialog"
+          popover="auto"
+          data-add-member-dialog
+          aria-labelledby="add-member-title"
+        >
+          <h1 id="add-member-title" class="dialog-title">
+            添加协作成员
+          </h1>
+          <form class="dialog-form" data-add-member-form>
+            <div class="field">
+              <label for="member-user-id">成员 User ID</label>
+              <input
+                id="member-user-id"
+                name="userId"
+                type="text"
+                placeholder="输入对方的 User ID…"
+                maxlength="128"
+                required
+              />
+            </div>
+            <p class="dialog-error" data-add-member-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button type="button" popovertarget="add-member-dialog" popovertargetaction="hide">
+                取消
+              </button>
+              <button type="submit" class="primary">
+                添加成员
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="delete-project-dialog"
+          popover="auto"
+          data-delete-project-dialog
+          aria-labelledby="delete-project-title"
+        >
+          <h1 id="delete-project-title" class="dialog-title">
+            确认删除此项目？
+          </h1>
+          <p class="dialog-body" data-delete-project-copy></p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              popovertarget="delete-project-dialog"
+              popovertargetaction="hide"
+              autofocus
+            >
+              取消
+            </button>
+            <button type="button" class="danger-btn" data-action="confirm-delete-project">
+              永久删除
+            </button>
+          </div>
+        </dialog>
+      </project-settings>
+    </main>
+  </div>
+</Layout>
+
+<script>
+  import {
+    apiClient,
+    ApiError,
+    UnauthorizedError,
+    type ModelRef,
+    type ProjectDetail,
+    type ProviderCatalogItem,
+    type UserCredential,
+  } from "@/client/api.ts";
+  import { formatDateTime, parseAvatarUrl } from "@/client/config.ts";
+
+  const MODEL_VALUE_SEP = "::";
+
+  function encodeModel(provider: string, modelId: string): string {
+    return `${provider}${MODEL_VALUE_SEP}${modelId}`;
+  }
+
+  function decodeModel(value: string): ModelRef | null {
+    const idx = value.indexOf(MODEL_VALUE_SEP);
+    if (idx <= 0) return null;
+    return {
+      provider: value.slice(0, idx) as ModelRef["provider"],
+      modelId: value.slice(idx + MODEL_VALUE_SEP.length),
+    };
+  }
+
+  class ProjectSettings extends HTMLElement {
+    #controller?: AbortController;
+    #projectId = "";
+    #detail: ProjectDetail | null = null;
+    #providers: readonly ProviderCatalogItem[] = [];
+    #userCredentials: UserCredential[] = [];
+
+    get #isOwner() {
+      return this.#detail?.project.role === "owner";
+    }
+    get #globalStatus() {
+      return document.querySelector<HTMLElement>("[data-global-status]");
+    }
+    get #pageTitle() {
+      return document.querySelector<HTMLElement>("[data-page-title]");
+    }
+    get #backChatLink() {
+      return document.querySelector<HTMLAnchorElement>("[data-back-chat]");
+    }
+    get #ownerNote() {
+      return this.querySelector<HTMLElement>("[data-owner-note]");
+    }
+    get #renameForm() {
+      return this.querySelector<HTMLFormElement>("[data-rename-form]");
+    }
+    get #renameStatus() {
+      return this.querySelector<HTMLElement>("[data-rename-status]");
+    }
+    get #agentForm() {
+      return this.querySelector<HTMLFormElement>("[data-agent-form]");
+    }
+    get #agentStatus() {
+      return this.querySelector<HTMLElement>("[data-agent-status]");
+    }
+    get #defaultModelSelect() {
+      return this.querySelector("#default-model-select") as HTMLSelectElement | null;
+    }
+    get #systemPromptInput() {
+      return this.querySelector<HTMLTextAreaElement>("#system-prompt-input");
+    }
+    get #providerBindingsList() {
+      return this.querySelector<HTMLUListElement>("[data-provider-bindings]");
+    }
+    get #providerBindingTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-provider-binding-template]");
+    }
+    get #credsStatus() {
+      return this.querySelector<HTMLElement>("[data-creds-status]");
+    }
+    get #bindCredTrigger() {
+      return this.querySelector<HTMLButtonElement>("[data-bind-cred-trigger]");
+    }
+    get #bindCredDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-bind-credential-dialog]");
+    }
+    get #bindCredForm() {
+      return this.querySelector<HTMLFormElement>("[data-bind-credential-form]");
+    }
+    get #bindCredSelect() {
+      return this.querySelector("#bind-cred-select") as HTMLSelectElement | null;
+    }
+    get #bindSelectField() {
+      return this.querySelector<HTMLElement>("[data-bind-select-field]");
+    }
+    get #bindEmptyHint() {
+      return this.querySelector<HTMLElement>("[data-bind-empty-hint]");
+    }
+    get #bindSubmitBtn() {
+      return this.querySelector<HTMLButtonElement>("[data-bind-submit-btn]");
+    }
+    get #bindCredError() {
+      return this.querySelector<HTMLElement>("[data-bind-cred-error]");
+    }
+    get #addMemberTrigger() {
+      return this.querySelector<HTMLButtonElement>("[data-add-member-trigger]");
+    }
+    get #addMemberDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-add-member-dialog]");
+    }
+    get #addMemberForm() {
+      return this.querySelector<HTMLFormElement>("[data-add-member-form]");
+    }
+    get #addMemberError() {
+      return this.querySelector<HTMLElement>("[data-add-member-error]");
+    }
+    get #membersStatus() {
+      return this.querySelector<HTMLElement>("[data-members-status]");
+    }
+    get #memberList() {
+      return this.querySelector<HTMLUListElement>("[data-member-list]");
+    }
+    get #memberTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-member-template]");
+    }
+    get #deleteDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-delete-project-dialog]");
+    }
+    get #deleteCopy() {
+      return this.querySelector<HTMLElement>("[data-delete-project-copy]");
+    }
+
+    connectedCallback() {
+      this.#controller?.abort();
+      this.#controller = new AbortController();
+      const { signal } = this.#controller;
+
+      const projectId = new URLSearchParams(location.search).get("id")?.trim() ?? "";
+      if (!projectId) {
+        this.#setGlobalStatus("缺少项目 ID，请从工作台选择项目进入。");
+        return;
+      }
+      this.#projectId = projectId;
+      if (this.#backChatLink) {
+        this.#backChatLink.href = `/project?id=${encodeURIComponent(projectId)}`;
+      }
+
+      this.#renameForm?.addEventListener("submit", (event) => void this.#onRename(event), {
+        signal,
+      });
+      this.#agentForm?.addEventListener("submit", (event) => void this.#onSaveAgent(event), {
+        signal,
+      });
+      this.#bindCredForm?.addEventListener(
+        "submit",
+        (event) => void this.#onBindCredential(event),
+        {
+          signal,
+        },
+      );
+      this.#addMemberForm?.addEventListener("submit", (event) => void this.#onAddMember(event), {
+        signal,
+      });
+      this.#bindCredDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if (this.#bindCredError) {
+            this.#bindCredError.hidden = true;
+            this.#bindCredError.textContent = "";
+          }
+          if ((event as ToggleEvent).newState === "open") {
+            this.#renderBindCredentialOptions();
+            this.#bindCredSelect?.focus();
+          }
+        },
+        { signal },
+      );
+      this.#addMemberDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if (this.#addMemberError) {
+            this.#addMemberError.hidden = true;
+            this.#addMemberError.textContent = "";
+          }
+          if ((event as ToggleEvent).newState === "open") {
+            this.#addMemberForm?.querySelector<HTMLInputElement>("#member-user-id")?.focus();
+          }
+        },
+        { signal },
+      );
+      this.addEventListener("click", (event) => void this.#onClick(event), { signal });
+
+      void this.#load(signal);
+    }
+
+    disconnectedCallback() {
+      this.#controller?.abort();
+    }
+
+    #setGlobalStatus(message: string) {
+      const el = this.#globalStatus;
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = message.length === 0;
+    }
+
+    async #load(signal: AbortSignal) {
+      try {
+        const [detail, providersRes, credsRes] = await Promise.all([
+          apiClient.getProject(this.#projectId, signal),
+          apiClient.listProviders(signal),
+          apiClient.listCredentials(signal),
+        ]);
+        if (signal.aborted) return;
+
+        this.#detail = detail;
+        this.#providers = providersRes.providers;
+        this.#userCredentials = credsRes.credentials;
+
+        this.#renderAll(signal);
+        this.#setGlobalStatus("");
+        this.hidden = false;
+      } catch (error) {
+        if (signal.aborted || error instanceof UnauthorizedError) return;
+        this.#setGlobalStatus(
+          error instanceof ApiError ? error.message : "加载项目设置失败，请刷新重试。",
+        );
+      }
+    }
+
+    #renderAll(signal: AbortSignal) {
+      const detail = this.#detail;
+      if (!detail) return;
+
+      document.title = `设置 · ${detail.project.name} · Zhexin Cloud`;
+      if (this.#pageTitle) this.#pageTitle.textContent = `${detail.project.name} · 设置`;
+      if (this.#ownerNote) this.#ownerNote.hidden = this.#isOwner;
+
+      const nameInput = this.querySelector<HTMLInputElement>("#project-name-input");
+      if (nameInput) {
+        nameInput.value = detail.project.name;
+        nameInput.disabled = !this.#isOwner;
+      }
+
+      if (this.#systemPromptInput) {
+        this.#systemPromptInput.value = detail.settings.systemPrompt ?? "";
+        this.#systemPromptInput.disabled = !this.#isOwner;
+      }
+
+      for (const el of this.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+        "[data-owner-only]",
+      )) {
+        el.disabled = !this.#isOwner;
+      }
+      if (this.#bindCredTrigger) {
+        this.#bindCredTrigger.hidden = !this.#isOwner;
+      }
+      if (this.#addMemberTrigger) {
+        this.#addMemberTrigger.hidden = !this.#isOwner;
+      }
+
+      this.#renderModelSelect();
+      this.#renderProviderBindings();
+      this.#renderBindCredentialOptions();
+      this.#renderMembers(signal);
+    }
+
+    #renderModelSelect() {
+      const select = this.#defaultModelSelect;
+      const detail = this.#detail;
+      if (!select || !detail) return;
+
+      const boundProviders = new Set(detail.credentials.map((c) => c.provider));
+      const availableProviders = this.#providers.filter((provider) =>
+        boundProviders.has(provider.id),
+      );
+
+      const noneOption = document.createElement("option");
+      noneOption.value = "";
+      noneOption.textContent =
+        availableProviders.length === 0 ? "暂无可用模型（请先在下方授权凭证）" : "未设置默认模型";
+
+      const items: (HTMLOptionElement | HTMLOptGroupElement)[] = [noneOption];
+      for (const provider of availableProviders) {
+        const group = document.createElement("optgroup");
+        group.label = provider.name;
+        for (const model of provider.models) {
+          const opt = document.createElement("option");
+          opt.value = encodeModel(provider.id, model.id);
+          opt.textContent = model.name;
+          group.appendChild(opt);
+        }
+        items.push(group);
+      }
+
+      select.replaceChildren(...items);
+      select.disabled = !this.#isOwner || availableProviders.length === 0;
+      const current = detail.settings.defaultModel;
+      const encoded = current ? encodeModel(current.provider, current.modelId) : "";
+      const hasOption =
+        encoded.length > 0 && Array.from(select.options).some((opt) => opt.value === encoded);
+      select.value = hasOption ? encoded : "";
+    }
+
+    #providerName(providerId: string): string {
+      return this.#providers.find((p) => p.id === providerId)?.name ?? providerId;
+    }
+
+    #renderBindCredentialOptions() {
+      const select = this.#bindCredSelect;
+      const selectField = this.#bindSelectField;
+      const emptyHint = this.#bindEmptyHint;
+      const submitBtn = this.#bindSubmitBtn;
+      if (!select) return;
+
+      const hasCreds = this.#userCredentials.length > 0;
+      if (selectField) selectField.hidden = !hasCreds;
+      if (emptyHint) emptyHint.hidden = hasCreds;
+      if (submitBtn) submitBtn.hidden = !hasCreds;
+      if (!hasCreds) {
+        select.replaceChildren();
+        return;
+      }
+
+      const boundIds = new Set((this.#detail?.credentials ?? []).map((item) => item.credentialId));
+      const groups: HTMLOptGroupElement[] = [];
+      for (const provider of this.#providers) {
+        const creds = this.#userCredentials.filter((cred) => cred.provider === provider.id);
+        if (creds.length === 0) continue;
+        const group = document.createElement("optgroup");
+        group.label = provider.name;
+        for (const cred of creds) {
+          const opt = document.createElement("option");
+          opt.value = cred.id;
+          opt.textContent = boundIds.has(cred.id)
+            ? `${cred.name} (${cred.hint}) · 已授权`
+            : `${cred.name} (${cred.hint})`;
+          group.appendChild(opt);
+        }
+        groups.push(group);
+      }
+      select.replaceChildren(...groups);
+    }
+
+    #renderProviderBindings() {
+      const list = this.#providerBindingsList;
+      const template = this.#providerBindingTemplate;
+      const detail = this.#detail;
+      if (!list || !template || !detail) return;
+
+      const nodes = detail.credentials.map((bound) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const nameEl = fragment.querySelector<HTMLElement>("[data-binding-name]");
+        const labelEl = fragment.querySelector<HTMLElement>("[data-provider-label]");
+        const detailEl = fragment.querySelector<HTMLElement>("[data-binding-detail]");
+        const unbindBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="unbind-credential"]',
+        );
+
+        if (nameEl) nameEl.textContent = bound.name;
+        if (labelEl) labelEl.textContent = this.#providerName(bound.provider);
+        if (detailEl) {
+          detailEl.textContent = `${bound.hint} · 授权于 ${formatDateTime(bound.createdAt)}`;
+        }
+        if (unbindBtn) {
+          unbindBtn.dataset.providerId = bound.provider;
+          unbindBtn.hidden = !this.#isOwner;
+        }
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+      if (this.#credsStatus) {
+        this.#credsStatus.textContent =
+          detail.credentials.length === 0
+            ? this.#isOwner
+              ? "暂未授权任何模型凭证，点击右上角 + 添加授权。"
+              : "该项目暂未授权任何模型凭证。"
+            : "";
+      }
+    }
+
+    #renderMembers(signal: AbortSignal) {
+      const list = this.#memberList;
+      const template = this.#memberTemplate;
+      const detail = this.#detail;
+      if (!list || !template || !detail) return;
+
+      const nodes = detail.members.map((member) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const nameEl = fragment.querySelector<HTMLElement>("[data-member-name]");
+        const roleEl = fragment.querySelector<HTMLElement>("[data-member-role]");
+        const emailEl = fragment.querySelector<HTMLElement>("[data-member-email]");
+        const fallback = fragment.querySelector<HTMLElement>("[data-avatar-fallback]");
+        const img = fragment.querySelector<HTMLImageElement>("[data-avatar-image]");
+        const removeBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="remove-member"]',
+        );
+
+        const displayName = member.name || member.userId;
+        if (nameEl) nameEl.textContent = displayName;
+        if (roleEl) {
+          const isOwner = member.role === "owner";
+          roleEl.textContent = isOwner ? "Owner" : "Member";
+          if (!isOwner) roleEl.classList.add("neutral");
+        }
+        if (emailEl) {
+          emailEl.textContent = [
+            member.email ?? member.userId,
+            `加入于 ${formatDateTime(member.joinedAt)}`,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        }
+
+        if (fallback) {
+          fallback.textContent = [...displayName.trim()][0]?.toUpperCase() ?? "?";
+        }
+        const safeAvatar = parseAvatarUrl(member.image);
+        if (img && safeAvatar) {
+          img.addEventListener(
+            "load",
+            () => {
+              if (fallback) fallback.hidden = true;
+              img.hidden = false;
+            },
+            { once: true, signal },
+          );
+          img.src = safeAvatar;
+          if (img.complete && img.naturalWidth > 0) {
+            if (fallback) fallback.hidden = true;
+            img.hidden = false;
+          }
+        }
+
+        if (removeBtn && this.#isOwner && member.role !== "owner") {
+          removeBtn.hidden = false;
+          removeBtn.dataset.userId = member.userId;
+        }
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+    }
+
+    async #onRename(event: SubmitEvent) {
+      event.preventDefault();
+      if (!this.#isOwner || !this.#renameForm) return;
+      const name = String(new FormData(this.#renameForm).get("name") ?? "").trim();
+      if (!name) return;
+
+      const btn = this.#renameForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      if (this.#renameStatus) this.#renameStatus.textContent = "";
+
+      try {
+        const { project } = await apiClient.renameProject(this.#projectId, name);
+        if (this.#detail) {
+          this.#detail = {
+            ...this.#detail,
+            project: {
+              ...this.#detail.project,
+              name: project.name,
+              updated_at: project.updated_at,
+            },
+          };
+          if (this.#pageTitle) this.#pageTitle.textContent = `${project.name} · 设置`;
+          document.title = `设置 · ${project.name} · Zhexin Cloud`;
+        }
+        if (this.#renameStatus) this.#renameStatus.textContent = "已保存。";
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#renameStatus) {
+          this.#renameStatus.textContent =
+            error instanceof ApiError ? error.message : "保存失败，请重试。";
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async #onSaveAgent(event: SubmitEvent) {
+      event.preventDefault();
+      if (!this.#isOwner || !this.#agentForm) return;
+
+      const formData = new FormData(this.#agentForm);
+      const rawModel = String(formData.get("defaultModel") ?? "");
+      const defaultModel = rawModel ? decodeModel(rawModel) : null;
+      const rawPrompt = String(formData.get("systemPrompt") ?? "");
+      const systemPrompt = rawPrompt.trim().length > 0 ? rawPrompt : null;
+
+      const btn = this.#agentForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      if (this.#agentStatus) this.#agentStatus.textContent = "";
+
+      try {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          defaultModel,
+          systemPrompt,
+        });
+        if (this.#detail) {
+          this.#detail = { ...this.#detail, settings };
+        }
+        if (this.#agentStatus) this.#agentStatus.textContent = "配置已保存。";
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#agentStatus) {
+          this.#agentStatus.textContent =
+            error instanceof ApiError ? error.message : "保存配置失败，请重试。";
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async #onBindCredential(event: SubmitEvent) {
+      event.preventDefault();
+      if (!this.#isOwner || !this.#bindCredForm) return;
+      const credentialId = String(new FormData(this.#bindCredForm).get("credentialId") ?? "");
+      const selected = this.#userCredentials.find((cred) => cred.id === credentialId);
+      if (!selected) return;
+
+      const btn = this.#bindSubmitBtn;
+      if (btn) btn.disabled = true;
+      if (this.#bindCredError) this.#bindCredError.hidden = true;
+
+      try {
+        const { credential } = await apiClient.bindProjectCredential(
+          this.#projectId,
+          selected.provider,
+          selected.id,
+        );
+        if (this.#detail) {
+          const others = this.#detail.credentials.filter((c) => c.provider !== selected.provider);
+          this.#detail = { ...this.#detail, credentials: [...others, credential] };
+          this.#renderProviderBindings();
+          this.#renderModelSelect();
+        }
+        this.#bindCredDialog?.hidePopover();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#bindCredError) {
+          this.#bindCredError.textContent =
+            error instanceof ApiError ? error.message : "授权凭证失败。";
+          this.#bindCredError.hidden = false;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async #onAddMember(event: SubmitEvent) {
+      event.preventDefault();
+      if (!this.#isOwner || !this.#addMemberForm || !this.#controller) return;
+      const userId = String(new FormData(this.#addMemberForm).get("userId") ?? "").trim();
+      if (!userId) return;
+
+      const btn = this.#addMemberForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      if (this.#addMemberError) this.#addMemberError.hidden = true;
+
+      try {
+        await apiClient.addProjectMember(this.#projectId, userId);
+        this.#addMemberForm.reset();
+        const fresh = await apiClient.getProject(this.#projectId, this.#controller.signal);
+        this.#detail = fresh;
+        this.#renderMembers(this.#controller.signal);
+        this.#addMemberDialog?.hidePopover();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#addMemberError) {
+          this.#addMemberError.textContent =
+            error instanceof ApiError ? error.message : "添加成员失败。";
+          this.#addMemberError.hidden = false;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async #onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLButtonElement>("button[data-action]");
+      if (!button || button.disabled || !this.#controller) return;
+
+      switch (button.dataset.action) {
+        case "unbind-credential": {
+          const providerId = button.dataset.providerId;
+          if (!providerId) return;
+
+          button.disabled = true;
+          if (this.#credsStatus) this.#credsStatus.textContent = "";
+          try {
+            await apiClient.unbindProjectCredential(this.#projectId, providerId);
+            if (this.#detail) {
+              this.#detail = {
+                ...this.#detail,
+                credentials: this.#detail.credentials.filter((c) => c.provider !== providerId),
+              };
+              this.#renderProviderBindings();
+              this.#renderModelSelect();
+            }
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            if (this.#credsStatus) {
+              this.#credsStatus.textContent =
+                error instanceof ApiError ? error.message : "解绑凭证失败。";
+            }
+            button.disabled = false;
+          }
+          break;
+        }
+
+        case "remove-member": {
+          const userId = button.dataset.userId;
+          if (!userId) return;
+
+          button.disabled = true;
+          if (this.#membersStatus) this.#membersStatus.textContent = "";
+          try {
+            await apiClient.removeProjectMember(this.#projectId, userId);
+            if (this.#detail) {
+              this.#detail = {
+                ...this.#detail,
+                members: this.#detail.members.filter((m) => m.userId !== userId),
+              };
+              this.#renderMembers(this.#controller.signal);
+            }
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            if (this.#membersStatus) {
+              this.#membersStatus.textContent =
+                error instanceof ApiError ? error.message : "移除成员失败。";
+            }
+            button.disabled = false;
+          }
+          break;
+        }
+
+        case "delete-project": {
+          if (!this.#isOwner || !this.#deleteDialog) return;
+          if (this.#deleteCopy) {
+            this.#deleteCopy.textContent = `确认永久删除项目「${this.#detail?.project.name ?? ""}」及其全部对话记录？此操作不可撤销。`;
+          }
+          this.#deleteDialog.showPopover();
+          break;
+        }
+
+        case "confirm-delete-project": {
+          if (!this.#isOwner) return;
+          button.disabled = true;
+          try {
+            await apiClient.deleteProject(this.#projectId);
+            this.#deleteDialog?.hidePopover();
+            location.replace("/");
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            this.#deleteDialog?.hidePopover();
+            this.#setGlobalStatus(error instanceof ApiError ? error.message : "删除项目失败。");
+          } finally {
+            button.disabled = false;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (!customElements.get("project-settings")) {
+    customElements.define("project-settings", ProjectSettings);
+  }
+</script>
+
+<style>
+  :global(html) {
+    scroll-padding-block-start: var(--topbar-height);
+  }
+  .dashboard {
+    min-block-size: 100dvh;
+    font:
+      0.9375rem/1.6 system-ui,
+      sans-serif;
+    overflow-wrap: anywhere;
+  }
+  main {
+    max-inline-size: 55rem;
+    margin-inline: auto;
+    padding: clamp(2rem, 5vw, 4rem) 1.25rem;
+  }
+  h1,
+  h2,
+  p,
+  ul {
+    margin: 0;
+  }
+  h1 {
+    font-size: clamp(1.7rem, 3vw, 2.15rem);
+    line-height: 1.25;
+  }
+  h2 {
+    margin-block-end: 0.35rem;
+    font-size: 1.05rem;
+  }
+  p {
+    color: var(--fg-muted);
+  }
+  .eyebrow {
+    margin-block-end: 0.4rem;
+    color: var(--accent-fg);
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.16em;
+  }
+  .intro {
+    margin-block-start: 0.5rem;
+  }
+  .global-status {
+    margin-block-start: 1.5rem;
+  }
+  .global-status[hidden] {
+    display: none;
+  }
+
+  .workspace {
+    margin-block-start: 2rem;
+    display: grid;
+    grid-template-columns: 10rem minmax(0, 1fr);
+    align-items: start;
+    gap: 1.5rem;
+  }
+  .workspace[hidden] {
+    display: none;
+  }
+  nav,
+  .cards {
+    display: grid;
+    gap: 0.25rem;
+  }
+  nav {
+    position: sticky;
+    inset-block-start: calc(var(--topbar-height) + 1rem);
+  }
+  nav a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.5rem 0.85rem;
+    border-radius: 0.45rem;
+    text-decoration: none;
+    color: var(--fg-muted);
+    transition: background-color var(--theme-transition, 0s);
+  }
+  nav a.nav-back {
+    color: var(--accent-fg);
+    font-weight: 550;
+  }
+  nav a:hover,
+  nav a:focus-visible {
+    background-color: var(--surface-subtle);
+    color: var(--fg);
+  }
+  nav a:focus-visible {
+    outline: 2px solid var(--ring);
+  }
+
+  .cards {
+    gap: 1rem;
+  }
+  .card {
+    padding: clamp(1rem, 3vw, 1.35rem);
+    border: 1px solid var(--border);
+    border-radius: 0.7rem;
+    background: var(--surface);
+    box-shadow: 0 3px 9px oklch(0.15 0.01 65 / 0.06);
+    scroll-margin-block: 1rem;
+  }
+  .card p {
+    font-size: 0.85rem;
+  }
+  .readonly-hint {
+    margin-block-end: 0.85rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+  }
+  .readonly-hint[hidden] {
+    display: none;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .card-head > div {
+    min-inline-size: 0;
+  }
+  button.card-add-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    min-block-size: 2.25rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: var(--accent-fg);
+  }
+  button.card-add-btn svg {
+    stroke-width: 2.2;
+  }
+  button.card-add-btn:not(:disabled):hover {
+    border: 0;
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+  }
+  button.card-add-btn[hidden] {
+    display: none;
+  }
+
+  .stack-form {
+    display: grid;
+    gap: 0.8rem;
+    margin-block-start: 0.75rem;
+  }
+  .dialog-form {
+    display: grid;
+    gap: 0.75rem;
+  }
+  .dialog-helper {
+    margin: 0;
+  }
+  .dialog-error {
+    color: var(--danger-fg);
+    font-size: 0.84rem;
+    margin: 0;
+  }
+  .dialog-error[hidden],
+  .dialog-body[hidden],
+  .field[hidden] {
+    display: none;
+  }
+  .field {
+    display: grid;
+    gap: 0.3rem;
+  }
+  .field label {
+    font-size: 0.82rem;
+    font-weight: 550;
+    color: var(--fg-muted);
+  }
+  input,
+  select,
+  textarea {
+    box-sizing: border-box;
+    inline-size: 100%;
+    padding: 0.45rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-input);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.88rem;
+  }
+  textarea {
+    resize: vertical;
+  }
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .form-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .inline-status {
+    color: var(--fg-muted);
+    font-size: 0.84rem;
+  }
+
+  .text-link {
+    color: var(--accent-fg);
+    text-decoration: none;
+    font-size: 0.84rem;
+    font-weight: 550;
+  }
+  .text-link:hover {
+    text-decoration: underline;
+  }
+
+  .section-status:not(:empty) {
+    margin-block-start: 0.75rem;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+  }
+  .item-list:not(:empty) {
+    margin-block-start: 0.85rem;
+  }
+  .row,
+  .identity {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .row {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .item {
+    margin-block-start: 0.85rem;
+    padding-block-start: 0.85rem;
+    border-block-start: 1px solid var(--border);
+  }
+  .item:first-child {
+    margin-block-start: 0;
+  }
+  .item-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .avatar {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 2.25rem;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-size: 0.95rem;
+    font-weight: 650;
+  }
+  .avatar-image {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+  .avatar [hidden] {
+    display: none;
+  }
+
+  .badge {
+    padding: 0.1rem 0.5rem;
+    border-radius: 1rem;
+    background: var(--success-bg);
+    color: var(--success-fg);
+    font-size: 0.74rem;
+    font-weight: 550;
+  }
+  .badge.neutral {
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+  }
+
+  button {
+    padding: 0.32rem 0.78rem;
+    border: 1px solid var(--border);
+    border-radius: 0.42rem;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.84rem;
+    cursor: pointer;
+  }
+  button[hidden] {
+    display: none;
+  }
+  button:not(:disabled):hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+  button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  button:disabled {
+    color: var(--fg-subtle);
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  button.primary {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--accent-on);
+    font-weight: 550;
+  }
+  button.primary:not(:disabled):hover {
+    background: var(--accent-hover);
+  }
+  button.danger-btn,
+  .danger button {
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+  }
+  button.danger-btn:not(:disabled):hover,
+  .danger button:not(:disabled):hover {
+    border-color: var(--danger-fg);
+    background: var(--danger-bg);
+  }
+  .danger {
+    border-color: var(--danger-border);
+  }
+  .danger h2 {
+    color: var(--danger-fg);
+  }
+
+  .dialog-title {
+    margin: 0 0 0.75rem;
+    font-size: 1.1rem;
+    line-height: 1.3;
+  }
+  .dialog-body {
+    margin: 0 0 1.15rem;
+    font-size: 0.88rem;
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+
+  @media (max-width: 42rem) {
+    :global(html) {
+      scroll-padding-block-start: calc(var(--topbar-height) + 4rem);
+    }
+    .workspace {
+      display: block;
+    }
+    nav {
+      inset-block-start: var(--topbar-height);
+      z-index: 1;
+      display: flex;
+      overflow-x: auto;
+      margin-block-end: 1rem;
+      padding: 0.25rem;
+      border-block-end: 1px solid var(--border);
+      background-color: var(--bg);
+    }
+    nav a {
+      flex: none;
+      white-space: nowrap;
+    }
+  }
+</style>

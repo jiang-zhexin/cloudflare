@@ -1,0 +1,1632 @@
+---
+import EllipsisIcon from "@/assets/icons/ellipsis.svg";
+import MenuIcon from "@/assets/icons/menu.svg";
+import PlusIcon from "@/assets/icons/plus.svg";
+import SendIcon from "@/assets/icons/send.svg";
+import SettingsIcon from "@/assets/icons/settings.svg";
+import SquareIcon from "@/assets/icons/square.svg";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Layout from "@/layouts/Layout.astro";
+---
+
+<Layout title="对话 · Zhexin Cloud">
+  <div class="chat-page">
+    <SiteHeader compact>
+      <div slot="start" class="header-context">
+        <button
+          type="button"
+          class="icon-btn sidebar-toggle"
+          data-sidebar-toggle
+          aria-label="切换会话列表"
+          aria-expanded="false"
+        >
+          <MenuIcon width={16} height={16} aria-hidden="true" />
+        </button>
+        <span class="sep" aria-hidden="true">
+          /
+        </span>
+        <strong class="project-title" data-header-project-name>
+          加载中…
+        </strong>
+      </div>
+
+      <div class="header-controls">
+        <span class="conn-pill" data-conn-pill data-state="connecting">
+          连接中
+        </span>
+      </div>
+    </SiteHeader>
+
+    <p class="page-error" data-page-error role="alert" hidden></p>
+
+    <project-chat class="chat-shell" hidden>
+      <aside class="sidebar" data-sidebar aria-label="会话列表">
+        <div class="sidebar-head">
+          <button type="button" class="new-conv-btn" data-action="new-conversation">
+            <PlusIcon width={15} height={15} aria-hidden="true" />
+            新建对话
+          </button>
+        </div>
+        <ul class="conv-list" data-conversation-list></ul>
+        <div class="sidebar-foot">
+          <a class="sidebar-settings-btn" data-settings-link href="/project/settings">
+            <SettingsIcon width={15} height={15} aria-hidden="true" />
+            <span>项目设置</span>
+          </a>
+        </div>
+        <template data-conversation-template>
+          <li class="conv-row">
+            <button type="button" class="conv-item" data-action="open-conversation">
+              <span class="conv-label" data-conv-label></span>
+            </button>
+            <button
+              type="button"
+              class="conv-more-btn"
+              data-action="open-conv-menu"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label="对话操作"
+            >
+              <EllipsisIcon width={15} height={15} aria-hidden="true" />
+            </button>
+          </li>
+        </template>
+      </aside>
+
+      <div id="conv-actions-menu" class="conv-menu" popover="auto" data-conv-menu>
+        <div class="conv-menu-list" role="menu" aria-label="对话操作">
+          <button
+            type="button"
+            role="menuitem"
+            class="conv-menu-item"
+            data-action="rename-conversation"
+          >
+            重命名
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="conv-menu-item danger"
+            data-action="delete-conversation"
+          >
+            删除
+          </button>
+        </div>
+      </div>
+
+      <dialog
+        id="rename-conversation-dialog"
+        popover="auto"
+        data-rename-conv-dialog
+        aria-labelledby="rename-conv-title"
+      >
+        <h1 id="rename-conv-title" class="dialog-title">
+          重命名对话
+        </h1>
+        <form class="dialog-form" data-rename-conv-form>
+          <div class="field">
+            <label for="rename-conv-input">对话名称</label>
+            <input id="rename-conv-input" name="title" type="text" maxlength="100" required />
+          </div>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              popovertarget="rename-conversation-dialog"
+              popovertargetaction="hide"
+            >
+              取消
+            </button>
+            <button type="submit" class="primary">
+              保存
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog
+        id="delete-conversation-dialog"
+        popover="auto"
+        data-delete-conv-dialog
+        aria-labelledby="delete-conv-title"
+      >
+        <h1 id="delete-conv-title" class="dialog-title">
+          删除该对话？
+        </h1>
+        <p class="dialog-body" data-delete-conv-copy></p>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            popovertarget="delete-conversation-dialog"
+            popovertargetaction="hide"
+            autofocus
+          >
+            取消
+          </button>
+          <button type="button" class="danger-btn" data-action="confirm-delete-conversation">
+            确认删除
+          </button>
+        </div>
+      </dialog>
+
+      <div class="sidebar-backdrop" data-sidebar-backdrop hidden></div>
+
+      <main class="chat-main">
+        <div class="banner warning" data-setup-banner hidden>
+          <span data-setup-banner-text></span>
+          <a class="banner-link" data-setup-link href="/project/settings#credentials">
+            去配置
+          </a>
+        </div>
+
+        <div class="banner danger" data-runtime-banner role="status" hidden></div>
+
+        <div class="messages-viewport" data-messages-viewport>
+          <div class="messages-inner">
+            <div class="load-older-wrap" data-load-older-wrap hidden>
+              <button type="button" class="load-older-btn" data-action="load-older">
+                加载更早消息
+              </button>
+            </div>
+
+            <div class="empty-state" data-empty-state hidden>
+              <p class="empty-title">开始一段新对话</p>
+              <p class="empty-hint">项目内所有协作成员都会实时同步这里的消息与流式回复。</p>
+            </div>
+
+            <ol class="message-list" data-message-list></ol>
+
+            <template data-message-template>
+              <li class="message">
+                <div class="message-head">
+                  <strong class="message-speaker" data-msg-speaker></strong>
+                  <span class="message-meta" data-msg-meta></span>
+                  <span class="message-tag" data-msg-tag hidden></span>
+                </div>
+                <div class="message-body" data-msg-body></div>
+              </li>
+            </template>
+          </div>
+        </div>
+
+        <form class="composer" data-composer-form>
+          <div class="composer-box">
+            <label class="visually-hidden" for="chat-input">
+              输入消息
+            </label>
+            <textarea
+              id="chat-input"
+              name="content"
+              rows="2"
+              placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
+            ></textarea>
+            <div class="composer-actions">
+              <label class="visually-hidden" for="conversation-model-select">
+                当前会话模型
+              </label>
+              <select
+                id="conversation-model-select"
+                class="model-select"
+                data-model-select
+                disabled
+              ></select>
+              <button
+                type="button"
+                class="stop-btn"
+                data-action="abort-run"
+                aria-label="停止生成"
+                hidden
+              >
+                <SquareIcon width={14} height={14} aria-hidden="true" />
+                停止
+              </button>
+              <button type="submit" class="send-btn" data-send-btn aria-label="发送消息">
+                <SendIcon width={15} height={15} aria-hidden="true" />
+                发送
+              </button>
+            </div>
+          </div>
+        </form>
+      </main>
+    </project-chat>
+  </div>
+</Layout>
+
+<script>
+  import {
+    apiClient,
+    ApiError,
+    UnauthorizedError,
+    type ModelRef,
+    type ProjectDetail,
+    type ProviderCatalogItem,
+  } from "@/client/api.ts";
+  import { formatDateTime } from "@/client/config.ts";
+  import { PiSessionClient } from "@/client/session-client.ts";
+  import {
+    deriveChatMessages,
+    getConversationModel,
+    getLiveState,
+    isConversationBusy,
+    type ChatMessageItem,
+  } from "@/client/session-state.ts";
+  import type { ConversationSummary } from "@/shared/protocol.ts";
+
+  const MODEL_VALUE_SEP = "::";
+
+  function conversationLabel(conv: ConversationSummary): string {
+    return conv.title?.trim() || `对话 #${conv.id}`;
+  }
+
+  function encodeModelValue(provider: string, modelId: string): string {
+    return `${provider}${MODEL_VALUE_SEP}${modelId}`;
+  }
+
+  function decodeModelValue(value: string): ModelRef | null {
+    const idx = value.indexOf(MODEL_VALUE_SEP);
+    if (idx <= 0) return null;
+    return {
+      provider: value.slice(0, idx) as ModelRef["provider"],
+      modelId: value.slice(idx + MODEL_VALUE_SEP.length),
+    };
+  }
+
+  class ProjectChat extends HTMLElement {
+    #controller?: AbortController;
+    #projectId = "";
+    #projectDetail: ProjectDetail | null = null;
+    #providers: readonly ProviderCatalogItem[] = [];
+    #session: PiSessionClient | null = null;
+    #messageNodes = new Map<string, HTMLLIElement>();
+    #lastConversationId: number | null = null;
+    #lastConversationsRef: readonly ConversationSummary[] | null = null;
+    #lastRenderedActiveId: number | null | undefined = undefined;
+    #draftModel: ModelRef | undefined;
+    #menuConversationId: number | null = null;
+    #menuTrigger: HTMLButtonElement | null = null;
+    #editingConversationId: number | null = null;
+    #deletingConversationId: number | null = null;
+
+    get #pageError() {
+      return document.querySelector<HTMLElement>("[data-page-error]");
+    }
+    get #headerProjectName() {
+      return document.querySelector<HTMLElement>("[data-header-project-name]");
+    }
+    get #connPill() {
+      return document.querySelector<HTMLElement>("[data-conn-pill]");
+    }
+    get #modelSelect() {
+      return this.querySelector("[data-model-select]") as HTMLSelectElement | null;
+    }
+    get #settingsLink() {
+      return document.querySelector<HTMLAnchorElement>("[data-settings-link]");
+    }
+    get #sidebarToggle() {
+      return document.querySelector<HTMLButtonElement>("[data-sidebar-toggle]");
+    }
+    get #sidebar() {
+      return this.querySelector<HTMLElement>("[data-sidebar]");
+    }
+    get #sidebarBackdrop() {
+      return this.querySelector<HTMLElement>("[data-sidebar-backdrop]");
+    }
+    get #convList() {
+      return this.querySelector<HTMLUListElement>("[data-conversation-list]");
+    }
+    get #convTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-conversation-template]");
+    }
+    get #setupBanner() {
+      return this.querySelector<HTMLElement>("[data-setup-banner]");
+    }
+    get #setupBannerText() {
+      return this.querySelector<HTMLElement>("[data-setup-banner-text]");
+    }
+    get #setupLink() {
+      return this.querySelector<HTMLAnchorElement>("[data-setup-link]");
+    }
+    get #runtimeBanner() {
+      return this.querySelector<HTMLElement>("[data-runtime-banner]");
+    }
+    get #viewport() {
+      return this.querySelector<HTMLElement>("[data-messages-viewport]");
+    }
+    get #loadOlderWrap() {
+      return this.querySelector<HTMLElement>("[data-load-older-wrap]");
+    }
+    get #emptyState() {
+      return this.querySelector<HTMLElement>("[data-empty-state]");
+    }
+    get #messageList() {
+      return this.querySelector<HTMLOListElement>("[data-message-list]");
+    }
+    get #messageTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-message-template]");
+    }
+    get #composerForm() {
+      return this.querySelector<HTMLFormElement>("[data-composer-form]");
+    }
+    get #chatInput() {
+      return this.querySelector<HTMLTextAreaElement>("#chat-input");
+    }
+    get #stopBtn() {
+      return this.querySelector<HTMLButtonElement>('button[data-action="abort-run"]');
+    }
+    get #convMenu() {
+      return this.querySelector<HTMLElement>("[data-conv-menu]");
+    }
+    get #renameDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-rename-conv-dialog]");
+    }
+    get #renameForm() {
+      return this.querySelector<HTMLFormElement>("[data-rename-conv-form]");
+    }
+    get #deleteDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-delete-conv-dialog]");
+    }
+    get #deleteCopy() {
+      return this.querySelector<HTMLElement>("[data-delete-conv-copy]");
+    }
+
+    connectedCallback() {
+      this.#controller?.abort();
+      this.#session?.disconnect();
+      this.#controller = new AbortController();
+      const { signal } = this.#controller;
+
+      const projectId = new URLSearchParams(location.search).get("id")?.trim() ?? "";
+      if (!projectId) {
+        this.#showPageError("缺少项目 ID，请从工作台选择项目进入。");
+        return;
+      }
+      this.#projectId = projectId;
+
+      const settingsHref = `/project/settings?id=${encodeURIComponent(projectId)}`;
+      if (this.#settingsLink) this.#settingsLink.href = settingsHref;
+      if (this.#setupLink) this.#setupLink.href = `${settingsHref}#credentials`;
+
+      this.#sidebarToggle?.addEventListener("click", () => this.#toggleSidebar(), { signal });
+      this.#sidebarBackdrop?.addEventListener("click", () => this.#setSidebarOpen(false), {
+        signal,
+      });
+      this.#modelSelect?.addEventListener("change", () => void this.#onModelChange(), { signal });
+      this.#composerForm?.addEventListener("submit", (event) => this.#onSubmit(event), { signal });
+      this.#renameForm?.addEventListener("submit", (event) => this.#onRenameSubmit(event), {
+        signal,
+      });
+      this.#convMenu?.addEventListener(
+        "toggle",
+        (event) => {
+          const menu = this.#convMenu;
+          const open = (event as ToggleEvent).newState === "open";
+          this.#menuTrigger?.setAttribute("aria-expanded", String(open));
+          if (!open && !menu?.matches(":popover-open")) {
+            this.#menuTrigger = null;
+            this.#menuConversationId = null;
+          }
+        },
+        { signal },
+      );
+      this.#renameDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if ((event as ToggleEvent).newState === "closed") {
+            this.#editingConversationId = null;
+          }
+        },
+        { signal },
+      );
+      this.#deleteDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if ((event as ToggleEvent).newState === "closed") {
+            this.#deletingConversationId = null;
+          }
+        },
+        { signal },
+      );
+      this.#chatInput?.addEventListener("keydown", (event) => this.#onTextareaKeydown(event), {
+        signal,
+      });
+      this.addEventListener("click", (event) => this.#onClick(event), { signal });
+
+      void this.#init(signal);
+    }
+
+    disconnectedCallback() {
+      this.#controller?.abort();
+      this.#session?.disconnect();
+      this.#session = null;
+    }
+
+    #showPageError(message: string) {
+      const el = this.#pageError;
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = false;
+      this.hidden = true;
+    }
+
+    #toggleSidebar() {
+      const isOpen = this.#sidebar?.classList.contains("open") ?? false;
+      this.#setSidebarOpen(!isOpen);
+    }
+
+    #setSidebarOpen(open: boolean) {
+      this.#sidebar?.classList.toggle("open", open);
+      if (this.#sidebarBackdrop) this.#sidebarBackdrop.hidden = !open;
+      this.#sidebarToggle?.setAttribute("aria-expanded", String(open));
+    }
+
+    async #init(signal: AbortSignal) {
+      try {
+        const [detail, providersRes] = await Promise.all([
+          apiClient.getProject(this.#projectId, signal),
+          apiClient.listProviders(signal),
+        ]);
+        if (signal.aborted) return;
+
+        this.#projectDetail = detail;
+        this.#providers = providersRes.providers;
+
+        document.title = `${detail.project.name} · Zhexin Cloud`;
+        if (this.#headerProjectName) this.#headerProjectName.textContent = detail.project.name;
+
+        this.#populateModelSelect();
+        this.hidden = false;
+
+        const session = new PiSessionClient(this.#projectId);
+        this.#session = session;
+        session.addEventListener("change", () => this.#renderSession(), { signal });
+        session.connect();
+        this.#renderSession();
+      } catch (error) {
+        if (signal.aborted || error instanceof UnauthorizedError) return;
+        this.#showPageError(
+          error instanceof ApiError ? error.message : "无法加载项目，请返回工作台重试。",
+        );
+      }
+    }
+
+    #populateModelSelect() {
+      const select = this.#modelSelect;
+      if (!select) return;
+
+      const boundProviders = new Set(
+        (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
+      );
+      const availableProviders = this.#providers.filter((provider) =>
+        boundProviders.has(provider.id),
+      );
+
+      if (availableProviders.length === 0) {
+        const empty = document.createElement("option");
+        empty.value = "";
+        empty.textContent = "暂无可用模型";
+        select.replaceChildren(empty);
+        select.disabled = true;
+        return;
+      }
+
+      const groups: HTMLOptGroupElement[] = [];
+      for (const provider of availableProviders) {
+        const group = document.createElement("optgroup");
+        group.label = provider.name;
+        for (const model of provider.models) {
+          const opt = document.createElement("option");
+          opt.value = encodeModelValue(provider.id, model.id);
+          opt.textContent = model.name;
+          group.appendChild(opt);
+        }
+        groups.push(group);
+      }
+
+      select.replaceChildren(...groups);
+      select.disabled = false;
+    }
+
+    #resolveFallbackModel(): ModelRef | undefined {
+      const boundProviders = new Set(
+        (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
+      );
+      const defaultModel = this.#projectDetail?.settings.defaultModel;
+      if (defaultModel !== undefined && boundProviders.has(defaultModel.provider)) {
+        return {
+          provider: defaultModel.provider as ModelRef["provider"],
+          modelId: defaultModel.modelId,
+        };
+      }
+      for (const provider of this.#providers) {
+        if (!boundProviders.has(provider.id)) continue;
+        const firstModel = provider.models[0];
+        if (firstModel !== undefined) {
+          return { provider: provider.id as ModelRef["provider"], modelId: firstModel.id };
+        }
+      }
+      return undefined;
+    }
+
+    #renderSession() {
+      const session = this.#session;
+      if (!session) return;
+      const state = session.state;
+
+      if (this.#connPill) {
+        const labels = {
+          connecting: "连接中",
+          connected: "已连接",
+          reconnecting: "重连中",
+          closed: "已断开",
+        } as const;
+        this.#connPill.textContent = labels[state.connection];
+        this.#connPill.dataset.state = state.connection;
+      }
+
+      this.#renderConversations(state.conversations, state.activeConversationId);
+
+      const fallbackModel = this.#resolveFallbackModel();
+      const activeModel =
+        state.activeConversationId === null
+          ? (this.#draftModel ?? fallbackModel)
+          : (getConversationModel(state.view) ?? fallbackModel);
+      if (this.#modelSelect) {
+        const encoded = activeModel
+          ? encodeModelValue(activeModel.provider, activeModel.modelId)
+          : "";
+        const hasOption =
+          encoded.length > 0 &&
+          Array.from(this.#modelSelect.options).some((opt) => opt.value === encoded);
+        this.#modelSelect.value = hasOption ? encoded : "";
+      }
+
+      const boundProviders = new Set(
+        (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
+      );
+      const needsKey = boundProviders.size === 0;
+      const needsModel = activeModel === undefined;
+      const missingKeyForActiveModel =
+        activeModel !== undefined && !boundProviders.has(activeModel.provider);
+
+      if (this.#setupBanner && this.#setupBannerText) {
+        if (needsKey) {
+          this.#setupBannerText.textContent =
+            "该项目尚未授权任何模型 API 凭证，请先在项目设置中绑定凭证。";
+          this.#setupBanner.hidden = false;
+        } else if (missingKeyForActiveModel) {
+          this.#setupBannerText.textContent = `当前模型所属提供商（${activeModel.provider}）尚未在本项目授权凭证。`;
+          this.#setupBanner.hidden = false;
+        } else if (needsModel) {
+          this.#setupBannerText.textContent =
+            "当前对话尚未选择模型，请在下方输入框选择模型或在项目设置中配置默认模型。";
+          this.#setupBanner.hidden = false;
+        } else {
+          this.#setupBanner.hidden = true;
+        }
+      }
+
+      const live = getLiveState(state.view);
+      const failure = live?.runFailure;
+      const runtimeError =
+        state.error ??
+        (failure && failure.reason !== "aborted"
+          ? `模型调用失败（${failure.reason}）${failure.detail ? `：${failure.detail}` : ""}`
+          : null);
+      if (this.#runtimeBanner) {
+        this.#runtimeBanner.textContent = runtimeError ?? "";
+        this.#runtimeBanner.hidden = runtimeError === null;
+      }
+
+      const busy = isConversationBusy(state.view);
+      if (this.#stopBtn) this.#stopBtn.hidden = !busy;
+
+      if (this.#loadOlderWrap) {
+        this.#loadOlderWrap.hidden = !state.hasOlder;
+        const loadBtn = this.#loadOlderWrap.querySelector<HTMLButtonElement>("button");
+        if (loadBtn) {
+          loadBtn.disabled = state.loadingOlder;
+          loadBtn.textContent = state.loadingOlder ? "加载中…" : "加载更早消息";
+        }
+      }
+
+      const switched = this.#lastConversationId !== state.activeConversationId;
+      this.#lastConversationId = state.activeConversationId;
+      const items = deriveChatMessages(state);
+      this.#renderMessages(items, switched);
+    }
+
+    #renderConversations(conversations: readonly ConversationSummary[], activeId: number | null) {
+      if (this.#lastConversationsRef === conversations && this.#lastRenderedActiveId === activeId) {
+        return;
+      }
+      this.#lastConversationsRef = conversations;
+      this.#lastRenderedActiveId = activeId;
+
+      const list = this.#convList;
+      const template = this.#convTemplate;
+      if (!list || !template) return;
+
+      const ordered = [...conversations].reverse();
+      const nodes = ordered.map((conv) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const row = fragment.querySelector<HTMLLIElement>(".conv-row");
+        const openBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="open-conversation"]',
+        );
+        const moreBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="open-conv-menu"]',
+        );
+        const label = fragment.querySelector<HTMLElement>("[data-conv-label]");
+        const text = conversationLabel(conv);
+        if (label) {
+          label.textContent = text;
+        }
+        if (row && conv.id === activeId) {
+          row.classList.add("active");
+        }
+        if (openBtn) {
+          openBtn.dataset.conversationId = String(conv.id);
+          openBtn.title = text;
+          if (conv.id === activeId) {
+            openBtn.setAttribute("aria-current", "true");
+          }
+        }
+        if (moreBtn) {
+          moreBtn.dataset.conversationId = String(conv.id);
+          moreBtn.setAttribute("aria-label", `更多操作：${text}`);
+        }
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+    }
+
+    #renderMessages(items: readonly ChatMessageItem[], forceScrollBottom: boolean) {
+      const list = this.#messageList;
+      const template = this.#messageTemplate;
+      const viewport = this.#viewport;
+      if (!list || !template || !viewport) return;
+
+      if (this.#emptyState) {
+        this.#emptyState.hidden = items.length > 0;
+      }
+
+      const nearBottom =
+        forceScrollBottom ||
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96;
+
+      if (forceScrollBottom) {
+        this.#messageNodes.clear();
+        list.replaceChildren();
+      }
+
+      const nextKeys = new Set(items.map((item) => item.key));
+      for (const [key, node] of this.#messageNodes) {
+        if (!nextKeys.has(key)) {
+          node.remove();
+          this.#messageNodes.delete(key);
+        }
+      }
+
+      let previousNode: HTMLLIElement | null = null;
+      for (const item of items) {
+        let li = this.#messageNodes.get(item.key);
+        if (!li) {
+          const fragment = template.content.cloneNode(true) as DocumentFragment;
+          const created = fragment.querySelector<HTMLLIElement>("li");
+          if (!created) continue;
+          li = created;
+          this.#messageNodes.set(item.key, li);
+          list.insertBefore(li, previousNode === null ? list.firstChild : previousNode.nextSibling);
+        } else if (previousNode === null && list.firstElementChild !== li) {
+          list.insertBefore(li, list.firstChild);
+        } else if (previousNode !== null && previousNode.nextElementSibling !== li) {
+          list.insertBefore(li, previousNode.nextSibling);
+        }
+
+        li.dataset.role = item.role;
+        li.classList.toggle("is-error", Boolean(item.isError));
+        li.classList.toggle("is-streaming", Boolean(item.streaming));
+        li.classList.toggle("is-queued", Boolean(item.queued));
+
+        const speakerEl = li.querySelector<HTMLElement>("[data-msg-speaker]");
+        const metaEl = li.querySelector<HTMLElement>("[data-msg-meta]");
+        const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
+        const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
+
+        if (speakerEl && speakerEl.textContent !== item.speaker) {
+          speakerEl.textContent = item.speaker;
+        }
+        if (metaEl) {
+          const metaText = [item.meta, item.timestamp ? formatDateTime(item.timestamp) : undefined]
+            .filter(Boolean)
+            .join(" · ");
+          if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
+        }
+        if (tagEl) {
+          const tagText = item.streaming ? "生成中" : item.queued ? "排队中" : "";
+          tagEl.textContent = tagText;
+          tagEl.hidden = tagText.length === 0;
+        }
+        if (bodyEl && bodyEl.textContent !== item.text) {
+          bodyEl.textContent = item.text;
+        }
+
+        previousNode = li;
+      }
+
+      if (nearBottom) {
+        viewport.scrollTop = viewport.scrollHeight;
+      }
+    }
+
+    #onTextareaKeydown(event: KeyboardEvent) {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        // IME-safe Enter-to-submit (handles Safari's out-of-order compositionend via keyCode 229).
+        if (event.isComposing || event.keyCode === 229) {
+          return;
+        }
+        this.#composerForm?.requestSubmit();
+      }
+    }
+
+    #onSubmit(event: SubmitEvent) {
+      event.preventDefault();
+      const input = this.#chatInput;
+      if (!input || !this.#session) return;
+      const content = input.value.trim();
+      if (!content) return;
+
+      const isDraft = this.#session.state.activeConversationId === null;
+      const draftModel = isDraft ? (this.#draftModel ?? this.#resolveFallbackModel()) : undefined;
+
+      if (isDraft && draftModel === undefined) {
+        if (this.#runtimeBanner) {
+          this.#runtimeBanner.textContent = "请先在下方选择一个模型后再发送消息。";
+          this.#runtimeBanner.hidden = false;
+        }
+        return;
+      }
+
+      if (this.#session.submitPrompt(content, draftModel)) {
+        input.value = "";
+        input.focus();
+      }
+    }
+
+    async #onModelChange() {
+      const select = this.#modelSelect;
+      if (!select || !this.#session) return;
+      const parsed = decodeModelValue(select.value);
+      const conversationId = this.#session.state.activeConversationId;
+
+      if (conversationId === null) {
+        this.#draftModel = parsed ?? undefined;
+        this.#renderSession();
+        return;
+      }
+
+      if (!parsed) return;
+
+      select.disabled = true;
+      try {
+        await apiClient.configureConversationModel(this.#projectId, conversationId, parsed);
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#runtimeBanner) {
+          this.#runtimeBanner.textContent =
+            error instanceof ApiError ? error.message : "切换模型失败。";
+          this.#runtimeBanner.hidden = false;
+        }
+      } finally {
+        select.disabled = false;
+      }
+    }
+
+    #openConvMenu(trigger: HTMLButtonElement, conversationId: number) {
+      const menu = this.#convMenu;
+      if (!menu) return;
+
+      const isSameOpen = menu.matches(":popover-open") && this.#menuTrigger === trigger;
+      if (isSameOpen) {
+        menu.hidePopover();
+        return;
+      }
+
+      if (menu.matches(":popover-open")) {
+        this.#menuTrigger?.setAttribute("aria-expanded", "false");
+        menu.hidePopover();
+      }
+
+      this.#menuTrigger = trigger;
+      this.#menuConversationId = conversationId;
+
+      if (!CSS.supports("position-area", "block-end")) {
+        const rect = trigger.getBoundingClientRect();
+        menu.style.inset = "auto";
+        menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+        menu.style.left = `${Math.round(Math.min(rect.left, window.innerWidth - 140))}px`;
+      } else {
+        menu.style.removeProperty("top");
+        menu.style.removeProperty("left");
+      }
+
+      (menu.showPopover as (options?: { source?: HTMLElement }) => void)({ source: trigger });
+    }
+
+    #onRenameSubmit(event: SubmitEvent) {
+      event.preventDefault();
+      const id = this.#editingConversationId;
+      const form = this.#renameForm;
+      if (id === null || !form || !this.#session) return;
+      const title = String(new FormData(form).get("title") ?? "").trim();
+      if (!title) return;
+      if (this.#session.renameConversation(id, title)) {
+        this.#renameDialog?.hidePopover();
+      }
+    }
+
+    #onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLButtonElement>("button[data-action]");
+      if (!button || !this.#session) return;
+
+      switch (button.dataset.action) {
+        case "new-conversation":
+          this.#draftModel = undefined;
+          this.#session.startDraft();
+          this.#setSidebarOpen(false);
+          this.#chatInput?.focus();
+          break;
+        case "open-conversation": {
+          const id = Number(button.dataset.conversationId);
+          if (Number.isSafeInteger(id) && id > 0) {
+            this.#session.openConversation(id);
+            this.#setSidebarOpen(false);
+          }
+          break;
+        }
+        case "open-conv-menu": {
+          const id = Number(button.dataset.conversationId);
+          if (Number.isSafeInteger(id) && id > 0) {
+            this.#openConvMenu(button, id);
+          }
+          break;
+        }
+        case "rename-conversation": {
+          const id = this.#menuConversationId;
+          this.#convMenu?.hidePopover();
+          if (id === null || !this.#renameDialog || !this.#renameForm) return;
+          const conv = this.#session.state.conversations.find((item) => item.id === id);
+          if (!conv) return;
+          this.#editingConversationId = id;
+          const input = this.#renameForm.querySelector<HTMLInputElement>("#rename-conv-input");
+          if (input) input.value = conversationLabel(conv);
+          this.#renameDialog.showPopover();
+          input?.focus();
+          input?.select();
+          break;
+        }
+        case "delete-conversation": {
+          const id = this.#menuConversationId;
+          this.#convMenu?.hidePopover();
+          if (id === null || !this.#deleteDialog) return;
+          const conv = this.#session.state.conversations.find((item) => item.id === id);
+          if (!conv) return;
+          this.#deletingConversationId = id;
+          if (this.#deleteCopy) {
+            this.#deleteCopy.textContent = `确认删除「${conversationLabel(conv)}」？删除后将无法恢复该对话记录。`;
+          }
+          this.#deleteDialog.showPopover();
+          break;
+        }
+        case "confirm-delete-conversation": {
+          const id = this.#deletingConversationId;
+          if (id === null) return;
+          this.#session.deleteConversation(id);
+          this.#deleteDialog?.hidePopover();
+          break;
+        }
+        case "load-older":
+          this.#session.loadOlderEntries();
+          break;
+        case "abort-run":
+          this.#session.abort();
+          break;
+      }
+    }
+  }
+
+  if (!customElements.get("project-chat")) {
+    customElements.define("project-chat", ProjectChat);
+  }
+</script>
+
+<style>
+  .chat-page {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    block-size: 100dvh;
+    overflow: hidden;
+    font:
+      0.9375rem/1.6 system-ui,
+      sans-serif;
+  }
+
+  .header-context,
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-inline-size: 0;
+  }
+  .sep {
+    color: var(--fg-subtle);
+  }
+  .project-title {
+    font-size: 0.92rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-inline-size: 16rem;
+  }
+
+  .conn-pill {
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 550;
+    white-space: nowrap;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+  }
+  .conn-pill[data-state="connected"] {
+    background: var(--success-bg);
+    color: var(--success-fg);
+  }
+  .conn-pill[data-state="reconnecting"] {
+    background: var(--warning-bg);
+    color: var(--warning-fg);
+  }
+  .conn-pill[data-state="closed"] {
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+  }
+
+  .model-select {
+    max-inline-size: 14rem;
+    min-block-size: 2rem;
+    padding: 0.2rem 0.55rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface);
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition:
+      border-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s),
+      background-color var(--theme-transition, 0s);
+  }
+  .model-select:not(:disabled):hover {
+    color: var(--fg);
+    border-color: var(--border-strong);
+    background: var(--surface-subtle);
+  }
+  .model-select:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .model-select:focus-visible {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+
+  .icon-btn {
+    display: grid;
+    place-items: center;
+    flex: none;
+    inline-size: 32px;
+    block-size: 32px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-muted);
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s);
+  }
+  .icon-btn:hover {
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
+  .sidebar-toggle {
+    display: none;
+  }
+
+  .page-error {
+    margin: 2rem auto;
+    padding: 1rem 1.25rem;
+    max-inline-size: 32rem;
+    border: 1px solid var(--danger-border);
+    border-radius: 0.7rem;
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+  }
+  .page-error[hidden] {
+    display: none;
+  }
+
+  .chat-shell {
+    display: grid;
+    grid-template-columns: 14.5rem minmax(0, 1fr);
+    block-size: 100%;
+    min-block-size: 0;
+    position: relative;
+  }
+  .chat-shell[hidden] {
+    display: none;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+    border-inline-end: 1px solid var(--border);
+    background: var(--bg);
+    transition:
+      background-color var(--theme-transition, 0s),
+      border-color var(--theme-transition, 0s);
+  }
+  .sidebar-head {
+    padding: 0.75rem 0.75rem 0.35rem;
+  }
+  .new-conv-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    inline-size: 100%;
+    min-block-size: 2.15rem;
+    padding: 0.3rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .new-conv-btn:hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+
+  .conv-list {
+    flex: 1 1 0;
+    min-block-size: 0;
+    list-style: none;
+    margin: 0;
+    padding: 0.5rem;
+    overflow-y: auto;
+    display: grid;
+    gap: 0.2rem;
+    align-content: start;
+  }
+  .sidebar-foot {
+    flex: none;
+    padding: 0.35rem 0.75rem 0.75rem;
+  }
+  .sidebar-settings-btn {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    inline-size: 100%;
+    min-block-size: 2.15rem;
+    padding: 0.35rem 0.7rem;
+    box-sizing: border-box;
+    border-radius: 0.45rem;
+    color: var(--fg-muted);
+    text-decoration: none;
+    font-size: 0.86rem;
+    font-weight: 500;
+    transition:
+      background-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s);
+  }
+  .sidebar-settings-btn:hover {
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
+  .sidebar-settings-btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .conv-row {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+    border-radius: 0.45rem;
+    transition: background-color var(--theme-transition, 0s);
+  }
+  .conv-row:hover {
+    background: var(--surface-subtle);
+  }
+  .conv-row.active {
+    background: var(--accent-soft);
+  }
+  .conv-item {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    padding: 0.48rem 0.35rem 0.48rem 0.7rem;
+    border: 0;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 0.86rem;
+    text-align: start;
+    cursor: pointer;
+  }
+  .conv-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conv-row:hover .conv-item {
+    color: var(--fg);
+  }
+  .conv-row.active .conv-item {
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .conv-more-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    margin-inline-end: 0.2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.35rem;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    opacity: 0;
+    transition:
+      opacity 120ms ease,
+      background-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s);
+  }
+  .conv-row:hover .conv-more-btn,
+  .conv-row:focus-within .conv-more-btn,
+  .conv-row.active .conv-more-btn,
+  .conv-more-btn[aria-expanded="true"] {
+    opacity: 1;
+  }
+  @media (pointer: coarse) {
+    .conv-more-btn {
+      opacity: 1;
+    }
+  }
+  .conv-more-btn:hover,
+  .conv-more-btn[aria-expanded="true"] {
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .conv-more-btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
+  .conv-menu {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+    inset: auto;
+    margin: 0.25rem 0 0;
+    padding: 0.25rem;
+    min-inline-size: 7.5rem;
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow:
+      0 0.5rem 1.25rem oklch(0.15 0.012 65 / 0.16),
+      0 0.125rem 0.35rem oklch(0.15 0.012 65 / 0.08);
+  }
+  .conv-menu::backdrop {
+    background: transparent;
+  }
+  .conv-menu-list {
+    display: grid;
+    gap: 0.12rem;
+  }
+  .conv-menu-item {
+    display: flex;
+    align-items: center;
+    inline-size: 100%;
+    padding: 0.42rem 0.65rem;
+    border: 0;
+    border-radius: 0.38rem;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.84rem;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--theme-transition, 0s);
+  }
+  .conv-menu-item:hover,
+  .conv-menu-item:focus-visible {
+    background: var(--surface-subtle);
+    outline: none;
+  }
+  .conv-menu-item.danger {
+    color: var(--danger-fg);
+  }
+  .conv-menu-item.danger:hover,
+  .conv-menu-item.danger:focus-visible {
+    background: var(--danger-bg);
+  }
+
+  .dialog-title {
+    margin: 0 0 0.75rem;
+    font-size: 1.05rem;
+    line-height: 1.3;
+  }
+  .dialog-body {
+    margin: 0 0 1rem;
+    color: var(--fg-muted);
+    font-size: 0.88rem;
+  }
+  .dialog-form {
+    display: grid;
+    gap: 0.85rem;
+  }
+  .dialog-form .field {
+    display: grid;
+    gap: 0.35rem;
+  }
+  .dialog-form label {
+    font-size: 0.82rem;
+    font-weight: 550;
+    color: var(--fg-muted);
+  }
+  .dialog-form input {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.3rem;
+    padding: 0.4rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-input);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.88rem;
+  }
+  .dialog-form input:focus-visible {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-block-start: 0.5rem;
+  }
+  .dialog-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 2.05rem;
+    padding: 0.3rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 0.42rem;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.84rem;
+    cursor: pointer;
+  }
+  .dialog-actions button:hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+  .dialog-actions button.primary {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--accent-on);
+  }
+  .dialog-actions button.primary:hover {
+    background: var(--accent-hover);
+  }
+  .dialog-actions button.danger-btn {
+    color: var(--danger-fg);
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
+  }
+
+  .chat-main {
+    display: flex;
+    flex-direction: column;
+    block-size: 100%;
+    min-block-size: 0;
+    min-inline-size: 0;
+    background: var(--bg);
+  }
+
+  .banner {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 1rem;
+    border-block-end: 1px solid var(--border);
+    font-size: 0.84rem;
+  }
+  .banner[hidden] {
+    display: none;
+  }
+  .banner.warning {
+    background: var(--warning-bg);
+    color: var(--warning-fg);
+  }
+  .banner.danger {
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+    border-block-end-color: var(--danger-border);
+  }
+  .banner-link {
+    flex: none;
+    color: inherit;
+    font-weight: 600;
+  }
+
+  .messages-viewport {
+    flex: 1 1 0;
+    min-block-size: 0;
+    overflow-y: auto;
+    padding: 1.25rem clamp(0.85rem, 3vw, 2rem);
+  }
+  .messages-inner {
+    max-inline-size: 48rem;
+    min-block-size: 100%;
+    margin-inline: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .load-older-wrap {
+    display: flex;
+    justify-content: center;
+    margin-block-end: 1rem;
+  }
+  .load-older-wrap[hidden] {
+    display: none;
+  }
+  .load-older-btn {
+    padding: 0.3rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
+  .load-older-btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
+
+  .empty-state {
+    flex: 1 1 auto;
+    display: grid;
+    place-content: center;
+    text-align: center;
+    padding-block: 1.5rem;
+  }
+  .empty-state[hidden] {
+    display: none;
+  }
+  .empty-title {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .empty-hint {
+    margin: 0.4rem 0 0;
+    font-size: 0.88rem;
+    color: var(--fg-muted);
+  }
+
+  .message-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.9rem;
+  }
+  .message {
+    padding: 0.85rem 1.05rem;
+    border: 1px solid var(--border);
+    border-radius: 0.7rem;
+    background: var(--surface);
+    box-shadow: 0 2px 6px oklch(0.15 0.01 65 / 0.04);
+  }
+  .message[data-role="user"] {
+    background: var(--surface-subtle);
+  }
+  .message.is-error {
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
+  }
+  .message.is-queued {
+    opacity: 0.78;
+    border-style: dashed;
+  }
+  .message-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-block-end: 0.35rem;
+    font-size: 0.78rem;
+  }
+  .message-speaker {
+    color: var(--fg);
+    font-weight: 650;
+  }
+  .message[data-role="assistant"] .message-speaker {
+    color: var(--accent-fg);
+  }
+  .message-meta {
+    color: var(--fg-subtle);
+  }
+  .message-tag {
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-size: 0.7rem;
+    font-weight: 600;
+  }
+  .message-tag[hidden] {
+    display: none;
+  }
+  .message-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.93rem;
+    line-height: 1.65;
+  }
+
+  .composer {
+    flex: none;
+    padding: 0.5rem clamp(0.85rem, 3vw, 2rem) 1.25rem;
+    background: var(--bg);
+  }
+  .composer-box {
+    max-inline-size: 48rem;
+    margin-inline: auto;
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--surface-input);
+    box-shadow: 0 2px 10px oklch(0.15 0.01 65 / 0.07);
+    transition: border-color var(--theme-transition, 0s);
+  }
+  .composer-box:focus-within {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .composer-box textarea {
+    field-sizing: content;
+    box-sizing: border-box;
+    width: 100%;
+    height: auto;
+    min-block-size: 2.5lh;
+    max-block-size: 10lh;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.93rem;
+    line-height: 1.55;
+    resize: none;
+  }
+  .composer-box textarea:focus {
+    outline: none;
+  }
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .send-btn,
+  .stop-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-block-size: 2rem;
+    padding: 0.25rem 0.85rem;
+    border-radius: 0.45rem;
+    font: inherit;
+    font-size: 0.84rem;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .send-btn {
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--accent-on);
+  }
+  .send-btn:hover {
+    background: var(--accent-hover);
+  }
+  .stop-btn {
+    border: 1px solid var(--danger-border);
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+  }
+  .stop-btn[hidden] {
+    display: none;
+  }
+
+  @media (max-width: 48rem) {
+    .sidebar-toggle {
+      display: grid;
+    }
+    .chat-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sidebar {
+      position: fixed;
+      inset-block: var(--topbar-height) 0;
+      inset-inline-start: 0;
+      z-index: 4;
+      inline-size: min(16.5rem, 82vw);
+      transform: translateX(-100%);
+      transition: transform 180ms ease-out;
+      box-shadow: 0.5rem 0 1.5rem oklch(0.15 0.01 65 / 0.16);
+    }
+    .sidebar.open {
+      transform: translateX(0);
+    }
+    .sidebar-backdrop {
+      position: fixed;
+      inset: var(--topbar-height) 0 0;
+      z-index: 3;
+      background: oklch(0.15 0.01 65 / 0.35);
+    }
+    .sidebar-backdrop[hidden] {
+      display: none;
+    }
+    .model-select {
+      max-inline-size: 10.5rem;
+    }
+    .conn-pill {
+      display: none;
+    }
+  }
+</style>

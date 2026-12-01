@@ -1,0 +1,125 @@
+---
+import MoonIcon from "@/assets/icons/moon.svg";
+import SunIcon from "@/assets/icons/sun.svg";
+---
+
+<theme-switch>
+  <button type="button" class="theme-switch" aria-label="暗色模式" aria-pressed="false">
+    <SunIcon class="theme-sun" width={16} height={16} aria-hidden="true" focusable="false" />
+    <MoonIcon class="theme-moon" width={16} height={16} aria-hidden="true" focusable="false" />
+  </button>
+</theme-switch>
+
+<script>
+  class ThemeSwitch extends HTMLElement {
+    #controller?: AbortController;
+    #observer?: MutationObserver;
+
+    get #button() {
+      return this.querySelector<HTMLButtonElement>("button");
+    }
+
+    connectedCallback() {
+      this.#controller?.abort();
+      this.#observer?.disconnect();
+
+      this.#controller = new AbortController();
+      this.addEventListener("click", (event) => this.#onClick(event), {
+        signal: this.#controller.signal,
+      });
+
+      this.#observer = new MutationObserver(() => this.#sync());
+      this.#observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+
+      this.#sync();
+    }
+
+    disconnectedCallback() {
+      this.#controller?.abort();
+      this.#observer?.disconnect();
+    }
+
+    #sync() {
+      const isDark = document.documentElement.dataset.theme === "dark";
+      this.#button?.setAttribute("aria-pressed", String(isDark));
+    }
+
+    #onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element) || !event.target.closest("button")) return;
+      const root = document.documentElement;
+      const theme = root.dataset.theme === "dark" ? "light" : "dark";
+      root.dataset.theme = theme;
+      localStorage.setItem("theme", theme);
+    }
+  }
+
+  if (!customElements.get("theme-switch")) {
+    customElements.define("theme-switch", ThemeSwitch);
+  }
+</script>
+
+<style>
+  theme-switch:not([hidden]) {
+    display: contents;
+  }
+  .theme-switch {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    inline-size: 32px;
+    block-size: 32px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    color: var(--fg-muted);
+    background: transparent;
+    cursor: pointer;
+    transition:
+      background-color var(--theme-transition, 0s),
+      border-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s);
+  }
+  .theme-switch:hover {
+    color: var(--accent-fg);
+    background: var(--surface-subtle);
+  }
+  .theme-switch:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  @media (pointer: coarse) {
+    .theme-switch {
+      position: relative;
+    }
+    .theme-switch::after {
+      content: "";
+      position: absolute;
+      inset: -7px;
+    }
+  }
+  .theme-switch svg {
+    grid-area: 1 / 1;
+    pointer-events: none;
+    transition:
+      opacity var(--theme-transition, 0s),
+      transform var(--theme-transition, 0s);
+  }
+  .theme-moon,
+  :global(html[data-theme="dark"]) .theme-sun {
+    opacity: 0;
+  }
+  .theme-moon {
+    transform: rotate(-90deg);
+  }
+  :global(html[data-theme="dark"]) .theme-sun {
+    transform: rotate(90deg);
+  }
+  :global(html[data-theme="dark"]) .theme-moon {
+    opacity: 1;
+    transform: rotate(0deg);
+  }
+</style>

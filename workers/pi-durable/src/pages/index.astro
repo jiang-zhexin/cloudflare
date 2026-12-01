@@ -1,0 +1,1190 @@
+---
+import PlusIcon from "@/assets/icons/plus.svg";
+import SettingsIcon from "@/assets/icons/settings.svg";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Layout from "@/layouts/Layout.astro";
+---
+
+<Layout title="工作台 · Zhexin Cloud">
+  <div class="dashboard">
+    <SiteHeader>
+      <a class="account-chip" data-account-link href="#" aria-label="前往账户中心" hidden>
+        <span data-chip-fallback aria-hidden="true"></span>
+        <img
+          class="chip-avatar-image"
+          data-chip-image
+          alt=""
+          width="32"
+          height="32"
+          decoding="async"
+          referrerpolicy="no-referrer"
+          hidden
+        />
+      </a>
+    </SiteHeader>
+
+    <main>
+      <p class="eyebrow" lang="en">
+        Pi Durable Workspace
+      </p>
+      <h1>工作台</h1>
+      <p class="intro">管理你的 AI 对话项目和模型凭证。</p>
+      <noscript>请启用 JavaScript 以使用工作台。</noscript>
+
+      <p class="global-status" data-global-status role="status">
+        正在加载工作台…
+      </p>
+
+      <workspace-home class="workspace" hidden>
+        <nav aria-label="工作台目录">
+          <a href="#projects">我的项目</a>
+          <a href="#credentials">API 凭证</a>
+        </nav>
+
+        <div class="cards">
+          <section class="card" id="projects">
+            <div class="card-head">
+              <div>
+                <h2>我的项目</h2>
+                <p>每个项目对应独立的多人实时对话空间与 Agent 配置。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                popovertarget="create-project-dialog"
+                aria-label="新建项目"
+                title="新建项目"
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p class="section-status" data-projects-status role="status"></p>
+            <ul class="item-list" data-project-list></ul>
+
+            <template data-project-template>
+              <li class="row item project-item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <a class="item-link" data-open-link href="#"></a>
+                    <span class="badge" data-role-badge></span>
+                  </div>
+                  <p data-project-meta></p>
+                </div>
+                <div class="row-actions">
+                  <a class="icon-link" data-settings-link href="#" aria-label="项目设置">
+                    <SettingsIcon width={16} height={16} aria-hidden="true" />
+                  </a>
+                </div>
+              </li>
+            </template>
+          </section>
+
+          <section class="card" id="credentials">
+            <div class="card-head">
+              <div>
+                <h2>API 凭证</h2>
+                <p>凭证归属你的个人账号，可在多个项目的设置页按需授权绑定。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                popovertarget="create-credential-dialog"
+                aria-label="添加 API 凭证"
+                title="添加 API 凭证"
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p class="section-status" data-credentials-status role="status"></p>
+            <ul class="item-list" data-credential-list></ul>
+
+            <template data-credential-template>
+              <li class="row item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <strong data-cred-name></strong>
+                    <span class="badge neutral" data-cred-provider></span>
+                  </div>
+                  <p data-cred-meta></p>
+                </div>
+                <div class="row-actions">
+                  <button type="button" data-action="edit-credential">
+                    编辑
+                  </button>
+                  <button type="button" class="danger-btn" data-action="delete-credential">
+                    删除
+                  </button>
+                </div>
+              </li>
+            </template>
+          </section>
+        </div>
+
+        <dialog
+          id="create-project-dialog"
+          popover="auto"
+          data-create-project-dialog
+          aria-labelledby="create-project-title"
+        >
+          <h1 id="create-project-title" class="dialog-title">
+            新建项目
+          </h1>
+          <form class="dialog-form" data-create-project-form>
+            <div class="field">
+              <label for="new-project-name">项目名称</label>
+              <input
+                id="new-project-name"
+                name="name"
+                type="text"
+                placeholder="输入新项目名称…"
+                maxlength="100"
+                required
+              />
+            </div>
+            <p class="dialog-error" data-create-project-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                popovertarget="create-project-dialog"
+                popovertargetaction="hide"
+              >
+                取消
+              </button>
+              <button type="submit" class="primary">
+                新建项目
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="create-credential-dialog"
+          popover="auto"
+          data-create-credential-dialog
+          aria-labelledby="create-cred-title"
+        >
+          <h1 id="create-cred-title" class="dialog-title">
+            添加 API 凭证
+          </h1>
+          <form class="dialog-form" data-create-credential-form>
+            <div class="field">
+              <label for="cred-name">备注名称</label>
+              <input
+                id="cred-name"
+                name="name"
+                type="text"
+                placeholder="例如：个人 OpenAI"
+                maxlength="100"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="cred-provider">模型提供商</label>
+              <select id="cred-provider" name="provider" required></select>
+            </div>
+            <div class="field">
+              <label for="cred-key">API Key</label>
+              <input
+                id="cred-key"
+                name="apiKey"
+                type="password"
+                autocomplete="off"
+                placeholder="sk-..."
+                maxlength="512"
+                required
+              />
+            </div>
+            <p class="dialog-error" data-create-cred-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                popovertarget="create-credential-dialog"
+                popovertargetaction="hide"
+              >
+                取消
+              </button>
+              <button type="submit" class="primary">
+                保存凭证
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="edit-credential-dialog"
+          popover="auto"
+          data-edit-credential-dialog
+          aria-labelledby="edit-cred-title"
+        >
+          <h1 id="edit-cred-title" class="dialog-title">
+            编辑 API 凭证
+          </h1>
+          <form class="dialog-form" data-edit-credential-form>
+            <div class="field">
+              <label for="edit-cred-name">备注名称</label>
+              <input id="edit-cred-name" name="name" type="text" maxlength="100" required />
+            </div>
+            <div class="field">
+              <label for="edit-cred-key">新的 API Key（留空则保持不变）</label>
+              <input
+                id="edit-cred-key"
+                name="apiKey"
+                type="password"
+                autocomplete="off"
+                placeholder="输入新 Key 以轮换"
+                maxlength="512"
+              />
+            </div>
+            <p class="dialog-error" data-edit-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                popovertarget="edit-credential-dialog"
+                popovertargetaction="hide"
+              >
+                取消
+              </button>
+              <button type="submit" class="primary">
+                保存更改
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="delete-credential-dialog"
+          popover="auto"
+          data-delete-credential-dialog
+          aria-labelledby="delete-cred-title"
+        >
+          <h1 id="delete-cred-title" class="dialog-title">
+            删除该 API 凭证？
+          </h1>
+          <p class="dialog-body" data-delete-cred-copy></p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              popovertarget="delete-credential-dialog"
+              popovertargetaction="hide"
+              autofocus
+            >
+              取消
+            </button>
+            <button type="button" class="danger-btn" data-action="confirm-delete-credential">
+              确认删除
+            </button>
+          </div>
+        </dialog>
+      </workspace-home>
+    </main>
+  </div>
+</Layout>
+
+<script>
+  import {
+    apiClient,
+    ApiError,
+    UnauthorizedError,
+    type CreateCredentialInput,
+    type ProjectListItem,
+    type ProviderCatalogItem,
+    type UserCredential,
+    type UserProfile,
+  } from "@/client/api.ts";
+  import { AUTH_ORIGIN, formatDateTime, parseAvatarUrl } from "@/client/config.ts";
+
+  class WorkspaceHome extends HTMLElement {
+    #controller?: AbortController;
+    #providers: readonly ProviderCatalogItem[] = [];
+    #credentials: UserCredential[] = [];
+    #projects: ProjectListItem[] = [];
+    #editingCredentialId: string | null = null;
+    #deletingCredentialId: string | null = null;
+
+    get #globalStatus() {
+      return document.querySelector<HTMLElement>("[data-global-status]");
+    }
+    get #projectsStatus() {
+      return this.querySelector<HTMLElement>("[data-projects-status]");
+    }
+    get #credentialsStatus() {
+      return this.querySelector<HTMLElement>("[data-credentials-status]");
+    }
+    get #projectList() {
+      return this.querySelector<HTMLUListElement>("[data-project-list]");
+    }
+    get #projectTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-project-template]");
+    }
+    get #credentialList() {
+      return this.querySelector<HTMLUListElement>("[data-credential-list]");
+    }
+    get #credentialTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-credential-template]");
+    }
+    get #providerSelect() {
+      return this.querySelector("#cred-provider") as HTMLSelectElement | null;
+    }
+    get #createProjectDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-create-project-dialog]");
+    }
+    get #createProjectForm() {
+      return this.querySelector<HTMLFormElement>("[data-create-project-form]");
+    }
+    get #createProjectError() {
+      return this.querySelector<HTMLElement>("[data-create-project-error]");
+    }
+    get #createCredentialDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-create-credential-dialog]");
+    }
+    get #createCredentialForm() {
+      return this.querySelector<HTMLFormElement>("[data-create-credential-form]");
+    }
+    get #createCredentialError() {
+      return this.querySelector<HTMLElement>("[data-create-cred-error]");
+    }
+    get #editDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-edit-credential-dialog]");
+    }
+    get #editForm() {
+      return this.querySelector<HTMLFormElement>("[data-edit-credential-form]");
+    }
+    get #editError() {
+      return this.querySelector<HTMLElement>("[data-edit-error]");
+    }
+    get #deleteDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-delete-credential-dialog]");
+    }
+    get #deleteCopy() {
+      return this.querySelector<HTMLElement>("[data-delete-cred-copy]");
+    }
+
+    connectedCallback() {
+      this.#controller?.abort();
+      this.#controller = new AbortController();
+      const { signal } = this.#controller;
+
+      this.#createProjectForm?.addEventListener(
+        "submit",
+        (event) => void this.#onCreateProject(event),
+        { signal },
+      );
+      this.#createCredentialForm?.addEventListener(
+        "submit",
+        (event) => void this.#onCreateCredential(event),
+        { signal },
+      );
+      this.#createProjectDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if (this.#createProjectError) {
+            this.#createProjectError.hidden = true;
+            this.#createProjectError.textContent = "";
+          }
+          if ((event as ToggleEvent).newState === "open") {
+            this.#createProjectForm?.querySelector<HTMLInputElement>("#new-project-name")?.focus();
+          }
+        },
+        { signal },
+      );
+      this.#createCredentialDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if (this.#createCredentialError) {
+            this.#createCredentialError.hidden = true;
+            this.#createCredentialError.textContent = "";
+          }
+          if ((event as ToggleEvent).newState === "open") {
+            this.#createCredentialForm?.querySelector<HTMLInputElement>("#cred-name")?.focus();
+          }
+        },
+        { signal },
+      );
+      this.#editForm?.addEventListener("submit", (event) => void this.#onSaveCredential(event), {
+        signal,
+      });
+      this.#editDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if ((event as ToggleEvent).newState === "closed") {
+            this.#editingCredentialId = null;
+          }
+        },
+        { signal },
+      );
+      this.#deleteDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if ((event as ToggleEvent).newState === "closed") {
+            this.#deletingCredentialId = null;
+          }
+        },
+        { signal },
+      );
+      this.addEventListener("click", (event) => void this.#onClick(event), { signal });
+
+      void this.#load(signal);
+    }
+
+    disconnectedCallback() {
+      this.#controller?.abort();
+    }
+
+    #setGlobalStatus(message: string) {
+      const el = this.#globalStatus;
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = message.length === 0;
+    }
+
+    #renderUserChip(user: UserProfile, signal: AbortSignal) {
+      const link = document.querySelector<HTMLAnchorElement>("[data-account-link]");
+      const fallback = document.querySelector<HTMLElement>("[data-chip-fallback]");
+      const img = document.querySelector<HTMLImageElement>("[data-chip-image]");
+      if (!link) return;
+
+      const displayName = user.name || user.email;
+      link.href = AUTH_ORIGIN;
+      link.title = `${displayName} · 前往账户中心`;
+      link.setAttribute("aria-label", `${displayName}，前往账户中心`);
+
+      const initial = [...displayName.trim()][0]?.toUpperCase() ?? "?";
+      if (fallback) {
+        fallback.textContent = initial;
+        fallback.hidden = false;
+      }
+
+      const safeAvatar = parseAvatarUrl(user.image);
+      if (img && safeAvatar) {
+        img.addEventListener(
+          "load",
+          () => {
+            if (fallback) fallback.hidden = true;
+            img.hidden = false;
+          },
+          { once: true, signal },
+        );
+        img.addEventListener(
+          "error",
+          () => {
+            img.hidden = true;
+            if (fallback) fallback.hidden = false;
+          },
+          { once: true, signal },
+        );
+        img.src = safeAvatar;
+        if (img.complete && img.naturalWidth > 0) {
+          if (fallback) fallback.hidden = true;
+          img.hidden = false;
+        }
+      }
+      link.hidden = false;
+    }
+
+    async #load(signal: AbortSignal) {
+      try {
+        const [me, providersRes, projectsRes, credsRes] = await Promise.all([
+          apiClient.getMe(signal),
+          apiClient.listProviders(signal),
+          apiClient.listProjects(signal),
+          apiClient.listCredentials(signal),
+        ]);
+        if (signal.aborted) return;
+
+        this.#providers = providersRes.providers;
+        this.#projects = projectsRes.projects;
+        this.#credentials = credsRes.credentials;
+
+        this.#renderUserChip(me, signal);
+        this.#renderProviderOptions();
+        this.#renderProjects();
+        this.#renderCredentials();
+        this.#setGlobalStatus("");
+        this.hidden = false;
+      } catch (error) {
+        if (signal.aborted || error instanceof UnauthorizedError) return;
+        this.#setGlobalStatus(
+          error instanceof ApiError ? error.message : "加载工作台失败，请刷新重试。",
+        );
+      }
+    }
+
+    #providerName(providerId: string): string {
+      return this.#providers.find((p) => p.id === providerId)?.name ?? providerId;
+    }
+
+    #renderProviderOptions() {
+      const select = this.#providerSelect;
+      if (!select) return;
+      const options = this.#providers.map((provider) => {
+        const option = document.createElement("option");
+        option.value = provider.id;
+        option.textContent = provider.name;
+        return option;
+      });
+      select.replaceChildren(...options);
+    }
+
+    #renderProjects() {
+      const list = this.#projectList;
+      const template = this.#projectTemplate;
+      if (!list || !template) return;
+
+      const nodes = this.#projects.map((project) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const chatHref = `/project?id=${encodeURIComponent(project.id)}`;
+        const settingsHref = `/project/settings?id=${encodeURIComponent(project.id)}`;
+
+        const openLink = fragment.querySelector<HTMLAnchorElement>("[data-open-link]");
+        const settingsLink = fragment.querySelector<HTMLAnchorElement>("[data-settings-link]");
+        const roleBadge = fragment.querySelector<HTMLElement>("[data-role-badge]");
+        const meta = fragment.querySelector<HTMLElement>("[data-project-meta]");
+
+        if (openLink) {
+          openLink.textContent = project.name;
+          openLink.href = chatHref;
+        }
+        if (settingsLink) {
+          settingsLink.href = settingsHref;
+          settingsLink.setAttribute("aria-label", `项目设置：${project.name}`);
+        }
+        if (roleBadge) {
+          const isOwner = project.role === "owner";
+          roleBadge.textContent = isOwner ? "Owner" : "Member";
+          if (!isOwner) roleBadge.classList.add("neutral");
+        }
+        if (meta) {
+          meta.textContent = `更新于 ${formatDateTime(project.updated_at)}`;
+        }
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+      if (this.#projectsStatus) {
+        this.#projectsStatus.textContent =
+          this.#projects.length === 0 ? "还没有项目，点击右上角 + 创建你的第一个对话空间。" : "";
+      }
+    }
+
+    #renderCredentials() {
+      const list = this.#credentialList;
+      const template = this.#credentialTemplate;
+      if (!list || !template) return;
+
+      const nodes = this.#credentials.map((cred) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const nameEl = fragment.querySelector<HTMLElement>("[data-cred-name]");
+        const providerEl = fragment.querySelector<HTMLElement>("[data-cred-provider]");
+        const metaEl = fragment.querySelector<HTMLElement>("[data-cred-meta]");
+        const editBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="edit-credential"]',
+        );
+        const deleteBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="delete-credential"]',
+        );
+
+        if (nameEl) nameEl.textContent = cred.name;
+        if (providerEl) providerEl.textContent = this.#providerName(cred.provider);
+        if (metaEl) {
+          metaEl.textContent = `${cred.hint} · 更新于 ${formatDateTime(cred.updatedAt)}`;
+        }
+        if (editBtn) editBtn.dataset.credentialId = cred.id;
+        if (deleteBtn) deleteBtn.dataset.credentialId = cred.id;
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+      if (this.#credentialsStatus) {
+        this.#credentialsStatus.textContent =
+          this.#credentials.length === 0
+            ? "尚未添加任何 API 凭证，点击右上角 + 添加后即可在项目设置中授权使用。"
+            : "";
+      }
+    }
+
+    async #onCreateProject(event: SubmitEvent) {
+      event.preventDefault();
+      const form = this.#createProjectForm;
+      if (!form) return;
+
+      const formData = new FormData(form);
+      const name = String(formData.get("name") ?? "").trim();
+      if (!name) return;
+
+      const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (button) button.disabled = true;
+      if (this.#createProjectError) this.#createProjectError.hidden = true;
+
+      try {
+        const { project } = await apiClient.createProject(name);
+        this.#projects = [project, ...this.#projects];
+        form.reset();
+        this.#renderProjects();
+        this.#createProjectDialog?.hidePopover();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#createProjectError) {
+          this.#createProjectError.textContent =
+            error instanceof ApiError ? error.message : "创建项目失败，请稍后重试。";
+          this.#createProjectError.hidden = false;
+        }
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    async #onCreateCredential(event: SubmitEvent) {
+      event.preventDefault();
+      const form = this.#createCredentialForm;
+      if (!form) return;
+
+      const formData = new FormData(form);
+      const name = String(formData.get("name") ?? "").trim();
+      const provider = String(formData.get("provider") ?? "") as CreateCredentialInput["provider"];
+      const apiKey = String(formData.get("apiKey") ?? "").trim();
+      if (!name || !provider || !apiKey) return;
+
+      const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (button) button.disabled = true;
+      if (this.#createCredentialError) this.#createCredentialError.hidden = true;
+
+      try {
+        const { credential } = await apiClient.createCredential({ name, provider, apiKey });
+        this.#credentials = [credential, ...this.#credentials];
+        form.reset();
+        this.#renderCredentials();
+        this.#createCredentialDialog?.hidePopover();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#createCredentialError) {
+          this.#createCredentialError.textContent =
+            error instanceof ApiError ? error.message : "保存凭证失败，请稍后重试。";
+          this.#createCredentialError.hidden = false;
+        }
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    async #onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLButtonElement>("button[data-action]");
+      if (!button) return;
+
+      switch (button.dataset.action) {
+        case "edit-credential": {
+          const id = button.dataset.credentialId;
+          const cred = this.#credentials.find((item) => item.id === id);
+          if (!cred || !this.#editDialog || !this.#editForm) return;
+          this.#editingCredentialId = cred.id;
+          const nameInput = this.#editForm.querySelector<HTMLInputElement>("#edit-cred-name");
+          const keyInput = this.#editForm.querySelector<HTMLInputElement>("#edit-cred-key");
+          if (nameInput) nameInput.value = cred.name;
+          if (keyInput) keyInput.value = "";
+          if (this.#editError) {
+            this.#editError.hidden = true;
+            this.#editError.textContent = "";
+          }
+          this.#editDialog.showPopover();
+          nameInput?.focus();
+          break;
+        }
+        case "delete-credential": {
+          const id = button.dataset.credentialId;
+          const cred = this.#credentials.find((item) => item.id === id);
+          if (!cred || !this.#deleteDialog) return;
+          this.#deletingCredentialId = cred.id;
+          if (this.#deleteCopy) {
+            this.#deleteCopy.textContent = `确认删除「${cred.name}」(${cred.hint})？所有已授权使用该凭证的项目将自动解绑，且操作不可撤销。`;
+          }
+          this.#deleteDialog.showPopover();
+          break;
+        }
+        case "confirm-delete-credential": {
+          const id = this.#deletingCredentialId;
+          if (!id) return;
+          button.disabled = true;
+          try {
+            await apiClient.deleteCredential(id);
+            this.#credentials = this.#credentials.filter((item) => item.id !== id);
+            this.#renderCredentials();
+            this.#deleteDialog?.hidePopover();
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            this.#deleteDialog?.hidePopover();
+            if (this.#credentialsStatus) {
+              this.#credentialsStatus.textContent =
+                error instanceof ApiError ? error.message : "删除凭证失败，请稍后重试。";
+            }
+          } finally {
+            button.disabled = false;
+          }
+          break;
+        }
+      }
+    }
+
+    async #onSaveCredential(event: SubmitEvent) {
+      event.preventDefault();
+      const id = this.#editingCredentialId;
+      const form = this.#editForm;
+      if (!id || !form) return;
+
+      const formData = new FormData(form);
+      const name = String(formData.get("name") ?? "").trim();
+      const apiKey = String(formData.get("apiKey") ?? "").trim();
+      if (!name) return;
+
+      const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      if (this.#editError) this.#editError.hidden = true;
+
+      try {
+        const payload = apiKey.length > 0 ? { name, apiKey } : { name };
+        const { credential } = await apiClient.updateCredential(id, payload);
+        this.#credentials = this.#credentials.map((item) => (item.id === id ? credential : item));
+        this.#renderCredentials();
+        this.#editDialog?.hidePopover();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#editError) {
+          this.#editError.textContent =
+            error instanceof ApiError ? error.message : "更新凭证失败，请重试。";
+          this.#editError.hidden = false;
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    }
+  }
+
+  if (!customElements.get("workspace-home")) {
+    customElements.define("workspace-home", WorkspaceHome);
+  }
+</script>
+
+<style>
+  :global(html) {
+    scroll-padding-block-start: var(--topbar-height);
+  }
+  .dashboard {
+    min-block-size: 100dvh;
+    font:
+      0.9375rem/1.6 system-ui,
+      sans-serif;
+    overflow-wrap: anywhere;
+  }
+  .account-chip {
+    display: grid;
+    place-items: center;
+    flex: none;
+    inline-size: 32px;
+    block-size: 32px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    text-decoration: none;
+    font-size: 0.8rem;
+    font-weight: 650;
+    transition:
+      border-color var(--theme-transition, 0s),
+      opacity var(--theme-transition, 0s);
+  }
+  .account-chip[hidden] {
+    display: none;
+  }
+  .account-chip:hover {
+    border-color: var(--border-strong);
+  }
+  .account-chip:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .chip-avatar-image {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+  .account-chip [hidden] {
+    display: none;
+  }
+
+  main {
+    max-inline-size: 55rem;
+    margin-inline: auto;
+    padding: clamp(2rem, 5vw, 4rem) 1.25rem;
+  }
+  h1,
+  h2,
+  p,
+  ul {
+    margin: 0;
+  }
+  h1 {
+    font-size: clamp(1.7rem, 3vw, 2.15rem);
+    line-height: 1.25;
+  }
+  h2 {
+    margin-block-end: 0.25rem;
+    font-size: 1.05rem;
+  }
+  p {
+    color: var(--fg-muted);
+  }
+  .eyebrow {
+    margin-block-end: 0.4rem;
+    color: var(--accent-fg);
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.16em;
+  }
+  .intro {
+    margin-block-start: 0.5rem;
+  }
+  .global-status {
+    margin-block-start: 1.5rem;
+    font-size: 0.9rem;
+  }
+  .global-status[hidden] {
+    display: none;
+  }
+
+  .workspace {
+    margin-block-start: 2rem;
+    display: grid;
+    grid-template-columns: 10rem minmax(0, 1fr);
+    align-items: start;
+    gap: 1.5rem;
+  }
+  .workspace[hidden] {
+    display: none;
+  }
+  nav,
+  .cards {
+    display: grid;
+    gap: 0.25rem;
+  }
+  nav {
+    position: sticky;
+    inset-block-start: calc(var(--topbar-height) + 1rem);
+  }
+  nav a {
+    padding: 0.5rem 0.85rem;
+    border-radius: 0.45rem;
+    text-decoration: none;
+    color: var(--fg-muted);
+    transition: background-color var(--theme-transition, 0s);
+  }
+  nav a:hover,
+  nav a:focus-visible {
+    background-color: var(--surface-subtle);
+    color: var(--fg);
+  }
+  nav a:focus-visible {
+    outline: 2px solid var(--ring);
+  }
+
+  .cards {
+    gap: 1.15rem;
+  }
+  .card {
+    padding: clamp(1rem, 3vw, 1.35rem);
+    border: 1px solid var(--border);
+    border-radius: 0.7rem;
+    background: var(--surface);
+    box-shadow: 0 3px 9px oklch(0.15 0.01 65 / 0.06);
+    scroll-margin-block: 1rem;
+    transition:
+      background-color var(--theme-transition, 0s),
+      border-color var(--theme-transition, 0s);
+  }
+  .card p {
+    font-size: 0.85rem;
+  }
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .card-head > div {
+    min-inline-size: 0;
+  }
+  button.card-add-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    min-block-size: 2.25rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: var(--accent-fg);
+  }
+  button.card-add-btn svg {
+    stroke-width: 2.2;
+  }
+  button.card-add-btn:not(:disabled):hover {
+    border: 0;
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+  }
+
+  .dialog-form {
+    display: grid;
+    gap: 0.75rem;
+  }
+  .field {
+    display: grid;
+    gap: 0.3rem;
+  }
+  .field label {
+    font-size: 0.82rem;
+    font-weight: 550;
+    color: var(--fg-muted);
+  }
+  input,
+  select {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.3rem;
+    padding: 0.4rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-input);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.88rem;
+    transition:
+      border-color var(--theme-transition, 0s),
+      background-color var(--theme-transition, 0s);
+  }
+  input:focus-visible,
+  select:focus-visible {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .section-status:not(:empty) {
+    margin-block-start: 0.85rem;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+  }
+  .item-list:not(:empty) {
+    margin-block-start: 0.85rem;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .item {
+    margin-block-start: 0.85rem;
+    padding-block-start: 0.85rem;
+    border-block-start: 1px solid var(--border);
+  }
+  .item:first-child {
+    margin-block-start: 0;
+  }
+  .item-main {
+    min-inline-size: 0;
+  }
+  .item-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .project-item {
+    position: relative;
+    margin-block-start: 0.5rem;
+    margin-inline: -0.6rem;
+    padding: 0.7rem 0.6rem;
+    border-block-start: 0;
+    border-radius: 0.55rem;
+    transition: background-color var(--theme-transition, 0s);
+  }
+  .project-item:first-child {
+    margin-block-start: 0;
+  }
+  .project-item:hover {
+    background: var(--surface-subtle);
+  }
+  .item-link {
+    color: var(--fg);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .project-item .item-link::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .project-item .item-link:focus-visible {
+    outline: none;
+  }
+  .project-item:has(.item-link:focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .project-item:hover .item-link {
+    color: var(--accent-fg);
+  }
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .icon-link {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    inline-size: 2rem;
+    block-size: 2rem;
+    border: 0;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-muted);
+    text-decoration: none;
+    transition:
+      color var(--theme-transition, 0s),
+      background-color var(--theme-transition, 0s);
+  }
+  .icon-link:hover {
+    color: var(--fg);
+    background: var(--surface);
+  }
+  .icon-link:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .badge {
+    padding: 0.1rem 0.5rem;
+    border-radius: 1rem;
+    background: var(--success-bg);
+    color: var(--success-fg);
+    font-size: 0.74rem;
+    font-weight: 550;
+  }
+  .badge.neutral {
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+  }
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-block-size: 2.05rem;
+    padding: 0.3rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.42rem;
+    background: var(--surface);
+    color: var(--fg);
+    text-decoration: none;
+    font: inherit;
+    font-size: 0.84rem;
+    cursor: pointer;
+    transition:
+      background-color var(--theme-transition, 0s),
+      border-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s),
+      opacity var(--theme-transition, 0s);
+  }
+  button:not(:disabled):hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+  button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  button:disabled {
+    color: var(--fg-subtle);
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  button.primary {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--accent-on);
+    font-weight: 550;
+  }
+  button.primary:not(:disabled):hover {
+    background: var(--accent-hover);
+    border-color: transparent;
+  }
+  button.danger-btn {
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+  }
+  button.danger-btn:not(:disabled):hover {
+    border-color: var(--danger-fg);
+    background: var(--danger-bg);
+  }
+
+  .dialog-title {
+    margin: 0 0 0.75rem;
+    font-size: 1.1rem;
+    line-height: 1.3;
+  }
+  .dialog-body {
+    margin: 0 0 1.15rem;
+    font-size: 0.88rem;
+  }
+  .dialog-error {
+    color: var(--danger-fg);
+    font-size: 0.84rem;
+  }
+  .dialog-error[hidden] {
+    display: none;
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-block-start: 0.5rem;
+  }
+
+  @media (max-width: 42rem) {
+    :global(html) {
+      scroll-padding-block-start: calc(var(--topbar-height) + 4rem);
+    }
+    .workspace {
+      display: block;
+    }
+    nav {
+      inset-block-start: var(--topbar-height);
+      z-index: 1;
+      display: flex;
+      overflow-x: auto;
+      margin-block-end: 1rem;
+      padding: 0.25rem;
+      border-block-end: 1px solid var(--border);
+      background-color: var(--bg);
+    }
+    nav a {
+      flex: none;
+      white-space: nowrap;
+    }
+  }
+</style>

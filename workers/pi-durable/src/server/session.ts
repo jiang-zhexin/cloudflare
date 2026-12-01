@@ -1,0 +1,790 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { MutableModels } from "@earendil-works/pi-ai/models";
+import {
+  AgentDoc,
+  configure,
+  type Conversation,
+  type ConversationId,
+  type ConversationRecord,
+  type ConversationView,
+  type Cursor,
+  defineDocFamily,
+  type EntryId,
+  Harness,
+  type ModelRef,
+  ROOT_CONVERSATION_ID,
+  type Wake,
+  type WatchHandle,
+} from "@earendil-works/pi-durable";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { DurableObject } from "cloudflare:workers";
+
+import {
+  InvalidClientCommand,
+  MAX_CLIENT_FRAME_CHARACTERS,
+  parseClientCommand,
+  type ClientCommand,
+  type ConversationSummary,
+  type ServerEvent,
+} from "../shared/protocol.ts";
+import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
+import { D1ProjectCredentialStore } from "./credentials.ts";
+import { createProjectModels, isSupportedProviderId } from "./providers.ts";
+import { KeyedSerialQueue } from "./serial.ts";
+
+export const INTERNAL_PROJECT_ID_HEADER = "x-pi-project-id";
+export const INTERNAL_USER_ID_HEADER = "x-pi-user-id";
+export const INTERNAL_USER_NAME_HEADER = "x-pi-user-name";
+
+const PROJECT_ID_STORAGE_KEY = "app:project-id";
+const SETTINGS_STORAGE_KEY = "app:settings";
+const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
+const HEARTBEAT_MS = 60_000;
+const CONVERSATION_PAGE_SIZE = 100;
+
+interface ConversationMetaEntry {
+  readonly title?: string;
+  readonly deleted?: boolean;
+}
+
+type ConversationCommandReceipt = {
+  command: "prompt.submit";
+  conversationId: ConversationId;
+};
+
+const ConversationCommandReceipts = defineDocFamily<
+  {
+    receipt?: ConversationCommandReceipt;
+  },
+  null
+>({
+  family: true,
+  kind: "app.conversation-command-receipt",
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
+
+type SessionConnectionState = {
+  readonly userId: string;
+  readonly username: string;
+  readonly conversationId?: number;
+};
+
+type WSMessage = string | ArrayBuffer;
+
+export interface ProjectSettingsSnapshot {
+  readonly defaultModel?: ModelRef;
+  readonly systemPrompt?: string;
+}
+
+export interface ProjectSettingsPatch {
+  readonly defaultModel?: ModelRef | null | undefined;
+  readonly systemPrompt?: string | null | undefined;
+}
+
+const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
+  Response.json(body, headers === undefined ? { status } : { status, headers });
+
+const reportError = (
+  message: string,
+  error: unknown,
+  details: Readonly<Record<string, unknown>> = {},
+): void => {
+  console.error(
+    JSON.stringify({
+      message,
+      ...details,
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+};
+
+const isSessionConnectionState = (value: unknown): value is SessionConnectionState => {
+  if (typeof value !== "object" || value === null) return false;
+  const state = value as Record<string, unknown>;
+  return (
+    typeof state.userId === "string" &&
+    state.userId.length > 0 &&
+    typeof state.username === "string" &&
+    (state.conversationId === undefined ||
+      (typeof state.conversationId === "number" &&
+        Number.isSafeInteger(state.conversationId) &&
+        state.conversationId > 0))
+  );
+};
+
+const connectionState = (socket: WebSocket): SessionConnectionState | null => {
+  const attachment: unknown = socket.deserializeAttachment();
+  return isSessionConnectionState(attachment) ? attachment : null;
+};
+
+const setConnectionState = (socket: WebSocket, state: SessionConnectionState): void => {
+  socket.serializeAttachment(state);
+};
+
+const isReservedCloseCode = (code: number): boolean =>
+  code === 1005 || code === 1006 || code === 1015;
+
+const reciprocateClose = (socket: WebSocket, code: number, reason: string): void => {
+  if (isReservedCloseCode(code)) return;
+  try {
+    socket.close(code, reason);
+  } catch {
+    // The socket is already closed or no longer reachable.
+  }
+};
+
+const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
+
+const conversationSummary = (
+  conversation: ConversationRecord,
+  meta: ConversationMetaEntry | undefined,
+): ConversationSummary => ({
+  id: conversation.id,
+  ...(meta?.title === undefined ? {} : { title: meta.title }),
+});
+
+export class Session extends DurableObject<Env> {
+  #harness!: Harness;
+  #models!: MutableModels;
+  #projectId: string | undefined;
+  #settings: ProjectAgentSettings = {};
+  #conversationMeta: Record<string, ConversationMetaEntry> = {};
+  readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
+  readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
+  #alarmWrites: Promise<void> = Promise.resolve();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(() => this.#initialize());
+  }
+
+  async #initialize(): Promise<void> {
+    const fallback = Date.now() + HEARTBEAT_MS;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > fallback) {
+      await this.ctx.storage.setAlarm(fallback);
+    }
+
+    const [projectId, settings, conversationMeta] = await Promise.all([
+      this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
+      this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
+      this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
+    ]);
+    this.#projectId = projectId;
+    this.#settings = settings ?? {};
+    this.#conversationMeta = conversationMeta ?? {};
+
+    const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
+    this.#models = createProjectModels(credentials);
+
+    const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
+    const harness = await Harness.open(
+      storage,
+      {
+        ...createChatHarnessOptions({
+          models: this.#models,
+          getSettings: () => this.#settings,
+        }),
+        onReport: ({ error, ...report }) =>
+          reportError("Harness reported a failure", error, report),
+        onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
+      },
+      BACKGROUND_CONTEXT,
+    );
+
+    void harness.closed.then((end) => {
+      if (end.kind === "failed") this.ctx.abort("Harness failed");
+    });
+
+    try {
+      this.#harness = harness;
+      await this.#restoreViews();
+      await this.#arm(harness.wake());
+      harness.resume();
+    } catch (error) {
+      await harness.close(BACKGROUND_CONTEXT);
+      throw error;
+    }
+  }
+
+  async #ensureProjectId(projectId: string): Promise<void> {
+    if (this.#projectId === projectId) return;
+    await this.ctx.storage.put(PROJECT_ID_STORAGE_KEY, projectId);
+    this.#projectId = projectId;
+  }
+
+  // --- Typed DO RPC methods (called by Hono control-plane routes) ---
+
+  async initProject(projectId: string): Promise<void> {
+    await this.#ensureProjectId(projectId);
+  }
+
+  async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
+    if (projectId !== undefined) await this.#ensureProjectId(projectId);
+    return {
+      ...(this.#settings.defaultModel === undefined
+        ? {}
+        : { defaultModel: this.#settings.defaultModel }),
+      ...(this.#settings.systemPrompt === undefined
+        ? {}
+        : { systemPrompt: this.#settings.systemPrompt }),
+    };
+  }
+
+  async updateSettings(
+    projectId: string,
+    patch: ProjectSettingsPatch,
+  ): Promise<ProjectSettingsSnapshot> {
+    await this.#ensureProjectId(projectId);
+
+    let nextDefaultModel = this.#settings.defaultModel;
+    if (patch.defaultModel !== undefined) {
+      if (patch.defaultModel === null) {
+        nextDefaultModel = undefined;
+      } else {
+        this.#assertValidModel(patch.defaultModel);
+        nextDefaultModel = {
+          provider: patch.defaultModel.provider,
+          modelId: patch.defaultModel.modelId,
+        };
+      }
+    }
+
+    let nextSystemPrompt = this.#settings.systemPrompt;
+    if (patch.systemPrompt !== undefined) {
+      if (patch.systemPrompt === null || patch.systemPrompt.trim().length === 0) {
+        nextSystemPrompt = undefined;
+      } else {
+        nextSystemPrompt = patch.systemPrompt.trim();
+      }
+    }
+
+    const nextSettings: ProjectAgentSettings = {
+      ...(nextDefaultModel === undefined ? {} : { defaultModel: nextDefaultModel }),
+      ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
+    };
+
+    await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
+    this.#settings = nextSettings;
+
+    // If root conversation already exists with no model configured yet, apply the newly set default model.
+    if (nextDefaultModel !== undefined) {
+      await this.#harness.commit(async (tx) => {
+        const root = await tx.conversation(ROOT_CONVERSATION_ID);
+        if (root === undefined) return;
+        const agent = await tx.doc(AgentDoc, root.id);
+        if (agent.model === undefined) {
+          await configure(tx, root.id, { model: nextDefaultModel });
+        }
+      }, BACKGROUND_CONTEXT);
+    }
+
+    return this.getSettings();
+  }
+
+  async configureConversationModel(
+    projectId: string,
+    conversationId: number,
+    model: ModelRef,
+  ): Promise<void> {
+    await this.#ensureProjectId(projectId);
+    this.#assertValidModel(model);
+    const conversation = await this.#requireConversation(conversationId as ConversationId);
+    await conversation.configure({ model }, BACKGROUND_CONTEXT);
+  }
+
+  async kickUser(userId: string): Promise<number> {
+    let closed = 0;
+    for (const socket of this.#connections()) {
+      if (connectionState(socket)?.userId !== userId) continue;
+      closed++;
+      await this.#stopView(socket);
+      try {
+        socket.close(4003, "Removed from project");
+      } catch {
+        // Socket may already be closing.
+      }
+    }
+    return closed;
+  }
+
+  async destroy(): Promise<void> {
+    for (const socket of this.#connections()) {
+      await this.#stopView(socket);
+      try {
+        socket.close(4004, "Project deleted");
+      } catch {
+        // Socket may already be closing.
+      }
+    }
+    await this.#harness.close(BACKGROUND_CONTEXT);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  // --- Cloudflare Durable Object handlers ---
+
+  override async fetch(request: Request): Promise<Response> {
+    if (request.method !== "GET") {
+      return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+    }
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
+    }
+
+    const projectId = request.headers.get(INTERNAL_PROJECT_ID_HEADER);
+    const userId = request.headers.get(INTERNAL_USER_ID_HEADER);
+    const username = request.headers.get(INTERNAL_USER_NAME_HEADER);
+    if (!projectId || !userId || !username) {
+      return json({ error: "Unauthorized" }, 401);
+    }
+
+    await this.#ensureProjectId(projectId);
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+
+    this.ctx.acceptWebSocket(server);
+    setConnectionState(server, { userId, username });
+
+    try {
+      await this.#connect(server);
+    } catch (error) {
+      reportError("Session WebSocket connection failed", error, { userId });
+      try {
+        server.close(1011, "Session setup failed");
+      } catch {
+        // Socket may have already closed during setup.
+      }
+    }
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async alarm(): Promise<void> {
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    this.#harness.resume();
+    await this.#arm(this.#harness.wake());
+  }
+
+  override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
+    try {
+      await this.#connectionOperations.run(socket, () => this.#processMessage(socket, message));
+    } catch (error) {
+      reportError("Session WebSocket message failed", error);
+    }
+  }
+
+  override async webSocketClose(
+    socket: WebSocket,
+    code: number,
+    reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
+    try {
+      await this.#connectionOperations.run(socket, async () => {
+        await this.#stopView(socket);
+      });
+    } catch (error) {
+      reportError("Session WebSocket close failed", error);
+    } finally {
+      reciprocateClose(socket, code, reason);
+    }
+  }
+
+  override async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
+    try {
+      await this.#connectionOperations.run(socket, async () => {
+        reportError("Session WebSocket failed", error);
+        await this.#stopView(socket);
+      });
+    } catch (handlerError) {
+      reportError("Session WebSocket error cleanup failed", handlerError);
+    }
+  }
+
+  // --- Internal helpers ---
+
+  #assertValidModel(model: ModelRef): void {
+    if (!isSupportedProviderId(model.provider)) {
+      throw new Error(`Unsupported provider: ${model.provider}`);
+    }
+    const found = this.#models.getModel(model.provider, model.modelId);
+    if (found === undefined) {
+      throw new Error(`Unknown model ${model.provider}/${model.modelId}`);
+    }
+  }
+
+  async #connect(server: WebSocket): Promise<void> {
+    await this.#sendSessionSnapshot(server);
+  }
+
+  async #processMessage(socket: WebSocket, message: WSMessage): Promise<void> {
+    if (typeof message !== "string") {
+      this.#send(socket, {
+        type: "error",
+        error: { code: "invalid_message", message: "Binary messages are not supported" },
+      });
+      socket.close(1002, "Binary protocol frame");
+      return;
+    }
+
+    if (message.length > MAX_CLIENT_FRAME_CHARACTERS) {
+      this.#send(socket, {
+        type: "error",
+        error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
+      });
+      socket.close(1009, "Command frame too large");
+      return;
+    }
+
+    let command: ClientCommand;
+    try {
+      command = parseClientCommand(message);
+    } catch (error) {
+      if (!(error instanceof InvalidClientCommand)) throw error;
+      this.#send(socket, {
+        type: "error",
+        error: { code: "invalid_command", message: error.message },
+      });
+      socket.close(1002, "Invalid command frame");
+      return;
+    }
+
+    try {
+      await this.#handleCommand(socket, command);
+    } catch (error) {
+      reportError("Session command failed", error, { command: command.type });
+      this.#send(socket, {
+        type: "command.result",
+        command: command.type,
+        requestId: command.requestId,
+        ok: false,
+        error: {
+          code: "command_failed",
+          message: error instanceof Error ? error.message : "Command failed",
+        },
+      });
+    }
+  }
+
+  async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
+    switch (command.type) {
+      case "conversation.open":
+        await this.#requireConversation(command.conversationId as ConversationId);
+        await this.#watchConversation(socket, command.conversationId as ConversationId);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+
+      case "conversation.detach": {
+        await this.#stopView(socket);
+        const state = connectionState(socket);
+        if (state !== null) {
+          setConnectionState(socket, { userId: state.userId, username: state.username });
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
+
+      case "conversation.rename": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const key = String(conversation.id);
+        const existing = this.#conversationMeta[key];
+        const nextMeta: Record<string, ConversationMetaEntry> = {
+          ...this.#conversationMeta,
+          [key]: { ...existing, title: command.title },
+        };
+        await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+        this.#conversationMeta = nextMeta;
+        await this.#broadcastSessionSnapshot();
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+        });
+        return;
+      }
+
+      case "conversation.delete": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined);
+        const key = String(conversation.id);
+        const existing = this.#conversationMeta[key];
+        const nextMeta: Record<string, ConversationMetaEntry> = {
+          ...this.#conversationMeta,
+          [key]: { ...existing, deleted: true },
+        };
+        await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+        this.#conversationMeta = nextMeta;
+
+        for (const conn of this.#connections()) {
+          const connState = connectionState(conn);
+          if (connState?.conversationId === conversation.id) {
+            await this.#stopView(conn);
+            setConnectionState(conn, { userId: connState.userId, username: connState.username });
+            this.#send(conn, { type: "conversation.deleted", conversationId: conversation.id });
+          }
+        }
+        await this.#broadcastSessionSnapshot();
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+        });
+        return;
+      }
+
+      case "conversation.entries": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const page = await conversation.entries(
+          {
+            ...(command.minEntryId === undefined
+              ? {}
+              : { minEntryId: command.minEntryId as EntryId }),
+            ...(command.maxEntryId === undefined
+              ? {}
+              : { maxEntryId: command.maxEntryId as EntryId }),
+            order: command.order ?? "descending",
+          },
+          command.limit,
+          undefined,
+          BACKGROUND_CONTEXT,
+        );
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+          page: { items: page.items, ...(page.next === undefined ? {} : { next: page.next }) },
+        });
+        return;
+      }
+
+      case "prompt.submit": {
+        let conversation: Conversation;
+        let created = false;
+        if (command.conversationId === undefined) {
+          if (command.model !== undefined) {
+            this.#assertValidModel(command.model);
+          }
+          const result = await this.#harness.commit(async (tx) => {
+            const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
+            const existing = doc.receipt;
+            if (existing !== undefined) {
+              return { conversationId: existing.conversationId, created: false };
+            }
+            const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
+            if (command.model !== undefined) {
+              await configure(tx, conv.id, { model: command.model });
+            }
+            doc.receipt = {
+              command: command.type,
+              conversationId: conv.id,
+            };
+            return { conversationId: conv.id, created: true };
+          }, BACKGROUND_CONTEXT);
+          created = result.created;
+          conversation = await this.#requireConversation(result.conversationId);
+        } else {
+          conversation = await this.#requireConversation(command.conversationId as ConversationId);
+        }
+
+        const state = connectionState(socket);
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const submission = await conversation.submit(
+          {
+            type: "input",
+            content: attributedPrompt(state?.username ?? "User", command.content),
+            requestId: command.requestId,
+            whenBusy: "followUp",
+          },
+          BACKGROUND_CONTEXT,
+        );
+
+        if (command.conversationId === undefined) {
+          await this.#watchConversation(socket, conversation.id);
+          if (created) {
+            await this.#broadcastSessionSnapshot();
+          }
+        }
+
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+          submissionId: submission.id,
+        });
+        return;
+      }
+
+      case "conversation.abort": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        await conversation.abort(BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+        });
+        return;
+      }
+    }
+  }
+
+  async #requireConversation(id: ConversationId): Promise<Conversation> {
+    if (this.#conversationMeta[String(id)]?.deleted) {
+      throw new Error(`Conversation ${id} has been deleted`);
+    }
+    const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
+    if (conversation === undefined) {
+      throw new Error(`Conversation ${id} does not exist`);
+    }
+    return conversation;
+  }
+
+  async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
+    this.#send(socket, {
+      type: "session.snapshot",
+      conversations: await this.#sessionSnapshot(),
+    });
+  }
+
+  async #broadcastSessionSnapshot(): Promise<void> {
+    this.#broadcast({
+      type: "session.snapshot",
+      conversations: await this.#sessionSnapshot(),
+    });
+  }
+
+  #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
+    return this.#harness.commit(async (tx) => {
+      const conversations: ConversationSummary[] = [];
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        for (const item of page.items) {
+          if (item.owner !== undefined) continue;
+          const meta = this.#conversationMeta[String(item.id)];
+          if (meta?.deleted) continue;
+          conversations.push(conversationSummary(item, meta));
+        }
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return conversations;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async #watchConversation(socket: WebSocket, conversationId: ConversationId): Promise<void> {
+    await this.#stopView(socket);
+    const state = connectionState(socket);
+    if (state === null) return;
+    setConnectionState(socket, { userId: state.userId, username: state.username });
+
+    const conversation = await this.#requireConversation(conversationId);
+    const view = await conversation.watch(BACKGROUND_CONTEXT);
+    this.#views.set(socket, view);
+    setConnectionState(socket, {
+      userId: state.userId,
+      username: state.username,
+      conversationId,
+    });
+
+    this.#send(socket, { type: "conversation.view", conversationId, view: view.value });
+    view.start(async (call) => {
+      if (this.#views.get(socket) !== view || call.kind !== "value") return;
+      this.#send(socket, { type: "conversation.ops", conversationId, ops: call.ops });
+    });
+    void view.closed.finally(() => {
+      if (this.#views.get(socket) === view) this.#views.delete(socket);
+    });
+  }
+
+  async #stopView(socket: WebSocket): Promise<void> {
+    const view = this.#views.get(socket);
+    if (view === undefined) return;
+    this.#views.delete(socket);
+    await view.stop();
+  }
+
+  async #restoreViews(): Promise<void> {
+    for (const socket of this.#connections()) {
+      const attachment = connectionState(socket);
+      if (
+        attachment?.conversationId !== undefined &&
+        !this.#conversationMeta[String(attachment.conversationId)]?.deleted
+      ) {
+        await this.#watchConversation(socket, attachment.conversationId as ConversationId);
+      }
+    }
+  }
+
+  #connections(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((socket) => socket.readyState === WebSocket.OPEN);
+  }
+
+  #broadcast(event: ServerEvent): void {
+    const message = JSON.stringify(event);
+    for (const socket of this.#connections()) this.#sendMessage(socket, message);
+  }
+
+  #send(socket: WebSocket, event: ServerEvent): void {
+    this.#sendMessage(socket, JSON.stringify(event));
+  }
+
+  #sendMessage(socket: WebSocket, message: string): void {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(message);
+    } catch {
+      try {
+        socket.close(1011, "Unexpected send error");
+      } catch {
+        // Socket may already be closed.
+      }
+    }
+  }
+
+  #arm(wake: Wake): Promise<void> {
+    const write = this.#alarmWrites.then(async () => {
+      const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
+      const at =
+        heartbeat === undefined || wake.at === undefined
+          ? (heartbeat ?? wake.at)
+          : Math.min(heartbeat, wake.at);
+      if (at === undefined) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(at);
+    });
+    this.#alarmWrites = write.catch(() => undefined);
+    return write;
+  }
+}

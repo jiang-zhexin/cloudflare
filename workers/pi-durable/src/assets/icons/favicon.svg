@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path
+    fill="var(--accent-fg, currentColor)"
+    d="M18 27.2a14.5 14.5 0 0 1 28.78 2.82A10.5 10.5 0 0 1 57.98 39.8H31.09l12.6-12.6Z"
+  />
+  <path
+    fill="var(--fg, Canvas)"
+    d="M16.5 32h15.61l-12.6 12.6h37.66A10.5 10.5 0 0 1 47.5 51h-31a9.5 9.5 0 0 1 0-19Z"
+  />
+</svg>

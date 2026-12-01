@@ -1,0 +1,36 @@
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+
+import { worker as AuthWorker } from "../auth/cloudflare.config.ts";
+import * as entrypoint from "./src/index" with { type: "cf-worker" };
+
+export const worker = defineWorker({
+  name: "pi-durable",
+  compatibilityDate: "2026-11-24",
+  entrypoint: entrypoint,
+  workersDev: false,
+  observability: {
+    enabled: true,
+    redactQueryString: true,
+    traces: {
+      enabled: true,
+    },
+  },
+  assets: {
+    runWorkerFirst: ["/api/*"],
+    htmlHandling: "drop-trailing-slash",
+  },
+  exports: {
+    Session: exports.durableObject({ storage: "sqlite" }),
+  },
+});
+
+export default defineConfig({
+  worker: {
+    ...worker,
+    env: {
+      AUTH: bindings.worker({ worker: AuthWorker, exportName: "AuthService" }),
+      SESSIONS: bindings.durableObject({ exportName: "Session", worker }),
+      DB: bindings.d1({ name: "pi-durable", id: "bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0" }),
+    },
+  },
+});

@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "references": [{ "path": "../auth" }],
+  "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src"],
+  "contentMappers": [
+    {
+      "package": "reylo"
+    },
+    {
+      "package": "@astrojs/ts-content-mapper",
+      "extensions": [".astro"]
+    }
+  ]
+}

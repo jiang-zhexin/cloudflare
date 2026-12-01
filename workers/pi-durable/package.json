@@ -1,0 +1,35 @@
+{
+  "name": "@zhexin/pi-durable",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "astro": "astro",
+    "build": "cf build",
+    "check": "tsc -b --runExternalCode",
+    "dev": "cf dev",
+    "dev:init": "cf workers types && reylo migrate dev && cf d1 migrations apply bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0 --local --dir reylo/migrations",
+    "deploy": "cf deploy",
+    "reylo": "reylo"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "^15.0.0-beta.6",
+    "@earendil-works/chord": "^1.7.0",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-durable": "^1.7.0",
+    "@earendil-works/pi-schema": "^1.7.0",
+    "@hono/standard-validator": "^0.4.1",
+    "astro": "^7.4.13",
+    "hono": "^4.13.23",
+    "reylo": "^0.9.0",
+    "valibot": "^1.5.0"
+  },
+  "devDependencies": {
+    "@astrojs/ts-content-mapper": "^0.2.0",
+    "cf": "1.0.0-rc.7"
+  },
+  "allowScripts": {
+    "protobufjs": false,
+    "workerd": false
+  }
+}
