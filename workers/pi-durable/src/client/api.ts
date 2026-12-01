@@ -217,10 +217,10 @@ export const apiClient = {
 
   addProjectMember(
     projectId: string,
-    userId: string,
+    email: string,
   ): Promise<InferResponseType<(typeof rpc.api.projects)[":projectId"]["members"]["$post"], 201>> {
     return unwrap(
-      rpc.api.projects[":projectId"].members.$post({ param: { projectId }, json: { userId } }),
+      rpc.api.projects[":projectId"].members.$post({ param: { projectId }, json: { email } }),
     );
   },
 

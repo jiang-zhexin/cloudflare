@@ -232,17 +232,32 @@ import Layout from "@/layouts/Layout.astro";
           </h1>
           <form class="dialog-form" data-add-member-form>
             <div class="field">
-              <label for="member-user-id">成员 User ID</label>
+              <label for="member-email">成员邮箱</label>
               <input
-                id="member-user-id"
-                name="userId"
-                type="text"
-                placeholder="输入对方的 User ID…"
-                maxlength="128"
+                id="member-email"
+                name="email"
+                type="email"
+                placeholder="name@example.com"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="done"
+                maxlength="254"
+                aria-describedby="member-email-hint add-member-error"
                 required
               />
+              <p id="member-email-hint" class="field-hint">
+                对方需先登录 Zhexin Cloud，输入其账户设置中显示的邮箱。
+              </p>
             </div>
-            <p class="dialog-error" data-add-member-error role="alert" hidden></p>
+            <p
+              id="add-member-error"
+              class="dialog-error"
+              data-add-member-error
+              role="alert"
+              hidden
+            ></p>
             <div class="dialog-actions">
               <button type="button" popovertarget="add-member-dialog" popovertargetaction="hide">
                 取消
@@ -456,15 +471,28 @@ import Layout from "@/layouts/Layout.astro";
         },
         { signal },
       );
+      this.#addMemberForm?.querySelector<HTMLInputElement>("#member-email")?.addEventListener(
+        "input",
+        (event) => {
+          (event.currentTarget as HTMLInputElement).removeAttribute("aria-invalid");
+          if (this.#addMemberError) {
+            this.#addMemberError.hidden = true;
+            this.#addMemberError.textContent = "";
+          }
+        },
+        { signal },
+      );
       this.#addMemberDialog?.addEventListener(
         "toggle",
         (event) => {
+          const emailInput = this.#addMemberForm?.querySelector<HTMLInputElement>("#member-email");
+          emailInput?.removeAttribute("aria-invalid");
           if (this.#addMemberError) {
             this.#addMemberError.hidden = true;
             this.#addMemberError.textContent = "";
           }
           if ((event as ToggleEvent).newState === "open") {
-            this.#addMemberForm?.querySelector<HTMLInputElement>("#member-user-id")?.focus();
+            emailInput?.focus();
           }
         },
         { signal },
@@ -833,15 +861,17 @@ import Layout from "@/layouts/Layout.astro";
     async #onAddMember(event: SubmitEvent) {
       event.preventDefault();
       if (!this.#isOwner || !this.#addMemberForm || !this.#controller) return;
-      const userId = String(new FormData(this.#addMemberForm).get("userId") ?? "").trim();
-      if (!userId) return;
+      const emailInput = this.#addMemberForm.querySelector<HTMLInputElement>("#member-email");
+      const email = String(new FormData(this.#addMemberForm).get("email") ?? "").trim();
+      if (!email) return;
 
       const btn = this.#addMemberForm.querySelector<HTMLButtonElement>('button[type="submit"]');
       if (btn) btn.disabled = true;
+      emailInput?.removeAttribute("aria-invalid");
       if (this.#addMemberError) this.#addMemberError.hidden = true;
 
       try {
-        await apiClient.addProjectMember(this.#projectId, userId);
+        await apiClient.addProjectMember(this.#projectId, email);
         this.#addMemberForm.reset();
         const fresh = await apiClient.getProject(this.#projectId, this.#controller.signal);
         this.#detail = fresh;
@@ -849,11 +879,17 @@ import Layout from "@/layouts/Layout.astro";
         this.#addMemberDialog?.hidePopover();
       } catch (error) {
         if (error instanceof UnauthorizedError) return;
+        emailInput?.setAttribute("aria-invalid", "true");
         if (this.#addMemberError) {
           this.#addMemberError.textContent =
-            error instanceof ApiError ? error.message : "添加成员失败。";
+            error instanceof ApiError
+              ? error.message === "User not found"
+                ? "未找到该邮箱对应的账户，请确认对方已登录过 Zhexin Cloud。"
+                : error.message
+              : "添加成员失败。";
           this.#addMemberError.hidden = false;
         }
+        emailInput?.focus();
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -1114,6 +1150,11 @@ import Layout from "@/layouts/Layout.astro";
   }
   .dialog-helper {
     margin: 0;
+  }
+  .field-hint {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: 0.8rem;
   }
   .dialog-error {
     color: var(--danger-fg);

@@ -3,6 +3,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { auth } from "@/lib/auth.ts";
 
+import getUserByEmail from "./sql/get_user_by_email.sql";
 import getUsersByIds from "./sql/get_users_by_ids.sql";
 
 export interface AuthUserProfile {
@@ -24,6 +25,12 @@ export class AuthService extends WorkerEntrypoint<Env> {
     const ids = [...new Set(userIds)];
     if (ids.length === 0) return [];
     return getUsersByIds.run(this.env.DB, { ids });
+  }
+
+  async getUserByEmail(email: string): Promise<AuthUserProfile | null> {
+    const normalized = email.trim().toLowerCase();
+    if (normalized.length === 0) return null;
+    return getUserByEmail.run(this.env.DB, { email: normalized });
   }
 }
 

@@ -76,7 +76,7 @@ const bindCredentialBody = v.object({
 });
 
 const addMemberBody = v.object({
-  userId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+  email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email(), v.maxLength(254)),
 });
 
 const configureConversationModelBody = v.object({
@@ -474,9 +474,9 @@ const api = baseApp
       return c.json({ error: "Only the project owner can add members" }, 403);
     }
 
-    const { userId } = c.req.valid("json");
-    const [target] = await c.env.AUTH.getUsersByIds([userId]);
-    if (target === undefined) {
+    const { email } = c.req.valid("json");
+    const target = await c.env.AUTH.getUserByEmail(email);
+    if (target === null) {
       return c.json({ error: "User not found" }, 404);
     }
 
