@@ -121,12 +121,13 @@ const renameProjectBody = v.object({
 
 const modelRefSchema = v.object({
   provider: providerSchema,
-  modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+  modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
 });
 
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
   systemPrompt: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(20_000)))),
+  enabledModels: v.optional(v.nullable(v.pipe(v.array(modelRefSchema), v.maxLength(2000)))),
 });
 
 const bindCredentialBody = v.object({

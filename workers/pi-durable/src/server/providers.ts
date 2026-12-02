@@ -71,14 +71,19 @@ export function createProjectModels(credentials: CredentialStore): MutableModels
   return models;
 }
 
+export interface ProviderModelCatalogEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly reasoning: boolean;
+  readonly supportsImages: boolean;
+  readonly contextWindow: number;
+}
+
 export interface ProviderCatalogEntry {
   readonly id: string;
   readonly name: string;
   readonly authTypes: readonly ProviderAuthType[];
-  readonly models: readonly {
-    readonly id: string;
-    readonly name: string;
-  }[];
+  readonly models: readonly ProviderModelCatalogEntry[];
 }
 
 let cachedCatalog: readonly ProviderCatalogEntry[] | undefined;
@@ -96,6 +101,9 @@ export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
     models: provider.getModels().map((model) => ({
       id: model.id,
       name: model.name,
+      reasoning: model.reasoning,
+      supportsImages: model.input.includes("image"),
+      contextWindow: model.contextWindow,
     })),
   }));
   return cachedCatalog;

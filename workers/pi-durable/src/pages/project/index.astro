@@ -310,6 +310,15 @@ import "@/client/markdown/prose.css";
     highlightCodeElement,
     MarkdownStreamRenderer,
   } from "@/client/markdown/index.ts";
+  import {
+    buildEnabledModelSet,
+    decodeModelKey,
+    encodeModelKey,
+    findCatalogModel,
+    getAvailableProjectProviders,
+    isModelEnabledInSet,
+    resolveDefaultProjectModel,
+  } from "@/client/models.ts";
   import { PiSessionClient } from "@/client/session-client.ts";
   import {
     deriveChatMessages,
@@ -322,8 +331,6 @@ import "@/client/markdown/prose.css";
     type ToolCallView,
   } from "@/client/session-state.ts";
   import type { ConversationSummary } from "@/shared/protocol.ts";
-
-  const MODEL_VALUE_SEP = "::";
 
   function toolStatusLabel(status: ToolCallStatus): string {
     switch (status) {
@@ -351,19 +358,6 @@ import "@/client/markdown/prose.css";
 
   function conversationLabel(conv: ConversationSummary): string {
     return conv.title?.trim() || `对话 #${conv.id}`;
-  }
-
-  function encodeModelValue(provider: string, modelId: string): string {
-    return `${provider}${MODEL_VALUE_SEP}${modelId}`;
-  }
-
-  function decodeModelValue(value: string): ModelRef | null {
-    const idx = value.indexOf(MODEL_VALUE_SEP);
-    if (idx <= 0) return null;
-    return {
-      provider: value.slice(0, idx) as ModelRef["provider"],
-      modelId: value.slice(idx + MODEL_VALUE_SEP.length),
-    };
   }
 
   class ProjectChat extends HTMLElement {
@@ -598,16 +592,15 @@ import "@/client/markdown/prose.css";
       }
     }
 
-    #updateSettingsLinks(conversationId: number | null) {
+    #updateSettingsLinks(
+      conversationId: number | null,
+      setupHash: "#credentials" | "#models" = "#credentials",
+    ) {
       if (this.#settingsLink) {
         this.#settingsLink.href = buildProjectSettingsUrl(this.#projectId, conversationId);
       }
       if (this.#setupLink) {
-        this.#setupLink.href = buildProjectSettingsUrl(
-          this.#projectId,
-          conversationId,
-          "#credentials",
-        );
+        this.#setupLink.href = buildProjectSettingsUrl(this.#projectId, conversationId, setupHash);
       }
     }
 
@@ -719,26 +712,24 @@ import "@/client/markdown/prose.css";
       const boundProviders = new Set(
         (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
       );
-      const availableProviders = this.#providers.filter((provider) =>
-        boundProviders.has(provider.id),
-      );
+      const availableProviders = getAvailableProjectProviders(this.#providers, this.#projectDetail);
 
       if (availableProviders.length === 0) {
         const empty = document.createElement("option");
         empty.value = "";
-        empty.textContent = "暂无可用模型";
+        empty.textContent = boundProviders.size === 0 ? "暂无可用模型" : "未启用任何模型";
         select.replaceChildren(empty);
         select.disabled = true;
         return;
       }
 
       const groups: HTMLOptGroupElement[] = [];
-      for (const provider of availableProviders) {
+      for (const { provider, models } of availableProviders) {
         const group = document.createElement("optgroup");
         group.label = provider.name;
-        for (const model of provider.models) {
+        for (const model of models) {
           const opt = document.createElement("option");
-          opt.value = encodeModelValue(provider.id, model.id);
+          opt.value = encodeModelKey(provider.id, model.id);
           opt.textContent = model.name;
           group.appendChild(opt);
         }
@@ -750,24 +741,51 @@ import "@/client/markdown/prose.css";
     }
 
     #resolveFallbackModel(): ModelRef | undefined {
-      const boundProviders = new Set(
-        (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
-      );
-      const defaultModel = this.#projectDetail?.settings.defaultModel;
-      if (defaultModel !== undefined && boundProviders.has(defaultModel.provider)) {
-        return {
-          provider: defaultModel.provider as ModelRef["provider"],
-          modelId: defaultModel.modelId,
-        };
+      return resolveDefaultProjectModel(this.#providers, this.#projectDetail)?.model;
+    }
+
+    #syncModelSelectSelection(
+      activeModel: { readonly provider: string; readonly modelId: string } | undefined,
+      isDisabledByScope: boolean,
+    ) {
+      const select = this.#modelSelect;
+      if (!select) return;
+
+      const staleOpt = select.querySelector<HTMLOptionElement>("[data-inactive-model-option]");
+      const encoded = activeModel ? encodeModelKey(activeModel.provider, activeModel.modelId) : "";
+      const hasRegularOption =
+        encoded.length > 0 &&
+        Array.from(select.options).some(
+          (opt) => opt !== staleOpt && opt.value === encoded && opt.value.length > 0,
+        );
+
+      if (hasRegularOption) {
+        staleOpt?.remove();
+        select.value = encoded;
+        return;
       }
-      for (const provider of this.#providers) {
-        if (!boundProviders.has(provider.id)) continue;
-        const firstModel = provider.models[0];
-        if (firstModel !== undefined) {
-          return { provider: provider.id as ModelRef["provider"], modelId: firstModel.id };
+
+      if (activeModel !== undefined && isDisabledByScope) {
+        const catalogEntry = findCatalogModel(
+          this.#providers,
+          activeModel.provider,
+          activeModel.modelId,
+        );
+        const label = `${catalogEntry?.model.name ?? activeModel.modelId}（已禁用）`;
+        const opt = staleOpt ?? document.createElement("option");
+        opt.dataset.inactiveModelOption = "true";
+        opt.value = encoded;
+        opt.textContent = label;
+        opt.disabled = true;
+        if (!opt.isConnected) {
+          select.insertBefore(opt, select.firstChild);
         }
+        select.value = encoded;
+        return;
       }
-      return undefined;
+
+      staleOpt?.remove();
+      select.value = "";
     }
 
     #setRuntimeBanner(message: string | null) {
@@ -804,41 +822,57 @@ import "@/client/markdown/prose.css";
         state.pendingConversationId !== null &&
         state.activeConversationId !== state.pendingConversationId;
 
-      this.#syncUrl(effectiveConversationId, "replace");
-      this.#updateSettingsLinks(effectiveConversationId);
-      this.#updateDocumentTitle(state.conversations, effectiveConversationId);
-      this.#renderConversations(state.conversations, effectiveConversationId);
+      const boundProviders = new Set(
+        (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
+      );
+      const enabledSet = buildEnabledModelSet(this.#projectDetail?.settings.enabledModels);
+      const availableProviders = getAvailableProjectProviders(this.#providers, this.#projectDetail);
 
       const fallbackModel = this.#resolveFallbackModel();
       const activeModel =
         effectiveConversationId === null
           ? (this.#draftModel ?? fallbackModel)
           : (getConversationModel(state.view) ?? fallbackModel);
-      if (this.#modelSelect) {
-        const encoded = activeModel
-          ? encodeModelValue(activeModel.provider, activeModel.modelId)
-          : "";
-        const hasOption =
-          encoded.length > 0 &&
-          Array.from(this.#modelSelect.options).some((opt) => opt.value === encoded);
-        this.#modelSelect.value = hasOption ? encoded : "";
-      }
 
-      const boundProviders = new Set(
-        (this.#projectDetail?.credentials ?? []).map((item) => item.provider),
-      );
       const needsKey = boundProviders.size === 0;
-      const needsModel = activeModel === undefined;
+      const noEnabledModels = !needsKey && availableProviders.length === 0;
       const missingKeyForActiveModel =
         activeModel !== undefined && !boundProviders.has(activeModel.provider);
+      const activeModelDisabled =
+        activeModel !== undefined &&
+        boundProviders.has(activeModel.provider) &&
+        !isModelEnabledInSet(enabledSet, activeModel.provider, activeModel.modelId);
+      const needsModel = activeModel === undefined;
+
+      const setupHash: "#credentials" | "#models" =
+        needsKey || missingKeyForActiveModel ? "#credentials" : "#models";
+
+      this.#syncUrl(effectiveConversationId, "replace");
+      this.#updateSettingsLinks(effectiveConversationId, setupHash);
+      this.#updateDocumentTitle(state.conversations, effectiveConversationId);
+      this.#renderConversations(state.conversations, effectiveConversationId);
+      this.#syncModelSelectSelection(activeModel, activeModelDisabled);
 
       if (this.#setupBanner && this.#setupBannerText) {
         if (needsKey) {
           this.#setupBannerText.textContent =
             "该项目尚未授权任何模型 API 凭证，请先在项目设置中绑定凭证。";
           this.#setupBanner.hidden = false;
+        } else if (noEnabledModels) {
+          this.#setupBannerText.textContent =
+            "该项目暂未启用任何可用模型，请先在项目设置中启用所需模型。";
+          this.#setupBanner.hidden = false;
         } else if (missingKeyForActiveModel) {
           this.#setupBannerText.textContent = `当前模型所属提供商（${activeModel.provider}）尚未在本项目授权凭证。`;
+          this.#setupBanner.hidden = false;
+        } else if (activeModelDisabled) {
+          const catalogEntry = findCatalogModel(
+            this.#providers,
+            activeModel.provider,
+            activeModel.modelId,
+          );
+          const modelLabel = catalogEntry?.model.name ?? activeModel.modelId;
+          this.#setupBannerText.textContent = `当前对话使用的模型（${modelLabel}）已在项目设置中禁用，请切换到其他模型或在设置中重新启用。`;
           this.#setupBanner.hidden = false;
         } else if (needsModel) {
           this.#setupBannerText.textContent =
@@ -1298,7 +1332,7 @@ import "@/client/markdown/prose.css";
       if (pendingConversationId !== null && activeConversationId !== pendingConversationId) {
         return;
       }
-      const parsed = decodeModelValue(select.value);
+      const parsed = decodeModelKey(select.value);
       const conversationId = activeConversationId;
 
       if (conversationId === null) {
@@ -1317,6 +1351,7 @@ import "@/client/markdown/prose.css";
         this.#setRuntimeBanner(
           error instanceof ApiError ? formatBannerError(error.message) : "切换模型失败。",
         );
+        this.#renderSession();
       } finally {
         select.disabled = false;
       }

@@ -83,12 +83,25 @@ type WSMessage = string | ArrayBuffer;
 export interface ProjectSettingsSnapshot {
   readonly defaultModel?: ModelRef;
   readonly systemPrompt?: string;
+  readonly enabledModels?: readonly ModelRef[];
 }
 
 export interface ProjectSettingsPatch {
   readonly defaultModel?: ModelRef | null | undefined;
   readonly systemPrompt?: string | null | undefined;
+  readonly enabledModels?: readonly ModelRef[] | null | undefined;
 }
+
+const modelRefKey = (model: ModelRef): string => `${model.provider}\0${model.modelId}`;
+
+const isModelIncluded = (
+  model: ModelRef,
+  enabledModels: readonly ModelRef[] | undefined,
+): boolean => {
+  if (enabledModels === undefined || enabledModels.length === 0) return true;
+  const targetKey = modelRefKey(model);
+  return enabledModels.some((item) => modelRefKey(item) === targetKey);
+};
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, headers === undefined ? { status } : { status, headers });
@@ -185,21 +198,56 @@ export class Session extends DurableObject<Env> {
       this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
     ]);
     this.#projectId = projectId;
-    if (
-      settings?.defaultModel !== undefined &&
-      !isSupportedProviderId(settings.defaultModel.provider)
-    ) {
-      const cleanedSettings: ProjectAgentSettings =
-        settings.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt };
-      await this.ctx.storage.put(SETTINGS_STORAGE_KEY, cleanedSettings);
-      this.#settings = cleanedSettings;
-    } else {
-      this.#settings = settings ?? {};
-    }
     this.#conversationMeta = conversationMeta ?? {};
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
     this.#models = createProjectModels(credentials);
+
+    let settingsChanged = false;
+    let cleanedEnabledModels = settings?.enabledModels;
+    if (cleanedEnabledModels !== undefined) {
+      const seen = new Set<string>();
+      const valid: ModelRef[] = [];
+      for (const item of cleanedEnabledModels) {
+        if (!this.#isValidModel(item)) {
+          settingsChanged = true;
+          continue;
+        }
+        const key = modelRefKey(item);
+        if (seen.has(key)) {
+          settingsChanged = true;
+          continue;
+        }
+        seen.add(key);
+        valid.push({ provider: item.provider, modelId: item.modelId });
+      }
+      if (valid.length === 0) {
+        cleanedEnabledModels = undefined;
+        settingsChanged = true;
+      } else {
+        cleanedEnabledModels = valid;
+      }
+    }
+
+    let cleanedDefaultModel = settings?.defaultModel;
+    if (
+      cleanedDefaultModel !== undefined &&
+      (!this.#isValidModel(cleanedDefaultModel) ||
+        !isModelIncluded(cleanedDefaultModel, cleanedEnabledModels))
+    ) {
+      cleanedDefaultModel = undefined;
+      settingsChanged = true;
+    }
+
+    const normalizedSettings: ProjectAgentSettings = {
+      ...(cleanedDefaultModel === undefined ? {} : { defaultModel: cleanedDefaultModel }),
+      ...(settings?.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt }),
+      ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
+    };
+    if (settingsChanged) {
+      await this.ctx.storage.put(SETTINGS_STORAGE_KEY, normalizedSettings);
+    }
+    this.#settings = normalizedSettings;
     this.#registry = createRegistry();
     this.#mcpClientFactory = new D1McpClientFactory(this.env.DB);
     const sandbox = new RemoteCodemodeSandbox({
@@ -330,6 +378,9 @@ export class Session extends DurableObject<Env> {
       ...(this.#settings.systemPrompt === undefined
         ? {}
         : { systemPrompt: this.#settings.systemPrompt }),
+      ...(this.#settings.enabledModels === undefined
+        ? {}
+        : { enabledModels: this.#settings.enabledModels }),
     };
   }
 
@@ -339,17 +390,47 @@ export class Session extends DurableObject<Env> {
   ): Promise<ProjectSettingsSnapshot> {
     await this.#ensureProjectId(projectId);
 
+    let nextEnabledModels = this.#settings.enabledModels;
+    if (patch.enabledModels !== undefined) {
+      if (patch.enabledModels === null) {
+        nextEnabledModels = undefined;
+      } else {
+        const seen = new Set<string>();
+        const normalized: ModelRef[] = [];
+        for (const item of patch.enabledModels) {
+          this.#assertValidModel(item);
+          const key = modelRefKey(item);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          normalized.push({
+            provider: item.provider,
+            modelId: item.modelId,
+          });
+        }
+        nextEnabledModels = normalized.length === 0 ? undefined : normalized;
+      }
+    }
+
     let nextDefaultModel = this.#settings.defaultModel;
     if (patch.defaultModel !== undefined) {
       if (patch.defaultModel === null) {
         nextDefaultModel = undefined;
       } else {
         this.#assertValidModel(patch.defaultModel);
+        if (!isModelIncluded(patch.defaultModel, nextEnabledModels)) {
+          throw new Error("所选默认模型已在项目可用模型中禁用，请先启用该模型。");
+        }
         nextDefaultModel = {
           provider: patch.defaultModel.provider,
           modelId: patch.defaultModel.modelId,
         };
       }
+    } else if (
+      nextDefaultModel !== undefined &&
+      !isModelIncluded(nextDefaultModel, nextEnabledModels)
+    ) {
+      // Automatically clear defaultModel if it was excluded by the updated enabledModels scope.
+      nextDefaultModel = undefined;
     }
 
     let nextSystemPrompt = this.#settings.systemPrompt;
@@ -364,6 +445,7 @@ export class Session extends DurableObject<Env> {
     const nextSettings: ProjectAgentSettings = {
       ...(nextDefaultModel === undefined ? {} : { defaultModel: nextDefaultModel }),
       ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
+      ...(nextEnabledModels === undefined ? {} : { enabledModels: nextEnabledModels }),
     };
 
     await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
@@ -390,7 +472,7 @@ export class Session extends DurableObject<Env> {
     model: ModelRef,
   ): Promise<void> {
     await this.#ensureProjectId(projectId);
-    this.#assertValidModel(model);
+    this.#assertAllowedModel(model);
     const conversation = await this.#requireConversation(conversationId as ConversationId);
     await conversation.configure({ model }, BACKGROUND_CONTEXT);
   }
@@ -509,6 +591,11 @@ export class Session extends DurableObject<Env> {
 
   // --- Internal helpers ---
 
+  #isValidModel(model: ModelRef): boolean {
+    if (!isSupportedProviderId(model.provider)) return false;
+    return this.#models.getModel(model.provider, model.modelId) !== undefined;
+  }
+
   #assertValidModel(model: ModelRef): void {
     if (!isSupportedProviderId(model.provider)) {
       throw new Error(`Unsupported provider: ${model.provider}`);
@@ -516,6 +603,13 @@ export class Session extends DurableObject<Env> {
     const found = this.#models.getModel(model.provider, model.modelId);
     if (found === undefined) {
       throw new Error(`Unknown model ${model.provider}/${model.modelId}`);
+    }
+  }
+
+  #assertAllowedModel(model: ModelRef): void {
+    this.#assertValidModel(model);
+    if (!isModelIncluded(model, this.#settings.enabledModels)) {
+      throw new Error("该模型已在项目设置中禁用，请选择其他已启用的模型。");
     }
   }
 
@@ -690,7 +784,7 @@ export class Session extends DurableObject<Env> {
         let created = false;
         if (command.conversationId === undefined) {
           if (command.model !== undefined) {
-            this.#assertValidModel(command.model);
+            this.#assertAllowedModel(command.model);
           }
           const result = await this.#harness.commit(async (tx) => {
             const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);

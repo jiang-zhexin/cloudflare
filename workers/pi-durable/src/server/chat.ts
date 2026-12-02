@@ -14,6 +14,8 @@ import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 export interface ProjectAgentSettings {
   readonly defaultModel?: ModelRef;
   readonly systemPrompt?: string;
+  /** When omitted or empty, all models from authorized providers are enabled. When non-empty, only listed models are allowed. */
+  readonly enabledModels?: readonly ModelRef[];
 }
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -58,7 +60,19 @@ export function createChatHarnessOptions(options: {
     // Omit settings.extensions so dynamically installed/uninstalled MCP extensions take effect immediately.
     conversationCreated: (tx, conversation) => {
       if (conversation.owner !== undefined || conversation.parent !== undefined) return undefined;
-      const defaultModel = options.getSettings().defaultModel;
+      const settings = options.getSettings();
+      const rawDefaultModel = settings.defaultModel;
+      const defaultModel =
+        rawDefaultModel !== undefined &&
+        (settings.enabledModels === undefined ||
+          settings.enabledModels.length === 0 ||
+          settings.enabledModels.some(
+            (item) =>
+              item.provider === rawDefaultModel.provider &&
+              item.modelId === rawDefaultModel.modelId,
+          ))
+          ? rawDefaultModel
+          : undefined;
       return configure(tx, conversation.id, {
         ...(defaultModel === undefined ? {} : { model: defaultModel }),
         thinkingLevel: "off",

@@ -14,7 +14,9 @@ import Layout from "@/layouts/Layout.astro";
         Project settings
       </p>
       <h1 data-page-title>项目设置</h1>
-      <p class="intro">配置项目的默认模型、System Prompt、模型凭证、MCP 授权与协作成员。</p>
+      <p class="intro">
+        配置项目的默认模型、可用模型范围、System Prompt、模型凭证、MCP 授权与协作成员。
+      </p>
       <noscript>请启用 JavaScript 以管理项目设置。</noscript>
 
       <p class="global-status" data-global-status role="status">
@@ -28,7 +30,8 @@ import Layout from "@/layouts/Layout.astro";
             返回对话
           </a>
           <a href="#general">基本信息</a>
-          <a href="#model">模型与提示词</a>
+          <a href="#models">可用模型</a>
+          <a href="#prompt">System Prompt</a>
           <a href="#credentials">凭证授权</a>
           <a href="#mcp">MCP 授权</a>
           <a href="#members">协作成员</a>
@@ -55,15 +58,157 @@ import Layout from "@/layouts/Layout.astro";
             </form>
           </section>
 
-          <section class="card" id="model">
-            <h2>模型与提示词</h2>
+          <section class="card" id="models">
+            <div class="card-head">
+              <div>
+                <h2>可用模型</h2>
+                <p>启用或禁用本项目对话中可选择的模型。</p>
+              </div>
+              <span class="badge neutral scope-badge" data-models-scope-badge></span>
+            </div>
+
+            <p class="section-status" data-models-empty-state hidden>
+              暂未授权任何模型凭证，请先在下方
+              <a class="text-link" href="#credentials">
+                凭证授权
+              </a>
+              中添加凭证。
+            </p>
+
+            <div class="models-panel" data-models-panel hidden>
+              <div class="models-toolbar">
+                <div class="models-search-row">
+                  <label class="visually-hidden" for="models-search-input">
+                    搜索模型
+                  </label>
+                  <input
+                    id="models-search-input"
+                    type="search"
+                    data-models-search
+                    placeholder="按模型名称或 ID 搜索…"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  />
+                  <div class="models-status-tabs" role="group" aria-label="按启用状态筛选">
+                    <button
+                      type="button"
+                      class="status-tab"
+                      data-action="filter-model-status"
+                      data-status="all"
+                      aria-pressed="true"
+                    >
+                      全部
+                    </button>
+                    <button
+                      type="button"
+                      class="status-tab"
+                      data-action="filter-model-status"
+                      data-status="enabled"
+                      aria-pressed="false"
+                    >
+                      已启用
+                    </button>
+                    <button
+                      type="button"
+                      class="status-tab"
+                      data-action="filter-model-status"
+                      data-status="disabled"
+                      aria-pressed="false"
+                    >
+                      已禁用
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  class="models-provider-tabs"
+                  role="group"
+                  aria-label="按提供商筛选"
+                  data-models-provider-tabs
+                  hidden
+                ></div>
+
+                <p class="models-filter-summary" data-models-filter-summary></p>
+              </div>
+
+              <div class="models-scroll" data-models-list></div>
+              <p class="field-hint models-preserved-note" data-models-preserved-note hidden></p>
+
+              <div class="form-footer models-footer">
+                <span class="inline-status" data-models-status role="status"></span>
+                <div class="form-footer-actions">
+                  <button type="button" data-action="discard-models-changes" hidden>
+                    取消更改
+                  </button>
+                  <button type="button" class="primary" data-action="save-models" disabled>
+                    保存可用模型
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <template data-model-filter-chip-template>
+              <button
+                type="button"
+                class="filter-chip"
+                data-action="filter-model-provider"
+                aria-pressed="false"
+              ></button>
+            </template>
+
+            <template data-model-group-template>
+              <section class="model-provider-group">
+                <div class="model-group-head">
+                  <label class="model-group-toggle">
+                    <input type="checkbox" class="model-checkbox" data-provider-toggle />
+                    <strong data-group-provider-name></strong>
+                  </label>
+                  <span class="model-group-count" data-group-count></span>
+                </div>
+                <ul class="model-items" data-group-items></ul>
+              </section>
+            </template>
+
+            <template data-model-item-template>
+              <li class="model-item">
+                <div class="model-row">
+                  <label class="model-row-main">
+                    <input type="checkbox" class="model-checkbox" data-model-toggle />
+                    <span class="model-row-body">
+                      <span class="model-row-title">
+                        <span class="model-name" data-model-name></span>
+                        <span class="model-tags" data-model-tags></span>
+                      </span>
+                      <code class="model-id" data-model-id></code>
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    class="model-default-btn"
+                    data-model-default-btn
+                    data-action="set-default-model"
+                    hidden
+                  >
+                    设为默认
+                  </button>
+                </div>
+              </li>
+            </template>
+
+            <template data-model-tag-template>
+              <span class="model-tag"></span>
+            </template>
+          </section>
+
+          <section class="card" id="prompt">
+            <h2>System Prompt</h2>
             <form class="stack-form" data-agent-form>
               <div class="field">
-                <label for="default-model-select">默认模型</label>
-                <select id="default-model-select" name="defaultModel"></select>
-              </div>
-              <div class="field">
-                <label for="system-prompt-input">System Prompt</label>
+                <label class="visually-hidden" for="system-prompt-input">
+                  System Prompt
+                </label>
                 <textarea
                   id="system-prompt-input"
                   name="systemPrompt"
@@ -75,7 +220,7 @@ import Layout from "@/layouts/Layout.astro";
               <div class="form-footer">
                 <span class="inline-status" data-agent-status role="status"></span>
                 <button type="submit" class="primary" data-owner-only>
-                  保存配置
+                  保存提示词
                 </button>
               </div>
             </form>
@@ -391,20 +536,23 @@ import Layout from "@/layouts/Layout.astro";
     parseAvatarUrl,
     parseConversationIdParam,
   } from "@/client/config.ts";
+  import {
+    buildEnabledModelSet,
+    decodeModelKey,
+    encodeModelKey,
+    findCatalogModel,
+    formatContextWindow,
+    getBoundProjectProviders,
+    isModelEnabledInSet,
+    resolveDefaultProjectModel,
+    type ProviderModelItem,
+  } from "@/client/models.ts";
 
-  const MODEL_VALUE_SEP = "::";
+  type ModelStatusFilter = "all" | "enabled" | "disabled";
 
-  function encodeModel(provider: string, modelId: string): string {
-    return `${provider}${MODEL_VALUE_SEP}${modelId}`;
-  }
-
-  function decodeModel(value: string): ModelRef | null {
-    const idx = value.indexOf(MODEL_VALUE_SEP);
-    if (idx <= 0) return null;
-    return {
-      provider: value.slice(0, idx) as ModelRef["provider"],
-      modelId: value.slice(idx + MODEL_VALUE_SEP.length),
-    };
+  interface FilteredProviderGroup {
+    readonly provider: ProviderCatalogItem;
+    readonly models: readonly ProviderModelItem[];
   }
 
   class ProjectSettings extends HTMLElement {
@@ -415,6 +563,14 @@ import Layout from "@/layouts/Layout.astro";
     #providers: readonly ProviderCatalogItem[] = [];
     #userCredentials: UserCredential[] = [];
     #userMcpServers: UserMcpServer[] = [];
+
+    #draftScopeMode: "unrestricted" | "scoped" = "unrestricted";
+    #draftEnabledKeys = new Set<string>();
+    #modelsSearchQuery = "";
+    #modelsProviderFilter = "all";
+    #modelsStatusFilter: ModelStatusFilter = "all";
+    #savingModels = false;
+    #modelsStatusNotice = "";
 
     get #isOwner() {
       return this.#detail?.project.role === "owner";
@@ -443,11 +599,53 @@ import Layout from "@/layouts/Layout.astro";
     get #agentStatus() {
       return this.querySelector<HTMLElement>("[data-agent-status]");
     }
-    get #defaultModelSelect() {
-      return this.querySelector("#default-model-select") as HTMLSelectElement | null;
-    }
     get #systemPromptInput() {
       return this.querySelector<HTMLTextAreaElement>("#system-prompt-input");
+    }
+    get #modelsScopeBadge() {
+      return this.querySelector<HTMLElement>("[data-models-scope-badge]");
+    }
+    get #modelsEmptyState() {
+      return this.querySelector<HTMLElement>("[data-models-empty-state]");
+    }
+    get #modelsPanel() {
+      return this.querySelector<HTMLElement>("[data-models-panel]");
+    }
+    get #modelsSearchInput() {
+      return this.querySelector<HTMLInputElement>("[data-models-search]");
+    }
+    get #modelsProviderTabs() {
+      return this.querySelector<HTMLElement>("[data-models-provider-tabs]");
+    }
+    get #modelsFilterSummary() {
+      return this.querySelector<HTMLElement>("[data-models-filter-summary]");
+    }
+    get #modelsList() {
+      return this.querySelector<HTMLElement>("[data-models-list]");
+    }
+    get #modelsPreservedNote() {
+      return this.querySelector<HTMLElement>("[data-models-preserved-note]");
+    }
+    get #modelsStatus() {
+      return this.querySelector<HTMLElement>("[data-models-status]");
+    }
+    get #modelsSaveBtn() {
+      return this.querySelector<HTMLButtonElement>('button[data-action="save-models"]');
+    }
+    get #modelsDiscardBtn() {
+      return this.querySelector<HTMLButtonElement>('button[data-action="discard-models-changes"]');
+    }
+    get #modelFilterChipTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-model-filter-chip-template]");
+    }
+    get #modelGroupTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-model-group-template]");
+    }
+    get #modelItemTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-model-item-template]");
+    }
+    get #modelTagTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-model-tag-template]");
     }
     get #providerBindingsList() {
       return this.querySelector<HTMLUListElement>("[data-provider-bindings]");
@@ -630,6 +828,17 @@ import Layout from "@/layouts/Layout.astro";
         },
         { signal },
       );
+      this.#modelsSearchInput?.addEventListener(
+        "input",
+        (event) => {
+          this.#modelsSearchQuery = (event.currentTarget as HTMLInputElement).value.trim();
+          this.#renderModelsList();
+        },
+        { signal },
+      );
+      this.#modelsList?.addEventListener("change", (event) => this.#onModelsListChange(event), {
+        signal,
+      });
       this.addEventListener("click", (event) => void this.#onClick(event), { signal });
 
       void this.#load(signal);
@@ -662,6 +871,7 @@ import Layout from "@/layouts/Layout.astro";
         this.#providers = providersRes.providers;
         this.#userCredentials = credsRes.credentials;
         this.#userMcpServers = mcpRes.servers;
+        this.#resetModelsDraftFromDetail();
 
         this.#renderAll(signal);
         this.#setGlobalStatus("");
@@ -705,7 +915,7 @@ import Layout from "@/layouts/Layout.astro";
         this.#addMemberTrigger.hidden = !this.#isOwner;
       }
 
-      this.#renderModelSelect();
+      this.#renderScopedModels();
       this.#renderProviderBindings();
       this.#renderBindCredentialOptions();
       this.#renderMcpGrants();
@@ -713,41 +923,611 @@ import Layout from "@/layouts/Layout.astro";
       this.#renderMembers(signal);
     }
 
-    #renderModelSelect() {
-      const select = this.#defaultModelSelect;
-      const detail = this.#detail;
-      if (!select || !detail) return;
+    #resetModelsDraftFromDetail() {
+      const saved = this.#detail?.settings.enabledModels;
+      if (saved === undefined || saved.length === 0) {
+        this.#draftScopeMode = "unrestricted";
+        this.#draftEnabledKeys = new Set();
+      } else {
+        this.#draftScopeMode = "scoped";
+        this.#draftEnabledKeys = new Set(
+          saved.map((item) => encodeModelKey(item.provider, item.modelId)),
+        );
+      }
+      this.#modelsStatusNotice = "";
+    }
 
-      const boundProviders = new Set(detail.credentials.map((c) => c.provider));
-      const availableProviders = this.#providers.filter((provider) =>
-        boundProviders.has(provider.id),
-      );
+    #isDraftModelEnabled(providerId: string, modelId: string): boolean {
+      if (this.#draftScopeMode === "unrestricted") return true;
+      return this.#draftEnabledKeys.has(encodeModelKey(providerId, modelId));
+    }
 
-      const noneOption = document.createElement("option");
-      noneOption.value = "";
-      noneOption.textContent =
-        availableProviders.length === 0 ? "暂无可用模型（请先在下方授权凭证）" : "未设置默认模型";
-
-      const items: (HTMLOptionElement | HTMLOptGroupElement)[] = [noneOption];
-      for (const provider of availableProviders) {
-        const group = document.createElement("optgroup");
-        group.label = provider.name;
+    #materializeScopedDraft() {
+      if (this.#draftScopeMode === "scoped") return;
+      const next = new Set<string>();
+      for (const provider of getBoundProjectProviders(this.#providers, this.#detail)) {
         for (const model of provider.models) {
-          const opt = document.createElement("option");
-          opt.value = encodeModel(provider.id, model.id);
-          opt.textContent = model.name;
-          group.appendChild(opt);
+          next.add(encodeModelKey(provider.id, model.id));
         }
-        items.push(group);
+      }
+      this.#draftScopeMode = "scoped";
+      this.#draftEnabledKeys = next;
+    }
+
+    #isModelsDirty(): boolean {
+      const saved = this.#detail?.settings.enabledModels;
+      const savedIsUnrestricted = saved === undefined || saved.length === 0;
+      if (savedIsUnrestricted) {
+        return this.#draftScopeMode === "scoped";
+      }
+      if (this.#draftScopeMode === "unrestricted") return true;
+      if (this.#draftEnabledKeys.size !== saved.length) return true;
+      for (const item of saved) {
+        if (!this.#draftEnabledKeys.has(encodeModelKey(item.provider, item.modelId))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    #buildEnabledModelsPayload(): ModelRef[] | null {
+      if (this.#draftScopeMode === "unrestricted" || this.#draftEnabledKeys.size === 0) {
+        return null;
+      }
+      const ordered: ModelRef[] = [];
+      const addedKeys = new Set<string>();
+      for (const provider of this.#providers) {
+        for (const model of provider.models) {
+          const key = encodeModelKey(provider.id, model.id);
+          if (this.#draftEnabledKeys.has(key)) {
+            ordered.push({
+              provider: provider.id as ModelRef["provider"],
+              modelId: model.id,
+            });
+            addedKeys.add(key);
+          }
+        }
+      }
+      for (const key of this.#draftEnabledKeys) {
+        if (addedKeys.has(key)) continue;
+        const parsed = decodeModelKey(key);
+        if (parsed) ordered.push(parsed);
+      }
+      return ordered.length === 0 ? null : ordered;
+    }
+
+    #getFilteredModelGroups(): readonly FilteredProviderGroup[] {
+      const boundProviders = getBoundProjectProviders(this.#providers, this.#detail);
+      const query = this.#modelsSearchQuery.toLowerCase();
+      const groups: FilteredProviderGroup[] = [];
+
+      for (const provider of boundProviders) {
+        if (this.#modelsProviderFilter !== "all" && provider.id !== this.#modelsProviderFilter) {
+          continue;
+        }
+        const providerMatchesQuery =
+          query.length > 0 &&
+          (provider.name.toLowerCase().includes(query) ||
+            provider.id.toLowerCase().includes(query));
+
+        const matchedModels = provider.models.filter((model) => {
+          const enabled = this.#isDraftModelEnabled(provider.id, model.id);
+          if (this.#modelsStatusFilter === "enabled" && !enabled) return false;
+          if (this.#modelsStatusFilter === "disabled" && enabled) return false;
+          if (query.length === 0 || providerMatchesQuery) return true;
+          return model.name.toLowerCase().includes(query) || model.id.toLowerCase().includes(query);
+        });
+
+        if (matchedModels.length > 0) {
+          groups.push({ provider, models: matchedModels });
+        }
+      }
+      return groups;
+    }
+
+    #renderScopedModels() {
+      const boundProviders = getBoundProjectProviders(this.#providers, this.#detail);
+      const hasBound = boundProviders.length > 0;
+
+      if (
+        this.#modelsProviderFilter !== "all" &&
+        !boundProviders.some((item) => item.id === this.#modelsProviderFilter)
+      ) {
+        this.#modelsProviderFilter = "all";
       }
 
-      select.replaceChildren(...items);
-      select.disabled = !this.#isOwner || availableProviders.length === 0;
-      const current = detail.settings.defaultModel;
-      const encoded = current ? encodeModel(current.provider, current.modelId) : "";
-      const hasOption =
-        encoded.length > 0 && Array.from(select.options).some((opt) => opt.value === encoded);
-      select.value = hasOption ? encoded : "";
+      if (this.#modelsEmptyState) this.#modelsEmptyState.hidden = hasBound;
+      if (this.#modelsPanel) this.#modelsPanel.hidden = !hasBound;
+
+      if (!hasBound) {
+        if (this.#modelsScopeBadge) {
+          this.#modelsScopeBadge.textContent = "未授权凭证";
+          this.#modelsScopeBadge.className = "badge neutral scope-badge";
+        }
+        return;
+      }
+
+      this.#renderModelsProviderTabs(boundProviders);
+      this.#renderModelsStatusTabs();
+      this.#renderModelsList();
+      this.#syncModelsSummaryAndFooter();
+    }
+
+    #renderModelsProviderTabs(boundProviders: readonly ProviderCatalogItem[]) {
+      const container = this.#modelsProviderTabs;
+      const template = this.#modelFilterChipTemplate;
+      if (!container || !template) return;
+
+      if (boundProviders.length < 2) {
+        container.hidden = true;
+        container.replaceChildren();
+        return;
+      }
+
+      container.hidden = false;
+      const makeChip = (providerId: string, label: string) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const btn = fragment.querySelector<HTMLButtonElement>("button");
+        if (btn) {
+          btn.dataset.providerId = providerId;
+          btn.textContent = label;
+          btn.setAttribute("aria-pressed", String(this.#modelsProviderFilter === providerId));
+        }
+        return fragment;
+      };
+
+      const totalBound = boundProviders.reduce((sum, p) => sum + p.models.length, 0);
+      const totalEnabled = boundProviders.reduce(
+        (sum, p) => sum + p.models.filter((m) => this.#isDraftModelEnabled(p.id, m.id)).length,
+        0,
+      );
+
+      const nodes: DocumentFragment[] = [makeChip("all", `全部 (${totalEnabled}/${totalBound})`)];
+      for (const provider of boundProviders) {
+        const enabledCount = provider.models.filter((m) =>
+          this.#isDraftModelEnabled(provider.id, m.id),
+        ).length;
+        nodes.push(
+          makeChip(provider.id, `${provider.name} (${enabledCount}/${provider.models.length})`),
+        );
+      }
+      container.replaceChildren(...nodes);
+    }
+
+    #renderModelsStatusTabs() {
+      for (const btn of this.querySelectorAll<HTMLButtonElement>(
+        'button[data-action="filter-model-status"]',
+      )) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.status === this.#modelsStatusFilter));
+      }
+    }
+
+    #syncRowDefaultButton(
+      btn: HTMLButtonElement,
+      providerId: string,
+      modelId: string,
+      enabled: boolean,
+    ) {
+      if (!this.#isOwner) {
+        btn.hidden = true;
+        return;
+      }
+      const explicitDefault = this.#detail?.settings.defaultModel;
+      const isExplicitDefault =
+        explicitDefault !== undefined &&
+        explicitDefault.provider === providerId &&
+        explicitDefault.modelId === modelId;
+
+      btn.dataset.providerId = providerId;
+      btn.dataset.modelId = modelId;
+      btn.disabled = this.#savingModels;
+
+      if (isExplicitDefault) {
+        btn.dataset.action = "clear-default-model";
+        btn.textContent = "取消默认";
+        btn.classList.add("is-default");
+        btn.hidden = false;
+      } else if (enabled) {
+        btn.dataset.action = "set-default-model";
+        btn.textContent = "设为默认";
+        btn.classList.remove("is-default");
+        btn.hidden = false;
+      } else {
+        btn.hidden = true;
+      }
+    }
+
+    #renderModelsList() {
+      const container = this.#modelsList;
+      const groupTemplate = this.#modelGroupTemplate;
+      const itemTemplate = this.#modelItemTemplate;
+      const tagTemplate = this.#modelTagTemplate;
+      if (!container || !groupTemplate || !itemTemplate || !tagTemplate) return;
+
+      const groups = this.#getFilteredModelGroups();
+      if (groups.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "models-no-match";
+        empty.textContent = "没有匹配当前筛选条件的模型。";
+        container.replaceChildren(empty);
+        this.#syncModelsSummaryAndFooter();
+        return;
+      }
+
+      const resolvedDefault = resolveDefaultProjectModel(this.#providers, this.#detail);
+      const defaultKey = resolvedDefault
+        ? encodeModelKey(resolvedDefault.model.provider, resolvedDefault.model.modelId)
+        : "";
+      const isExplicitDefault = resolvedDefault?.isExplicit ?? false;
+      const isReadonly = !this.#isOwner;
+
+      const makeTag = (text: string, variant?: "accent") => {
+        const frag = tagTemplate.content.cloneNode(true) as DocumentFragment;
+        const span = frag.querySelector<HTMLElement>(".model-tag");
+        if (span) {
+          span.textContent = text;
+          if (variant) span.classList.add(variant);
+        }
+        return frag;
+      };
+
+      const groupFragments = groups.map(({ provider, models }) => {
+        const groupFrag = groupTemplate.content.cloneNode(true) as DocumentFragment;
+        const sectionEl = groupFrag.querySelector<HTMLElement>(".model-provider-group");
+        const providerCheckbox =
+          groupFrag.querySelector<HTMLInputElement>("[data-provider-toggle]");
+        const providerNameEl = groupFrag.querySelector<HTMLElement>("[data-group-provider-name]");
+        const countEl = groupFrag.querySelector<HTMLElement>("[data-group-count]");
+        const itemsList = groupFrag.querySelector<HTMLUListElement>("[data-group-items]");
+
+        if (sectionEl) sectionEl.dataset.providerId = provider.id;
+        if (providerNameEl) providerNameEl.textContent = provider.name;
+
+        let enabledInGroup = 0;
+        const itemFragments = models.map((model) => {
+          const enabled = this.#isDraftModelEnabled(provider.id, model.id);
+          if (enabled) enabledInGroup++;
+
+          const itemFrag = itemTemplate.content.cloneNode(true) as DocumentFragment;
+          const checkbox = itemFrag.querySelector<HTMLInputElement>("[data-model-toggle]");
+          const nameEl = itemFrag.querySelector<HTMLElement>("[data-model-name]");
+          const tagsEl = itemFrag.querySelector<HTMLElement>("[data-model-tags]");
+          const idEl = itemFrag.querySelector<HTMLElement>("[data-model-id]");
+          const defaultBtn = itemFrag.querySelector<HTMLButtonElement>("[data-model-default-btn]");
+
+          const key = encodeModelKey(provider.id, model.id);
+          if (checkbox) {
+            checkbox.dataset.providerId = provider.id;
+            checkbox.dataset.modelId = model.id;
+            checkbox.dataset.modelKey = key;
+            checkbox.checked = enabled;
+            checkbox.disabled = isReadonly;
+          }
+          if (nameEl) nameEl.textContent = model.name;
+          if (idEl) idEl.textContent = model.id;
+          if (tagsEl) {
+            const tags: DocumentFragment[] = [];
+            if (key === defaultKey) {
+              tags.push(makeTag(isExplicitDefault ? "默认" : "默认（自动）", "accent"));
+            }
+            if (model.reasoning) tags.push(makeTag("推理"));
+            if (model.supportsImages) tags.push(makeTag("图像"));
+            if (model.contextWindow > 0) {
+              tags.push(makeTag(formatContextWindow(model.contextWindow)));
+            }
+            tagsEl.replaceChildren(...tags);
+          }
+          if (defaultBtn) {
+            this.#syncRowDefaultButton(defaultBtn, provider.id, model.id, enabled);
+          }
+          return itemFrag;
+        });
+
+        if (providerCheckbox) {
+          providerCheckbox.dataset.providerId = provider.id;
+          providerCheckbox.checked = enabledInGroup === models.length;
+          providerCheckbox.indeterminate = enabledInGroup > 0 && enabledInGroup < models.length;
+          providerCheckbox.disabled = isReadonly;
+        }
+        if (countEl) {
+          countEl.textContent = `${enabledInGroup} / ${models.length}`;
+        }
+        itemsList?.replaceChildren(...itemFragments);
+        return groupFrag;
+      });
+
+      container.replaceChildren(...groupFragments);
+      this.#syncModelsSummaryAndFooter();
+    }
+
+    #syncModelsSummaryAndFooter() {
+      const boundProviders = getBoundProjectProviders(this.#providers, this.#detail);
+      const boundProviderIds = new Set(boundProviders.map((p) => p.id));
+
+      let totalBound = 0;
+      let enabledBound = 0;
+      for (const provider of boundProviders) {
+        totalBound += provider.models.length;
+        for (const model of provider.models) {
+          if (this.#isDraftModelEnabled(provider.id, model.id)) {
+            enabledBound++;
+          }
+        }
+      }
+
+      const emptyMeansAll = this.#draftScopeMode === "scoped" && this.#draftEnabledKeys.size === 0;
+
+      if (this.#modelsScopeBadge) {
+        if (this.#draftScopeMode === "unrestricted" || emptyMeansAll) {
+          this.#modelsScopeBadge.textContent = `全部启用 · ${totalBound}`;
+          this.#modelsScopeBadge.className = "badge neutral scope-badge";
+        } else {
+          this.#modelsScopeBadge.textContent = `已启用 ${enabledBound} / ${totalBound}`;
+          this.#modelsScopeBadge.className = "badge scope-badge";
+        }
+      }
+
+      // Sync provider tabs counts in place without rebuilding focus.
+      if (this.#modelsProviderTabs && !this.#modelsProviderTabs.hidden) {
+        for (const btn of this.#modelsProviderTabs.querySelectorAll<HTMLButtonElement>(
+          'button[data-action="filter-model-provider"]',
+        )) {
+          const pid = btn.dataset.providerId;
+          if (pid === "all") {
+            btn.textContent = `全部 (${enabledBound}/${totalBound})`;
+          } else if (pid) {
+            const provider = boundProviders.find((p) => p.id === pid);
+            if (provider) {
+              const count = provider.models.filter((m) =>
+                this.#isDraftModelEnabled(provider.id, m.id),
+              ).length;
+              btn.textContent = `${provider.name} (${count}/${provider.models.length})`;
+            }
+          }
+        }
+      }
+
+      // Sync visible filter summary.
+      if (this.#modelsFilterSummary && this.#modelsList) {
+        const visibleBoxes = this.#modelsList.querySelectorAll<HTMLInputElement>(
+          "input[data-model-toggle]",
+        );
+        let visibleEnabled = 0;
+        for (const box of visibleBoxes) {
+          if (box.checked) visibleEnabled++;
+        }
+        const hasFilter =
+          this.#modelsSearchQuery.length > 0 ||
+          this.#modelsProviderFilter !== "all" ||
+          this.#modelsStatusFilter !== "all";
+        this.#modelsFilterSummary.textContent = hasFilter
+          ? `当前筛选 ${visibleBoxes.length} / ${totalBound} 个模型（已启用 ${visibleEnabled} 个）`
+          : `共 ${totalBound} 个模型，已启用 ${enabledBound} 个`;
+      }
+
+      // Note any preserved entries for unbound providers.
+      if (this.#modelsPreservedNote) {
+        let preservedCount = 0;
+        if (this.#draftScopeMode === "scoped") {
+          for (const key of this.#draftEnabledKeys) {
+            const parsed = decodeModelKey(key);
+            if (parsed && !boundProviderIds.has(parsed.provider)) {
+              preservedCount++;
+            }
+          }
+        }
+        if (preservedCount > 0) {
+          this.#modelsPreservedNote.textContent = `另保留 ${preservedCount} 个当前未授权提供商的模型配置。`;
+          this.#modelsPreservedNote.hidden = false;
+        } else {
+          this.#modelsPreservedNote.hidden = true;
+          this.#modelsPreservedNote.textContent = "";
+        }
+      }
+
+      const dirty = this.#isModelsDirty();
+      const defaultModel = this.#detail?.settings.defaultModel;
+      const defaultWillBeCleared =
+        dirty &&
+        !emptyMeansAll &&
+        defaultModel !== undefined &&
+        !this.#isDraftModelEnabled(defaultModel.provider, defaultModel.modelId);
+
+      if (this.#modelsSaveBtn) {
+        this.#modelsSaveBtn.disabled = !this.#isOwner || this.#savingModels || !dirty;
+      }
+      if (this.#modelsDiscardBtn) {
+        this.#modelsDiscardBtn.hidden = !this.#isOwner || !dirty;
+        this.#modelsDiscardBtn.disabled = this.#savingModels;
+      }
+      if (this.#modelsList) {
+        for (const btn of this.#modelsList.querySelectorAll<HTMLButtonElement>(
+          "[data-model-default-btn]",
+        )) {
+          btn.disabled = this.#savingModels;
+        }
+      }
+      if (this.#modelsStatus) {
+        if (this.#modelsStatusNotice) {
+          this.#modelsStatus.textContent = this.#modelsStatusNotice;
+        } else if (emptyMeansAll) {
+          this.#modelsStatus.textContent = "未勾选任何模型，保存后将默认启用全部模型。";
+        } else if (defaultWillBeCleared) {
+          this.#modelsStatus.textContent = "有未保存的更改（保存后将清除已禁用的默认模型）。";
+        } else if (dirty) {
+          this.#modelsStatus.textContent = "有未保存的更改。";
+        } else {
+          this.#modelsStatus.textContent = "";
+        }
+      }
+    }
+
+    #syncProviderGroupHeader(groupEl: Element) {
+      const boxes = groupEl.querySelectorAll<HTMLInputElement>("input[data-model-toggle]");
+      let enabledCount = 0;
+      for (const box of boxes) {
+        if (box.checked) enabledCount++;
+      }
+      const toggle = groupEl.querySelector<HTMLInputElement>("input[data-provider-toggle]");
+      if (toggle) {
+        toggle.checked = boxes.length > 0 && enabledCount === boxes.length;
+        toggle.indeterminate = enabledCount > 0 && enabledCount < boxes.length;
+      }
+      const countEl = groupEl.querySelector<HTMLElement>("[data-group-count]");
+      if (countEl) {
+        countEl.textContent = `${enabledCount} / ${boxes.length}`;
+      }
+    }
+
+    #onModelsListChange(event: Event) {
+      if (!this.#isOwner) return;
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
+
+      this.#modelsStatusNotice = "";
+      const groupEl = target.closest(".model-provider-group");
+
+      if (target.hasAttribute("data-model-toggle")) {
+        const key = target.dataset.modelKey;
+        const providerId = target.dataset.providerId;
+        const modelId = target.dataset.modelId;
+        if (!key || !providerId || !modelId) return;
+        this.#materializeScopedDraft();
+        if (target.checked) {
+          this.#draftEnabledKeys.add(key);
+        } else {
+          this.#draftEnabledKeys.delete(key);
+        }
+        const rowBtn = target
+          .closest(".model-row")
+          ?.querySelector<HTMLButtonElement>("[data-model-default-btn]");
+        if (rowBtn) {
+          this.#syncRowDefaultButton(rowBtn, providerId, modelId, target.checked);
+        }
+        if (groupEl) this.#syncProviderGroupHeader(groupEl);
+        this.#syncModelsSummaryAndFooter();
+        return;
+      }
+
+      if (target.hasAttribute("data-provider-toggle") && groupEl) {
+        const nextChecked = target.checked;
+        this.#materializeScopedDraft();
+        const boxes = groupEl.querySelectorAll<HTMLInputElement>("input[data-model-toggle]");
+        for (const box of boxes) {
+          const key = box.dataset.modelKey;
+          const providerId = box.dataset.providerId;
+          const modelId = box.dataset.modelId;
+          if (!key || !providerId || !modelId) continue;
+          box.checked = nextChecked;
+          if (nextChecked) {
+            this.#draftEnabledKeys.add(key);
+          } else {
+            this.#draftEnabledKeys.delete(key);
+          }
+          const rowBtn = box
+            .closest(".model-row")
+            ?.querySelector<HTMLButtonElement>("[data-model-default-btn]");
+          if (rowBtn) {
+            this.#syncRowDefaultButton(rowBtn, providerId, modelId, nextChecked);
+          }
+        }
+        this.#syncProviderGroupHeader(groupEl);
+        this.#syncModelsSummaryAndFooter();
+      }
+    }
+
+    async #onSaveModels() {
+      if (!this.#isOwner || this.#savingModels || !this.#isModelsDirty()) return;
+
+      this.#savingModels = true;
+      this.#modelsStatusNotice = "";
+      this.#syncModelsSummaryAndFooter();
+
+      try {
+        const enabledModelsPayload = this.#buildEnabledModelsPayload();
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          enabledModels: enabledModelsPayload,
+        });
+        if (this.#detail) {
+          this.#detail = { ...this.#detail, settings };
+        }
+        this.#resetModelsDraftFromDetail();
+        this.#modelsStatusNotice = "可用模型配置已保存。";
+        this.#renderScopedModels();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        this.#modelsStatusNotice =
+          error instanceof ApiError ? error.message : "保存可用模型失败，请重试。";
+        this.#syncModelsSummaryAndFooter();
+      } finally {
+        this.#savingModels = false;
+        this.#syncModelsSummaryAndFooter();
+      }
+    }
+
+    async #onSetDefaultModel(providerId: string, modelId: string) {
+      if (!this.#isOwner || this.#savingModels || !this.#detail) return;
+      if (!this.#isDraftModelEnabled(providerId, modelId)) return;
+
+      this.#savingModels = true;
+      this.#modelsStatusNotice = "";
+      this.#syncModelsSummaryAndFooter();
+
+      try {
+        const serverEnabledSet = buildEnabledModelSet(this.#detail.settings.enabledModels);
+        const needsScopeSave =
+          this.#isModelsDirty() && !isModelEnabledInSet(serverEnabledSet, providerId, modelId);
+
+        const defaultModel: ModelRef = {
+          provider: providerId as ModelRef["provider"],
+          modelId,
+        };
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          defaultModel,
+          ...(needsScopeSave ? { enabledModels: this.#buildEnabledModelsPayload() } : {}),
+        });
+        this.#detail = { ...this.#detail, settings };
+        if (needsScopeSave) {
+          this.#resetModelsDraftFromDetail();
+        }
+        const catalogEntry = findCatalogModel(this.#providers, providerId, modelId);
+        const modelLabel = catalogEntry?.model.name ?? modelId;
+        this.#modelsStatusNotice = `已将「${modelLabel}」设为默认模型。`;
+        this.#renderModelsList();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        this.#modelsStatusNotice =
+          error instanceof ApiError ? error.message : "设置默认模型失败，请重试。";
+        this.#syncModelsSummaryAndFooter();
+      } finally {
+        this.#savingModels = false;
+        this.#syncModelsSummaryAndFooter();
+      }
+    }
+
+    async #onClearDefaultModel() {
+      if (!this.#isOwner || this.#savingModels || !this.#detail) return;
+
+      this.#savingModels = true;
+      this.#modelsStatusNotice = "";
+      this.#syncModelsSummaryAndFooter();
+
+      try {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          defaultModel: null,
+        });
+        this.#detail = { ...this.#detail, settings };
+        this.#modelsStatusNotice = "已取消默认模型，将自动使用字母序首个可用模型。";
+        this.#renderModelsList();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        this.#modelsStatusNotice =
+          error instanceof ApiError ? error.message : "取消默认模型失败，请重试。";
+        this.#syncModelsSummaryAndFooter();
+      } finally {
+        this.#savingModels = false;
+        this.#syncModelsSummaryAndFooter();
+      }
     }
 
     #providerName(providerId: string): string {
@@ -1022,8 +1802,6 @@ import Layout from "@/layouts/Layout.astro";
       if (!this.#isOwner || !this.#agentForm) return;
 
       const formData = new FormData(this.#agentForm);
-      const rawModel = String(formData.get("defaultModel") ?? "");
-      const defaultModel = rawModel ? decodeModel(rawModel) : null;
       const rawPrompt = String(formData.get("systemPrompt") ?? "");
       const systemPrompt = rawPrompt.trim().length > 0 ? rawPrompt : null;
 
@@ -1033,18 +1811,17 @@ import Layout from "@/layouts/Layout.astro";
 
       try {
         const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-          defaultModel,
           systemPrompt,
         });
         if (this.#detail) {
           this.#detail = { ...this.#detail, settings };
         }
-        if (this.#agentStatus) this.#agentStatus.textContent = "配置已保存。";
+        if (this.#agentStatus) this.#agentStatus.textContent = "提示词已保存。";
       } catch (error) {
         if (error instanceof UnauthorizedError) return;
         if (this.#agentStatus) {
           this.#agentStatus.textContent =
-            error instanceof ApiError ? error.message : "保存配置失败，请重试。";
+            error instanceof ApiError ? error.message : "保存提示词失败，请重试。";
         }
       } finally {
         if (btn) btn.disabled = false;
@@ -1072,7 +1849,7 @@ import Layout from "@/layouts/Layout.astro";
           const others = this.#detail.credentials.filter((c) => c.provider !== selected.provider);
           this.#detail = { ...this.#detail, credentials: [...others, credential] };
           this.#renderProviderBindings();
-          this.#renderModelSelect();
+          this.#renderScopedModels();
         }
         this.#bindCredDialog?.hidePopover();
       } catch (error) {
@@ -1166,6 +1943,48 @@ import Layout from "@/layouts/Layout.astro";
       if (!button || button.disabled || !this.#controller) return;
 
       switch (button.dataset.action) {
+        case "filter-model-provider": {
+          const providerId = button.dataset.providerId;
+          if (!providerId || providerId === this.#modelsProviderFilter) return;
+          this.#modelsProviderFilter = providerId;
+          if (this.#modelsProviderTabs) {
+            for (const chip of this.#modelsProviderTabs.querySelectorAll<HTMLButtonElement>(
+              'button[data-action="filter-model-provider"]',
+            )) {
+              chip.setAttribute("aria-pressed", String(chip.dataset.providerId === providerId));
+            }
+          }
+          this.#renderModelsList();
+          break;
+        }
+        case "filter-model-status": {
+          const status = button.dataset.status as ModelStatusFilter | undefined;
+          if (!status || status === this.#modelsStatusFilter) return;
+          this.#modelsStatusFilter = status;
+          this.#renderModelsStatusTabs();
+          this.#renderModelsList();
+          break;
+        }
+        case "set-default-model": {
+          const providerId = button.dataset.providerId;
+          const modelId = button.dataset.modelId;
+          if (!providerId || !modelId) return;
+          await this.#onSetDefaultModel(providerId, modelId);
+          break;
+        }
+        case "clear-default-model": {
+          await this.#onClearDefaultModel();
+          break;
+        }
+        case "discard-models-changes": {
+          this.#resetModelsDraftFromDetail();
+          this.#renderScopedModels();
+          break;
+        }
+        case "save-models": {
+          await this.#onSaveModels();
+          break;
+        }
         case "unbind-credential": {
           const providerId = button.dataset.providerId;
           if (!providerId) return;
@@ -1180,7 +1999,7 @@ import Layout from "@/layouts/Layout.astro";
                 credentials: this.#detail.credentials.filter((c) => c.provider !== providerId),
               };
               this.#renderProviderBindings();
-              this.#renderModelSelect();
+              this.#renderScopedModels();
             }
           } catch (error) {
             if (error instanceof UnauthorizedError) return;
@@ -1469,7 +2288,7 @@ import Layout from "@/layouts/Layout.astro";
     font-weight: 550;
     color: var(--fg-muted);
   }
-  input,
+  input:not([type="checkbox"]),
   select,
   textarea {
     box-sizing: border-box;
@@ -1485,7 +2304,7 @@ import Layout from "@/layouts/Layout.astro";
   textarea {
     resize: vertical;
   }
-  input:focus-visible,
+  input:not([type="checkbox"]):focus-visible,
   select:focus-visible,
   textarea:focus-visible {
     border-color: var(--ring);
@@ -1497,10 +2316,308 @@ import Layout from "@/layouts/Layout.astro";
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .form-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
   }
   .inline-status {
     color: var(--fg-muted);
     font-size: 0.84rem;
+  }
+
+  /* Scoped models manager */
+  .scope-badge {
+    flex: none;
+    white-space: nowrap;
+  }
+  .models-panel {
+    margin-block-start: 0.9rem;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .models-panel[hidden],
+  .models-provider-tabs[hidden],
+  .models-preserved-note[hidden],
+  .section-status[hidden] {
+    display: none;
+  }
+  .models-toolbar {
+    display: grid;
+    gap: 0.6rem;
+  }
+  .models-search-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .models-search-row input[type="search"] {
+    flex: 1 1 14rem;
+    min-inline-size: 0;
+  }
+  .models-status-tabs {
+    flex: none;
+    display: inline-flex;
+    padding: 0.16rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+    gap: 0.12rem;
+  }
+  .status-tab {
+    padding: 0.24rem 0.6rem;
+    border: 0;
+    border-radius: 0.34rem;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 0.8rem;
+  }
+  .status-tab:not(:disabled):hover {
+    background: transparent;
+    color: var(--fg);
+  }
+  .status-tab[aria-pressed="true"] {
+    background: var(--surface);
+    color: var(--fg);
+    font-weight: 550;
+    box-shadow: 0 1px 2px oklch(0.15 0.01 65 / 0.08);
+  }
+  .models-provider-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.38rem;
+  }
+  .filter-chip {
+    padding: 0.2rem 0.62rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--fg-muted);
+    font-size: 0.78rem;
+  }
+  .filter-chip[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-weight: 550;
+  }
+  .models-filter-summary {
+    color: var(--fg-muted);
+    font-size: 0.8rem;
+  }
+
+  .models-scroll {
+    max-block-size: 25rem;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    background: var(--surface-input);
+  }
+  .models-no-match {
+    padding: 1.5rem 1rem;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 0.85rem;
+  }
+  .model-provider-group + .model-provider-group {
+    border-block-start: 1px solid var(--border);
+  }
+  .model-group-head {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding-inline: 0.75rem;
+    border-block-end: 1px solid var(--border);
+    background: var(--surface-subtle);
+  }
+  .model-group-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-block-size: 44px;
+    font-size: 0.84rem;
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .model-group-count {
+    font-size: 0.76rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-muted);
+  }
+  .model-items {
+    margin: 0;
+    padding: 0;
+  }
+  .model-item + .model-item {
+    border-block-start: 1px solid var(--border);
+  }
+  .model-item:nth-child(n + 12) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 52px;
+  }
+  .model-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding-inline-end: 0.75rem;
+    transition: background-color var(--theme-transition, 0s);
+  }
+  .model-row:hover {
+    background: var(--surface-subtle);
+  }
+  .model-row-main {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-block-size: 44px;
+    padding: 0.42rem 0 0.42rem 0.75rem;
+    cursor: pointer;
+  }
+  .model-row-main:has(input:disabled),
+  .model-group-toggle:has(input:disabled) {
+    cursor: default;
+  }
+  .model-row:has(input:disabled):hover {
+    background: transparent;
+  }
+  button.model-default-btn {
+    flex: none;
+    padding: 0.22rem 0.6rem;
+    border-radius: 0.38rem;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  button.model-default-btn.is-default {
+    border-color: transparent;
+    background: transparent;
+    color: var(--fg-muted);
+  }
+  button.model-default-btn.is-default:not(:disabled):hover {
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .model-row-body {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    display: grid;
+    gap: 0.08rem;
+  }
+  .model-row-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.45rem;
+  }
+  .model-name {
+    font-size: 0.87rem;
+    font-weight: 550;
+    color: var(--fg);
+    line-height: 1.35;
+  }
+  .model-id {
+    font:
+      0.75rem/1.35 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+  }
+  .model-tags {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+  .model-tag {
+    padding: 0.04rem 0.4rem;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+    font-size: 0.7rem;
+    font-weight: 500;
+    line-height: 1.45;
+  }
+  .model-tag.accent {
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+
+  /* Custom accessible checkbox with indeterminate state */
+  input[type="checkbox"].model-checkbox {
+    --checkbox-size: 1.125rem;
+    --checkbox-icon-size: 0.72rem;
+    --icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'></polyline></svg>");
+    --icon-dash: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'><line x1='5' y1='12' x2='19' y2='12'></line></svg>");
+
+    flex: none;
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    inline-size: var(--checkbox-size);
+    aspect-ratio: 1;
+    margin: 0;
+    padding: 0;
+    border: 1.5px solid var(--border-strong);
+    border-radius: 0.28rem;
+    background: var(--surface);
+    color: var(--accent-on);
+    cursor: pointer;
+  }
+  input[type="checkbox"].model-checkbox::before {
+    content: "";
+    inline-size: var(--checkbox-icon-size);
+    aspect-ratio: 1;
+    background-color: currentColor;
+    mask: var(--checkbox-icon) no-repeat center / contain;
+    scale: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    input[type="checkbox"].model-checkbox::before {
+      transition: scale 130ms ease;
+    }
+  }
+  @media (forced-colors: active) {
+    input[type="checkbox"].model-checkbox::before {
+      background-color: CanvasText;
+    }
+  }
+  input[type="checkbox"].model-checkbox:checked {
+    --checkbox-icon: var(--icon-check);
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  input[type="checkbox"].model-checkbox:indeterminate {
+    --checkbox-icon: var(--icon-dash);
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  input[type="checkbox"].model-checkbox:is(:checked, :indeterminate)::before {
+    scale: 1;
+  }
+  input[type="checkbox"].model-checkbox:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  input[type="checkbox"].model-checkbox:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .models-footer {
+    margin-block-start: 0.15rem;
   }
 
   .text-link {
