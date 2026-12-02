@@ -152,13 +152,15 @@ import Layout from "@/layouts/Layout.astro";
 
       <main class="chat-main">
         <div class="banner warning" data-setup-banner hidden>
-          <span data-setup-banner-text></span>
+          <span class="banner-text" data-setup-banner-text></span>
           <a class="banner-link" data-setup-link href="/project/settings#credentials">
             去配置
           </a>
         </div>
 
-        <div class="banner danger" data-runtime-banner role="status" hidden></div>
+        <div class="banner danger" data-runtime-banner role="status" hidden>
+          <span class="banner-text" data-runtime-banner-text></span>
+        </div>
 
         <div class="messages-viewport" data-messages-viewport>
           <div class="messages-inner">
@@ -183,6 +185,10 @@ import Layout from "@/layouts/Layout.astro";
                   <span class="message-tag" data-msg-tag hidden></span>
                 </div>
                 <div class="message-body" data-msg-body></div>
+                <details class="message-error-details" data-msg-details hidden>
+                  <summary class="message-error-summary">查看原始错误</summary>
+                  <pre class="message-error-raw" data-msg-raw></pre>
+                </details>
               </li>
             </template>
           </div>
@@ -241,6 +247,7 @@ import Layout from "@/layouts/Layout.astro";
     type ProviderCatalogItem,
   } from "@/client/api.ts";
   import { formatDateTime } from "@/client/config.ts";
+  import { formatBannerError, formatRunFailureBanner } from "@/client/error-format.ts";
   import { PiSessionClient } from "@/client/session-client.ts";
   import {
     deriveChatMessages,
@@ -327,6 +334,9 @@ import Layout from "@/layouts/Layout.astro";
     }
     get #runtimeBanner() {
       return this.querySelector<HTMLElement>("[data-runtime-banner]");
+    }
+    get #runtimeBannerText() {
+      return this.querySelector<HTMLElement>("[data-runtime-banner-text]");
     }
     get #viewport() {
       return this.querySelector<HTMLElement>("[data-messages-viewport]");
@@ -546,6 +556,19 @@ import Layout from "@/layouts/Layout.astro";
       return undefined;
     }
 
+    #setRuntimeBanner(message: string | null) {
+      const banner = this.#runtimeBanner;
+      if (!banner) return;
+      const textEl = this.#runtimeBannerText;
+      if (textEl) {
+        textEl.textContent = message ?? "";
+        textEl.title = message ?? "";
+      } else {
+        banner.textContent = message ?? "";
+      }
+      banner.hidden = message === null;
+    }
+
     #renderSession() {
       const session = this.#session;
       if (!session) return;
@@ -604,17 +627,27 @@ import Layout from "@/layouts/Layout.astro";
         }
       }
 
+      const switched = this.#lastConversationId !== state.activeConversationId;
+      this.#lastConversationId = state.activeConversationId;
+      const items = deriveChatMessages(state);
+
       const live = getLiveState(state.view);
       const failure = live?.runFailure;
-      const runtimeError =
-        state.error ??
-        (failure && failure.reason !== "aborted"
-          ? `模型调用失败（${failure.reason}）${failure.detail ? `：${failure.detail}` : ""}`
-          : null);
-      if (this.#runtimeBanner) {
-        this.#runtimeBanner.textContent = runtimeError ?? "";
-        this.#runtimeBanner.hidden = runtimeError === null;
-      }
+      const lastItem = items.at(-1);
+      const failureShownInMessages =
+        failure?.reason === "model_error" &&
+        lastItem?.role === "assistant" &&
+        Boolean(lastItem.isError);
+
+      const runtimeError = state.error
+        ? formatBannerError(state.error)
+        : failure &&
+            failure.reason !== "aborted" &&
+            failure.reason !== "nothing_to_answer" &&
+            !failureShownInMessages
+          ? formatRunFailureBanner(failure.reason, failure.detail)
+          : null;
+      this.#setRuntimeBanner(runtimeError);
 
       const busy = isConversationBusy(state.view);
       if (this.#stopBtn) this.#stopBtn.hidden = !busy;
@@ -628,9 +661,6 @@ import Layout from "@/layouts/Layout.astro";
         }
       }
 
-      const switched = this.#lastConversationId !== state.activeConversationId;
-      this.#lastConversationId = state.activeConversationId;
-      const items = deriveChatMessages(state);
       this.#renderMessages(items, switched);
     }
 
@@ -732,6 +762,8 @@ import Layout from "@/layouts/Layout.astro";
         const metaEl = li.querySelector<HTMLElement>("[data-msg-meta]");
         const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
         const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
+        const detailsEl = li.querySelector<HTMLDetailsElement>("[data-msg-details]");
+        const rawEl = li.querySelector<HTMLElement>("[data-msg-raw]");
 
         if (speakerEl && speakerEl.textContent !== item.speaker) {
           speakerEl.textContent = item.speaker;
@@ -743,12 +775,28 @@ import Layout from "@/layouts/Layout.astro";
           if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
         }
         if (tagEl) {
-          const tagText = item.streaming ? "生成中" : item.queued ? "排队中" : "";
+          const tagText = item.streaming
+            ? "生成中"
+            : item.queued
+              ? "排队中"
+              : item.isError
+                ? "调用失败"
+                : "";
           tagEl.textContent = tagText;
           tagEl.hidden = tagText.length === 0;
         }
         if (bodyEl && bodyEl.textContent !== item.text) {
           bodyEl.textContent = item.text;
+        }
+        if (detailsEl && rawEl) {
+          const hasDetail = Boolean(item.errorDetail);
+          detailsEl.hidden = !hasDetail;
+          if (!hasDetail) {
+            detailsEl.open = false;
+            if (rawEl.textContent !== "") rawEl.textContent = "";
+          } else if (rawEl.textContent !== item.errorDetail) {
+            rawEl.textContent = item.errorDetail ?? "";
+          }
         }
 
         previousNode = li;
@@ -781,10 +829,7 @@ import Layout from "@/layouts/Layout.astro";
       const draftModel = isDraft ? (this.#draftModel ?? this.#resolveFallbackModel()) : undefined;
 
       if (isDraft && draftModel === undefined) {
-        if (this.#runtimeBanner) {
-          this.#runtimeBanner.textContent = "请先在下方选择一个模型后再发送消息。";
-          this.#runtimeBanner.hidden = false;
-        }
+        this.#setRuntimeBanner("请先在下方选择一个模型后再发送消息。");
         return;
       }
 
@@ -813,11 +858,9 @@ import Layout from "@/layouts/Layout.astro";
         await apiClient.configureConversationModel(this.#projectId, conversationId, parsed);
       } catch (error) {
         if (error instanceof UnauthorizedError) return;
-        if (this.#runtimeBanner) {
-          this.#runtimeBanner.textContent =
-            error instanceof ApiError ? error.message : "切换模型失败。";
-          this.#runtimeBanner.hidden = false;
-        }
+        this.#setRuntimeBanner(
+          error instanceof ApiError ? formatBannerError(error.message) : "切换模型失败。",
+        );
       } finally {
         select.disabled = false;
       }
@@ -1374,12 +1417,22 @@ import Layout from "@/layouts/Layout.astro";
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
+    max-block-size: 12dvh;
     padding: 0.55rem 1rem;
     border-block-end: 1px solid var(--border);
     font-size: 0.84rem;
+    line-height: 1.45;
   }
   .banner[hidden] {
     display: none;
+  }
+  .banner-text {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
   }
   .banner.warning {
     background: var(--warning-bg);
@@ -1474,6 +1527,93 @@ import Layout from "@/layouts/Layout.astro";
   .message.is-error {
     border-color: var(--danger-border);
     background: var(--danger-bg);
+  }
+  .message.is-error .message-tag {
+    background: color-mix(in oklch, var(--danger-fg) 14%, transparent);
+    color: var(--danger-fg);
+  }
+  .message.is-error .message-body {
+    color: var(--danger-fg);
+  }
+  .message-error-details {
+    margin-block-start: 0.6rem;
+  }
+  .message-error-details[hidden] {
+    display: none;
+  }
+  .message-error-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.15rem 0;
+    color: var(--fg-muted);
+    font-size: 0.8rem;
+    font-weight: 550;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    transition: color var(--theme-transition, 0s);
+  }
+  .message-error-summary::-webkit-details-marker {
+    display: none;
+  }
+  .message-error-summary::before {
+    content: "";
+    inline-size: 0.42em;
+    block-size: 0.42em;
+    border-inline-end: 1.5px solid currentColor;
+    border-block-end: 1.5px solid currentColor;
+    rotate: -45deg;
+    flex-shrink: 0;
+  }
+  .message-error-details[open] > .message-error-summary::before {
+    rotate: 45deg;
+  }
+  .message-error-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  .message-error-details:not([open])::details-content {
+    block-size: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .message-error-summary::before {
+      transition: rotate 150ms ease;
+    }
+    .message-error-details::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 180ms;
+      transition-timing-function: ease-in-out;
+      transition-behavior: allow-discrete;
+    }
+  }
+  .message-error-summary:hover {
+    color: var(--fg);
+  }
+  .message-error-summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+  }
+  .message-error-raw {
+    margin: 0.45rem 0 0;
+    padding: 0.65rem 0.8rem;
+    max-block-size: 16rem;
+    overflow: auto;
+    border: 1px solid var(--danger-border);
+    border-radius: 0.5rem;
+    background: var(--surface);
+    color: var(--fg-muted);
+    font:
+      0.78rem/1.5 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 2;
   }
   .message.is-queued {
     opacity: 0.78;

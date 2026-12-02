@@ -11,6 +11,8 @@ import type {
 
 import type { ConversationSummary, ServerEvent } from "@/shared/protocol.ts";
 
+import { formatErrorMessage } from "./error-format.ts";
+
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "closed";
 
 export interface ChatMessageItem {
@@ -18,6 +20,7 @@ export interface ChatMessageItem {
   readonly role: "user" | "assistant" | "system";
   readonly speaker: string;
   readonly text: string;
+  readonly errorDetail?: string;
   readonly timestamp?: number;
   readonly streaming?: boolean;
   readonly queued?: boolean;
@@ -62,7 +65,10 @@ function parseAttributedUserText(raw: string): { speaker: string; text: string }
   return { speaker: match[1] ?? "用户", text: match[2] ?? "" };
 }
 
-function extractAssistantText(message: AssistantMessage): string {
+function extractAssistantContent(message: AssistantMessage): {
+  readonly text: string;
+  readonly errorDetail?: string;
+} {
   const parts: string[] = [];
   for (const block of message.content) {
     if (block.type === "text" && block.text.length > 0) {
@@ -70,10 +76,16 @@ function extractAssistantText(message: AssistantMessage): string {
     }
   }
   const text = parts.join("");
-  if (text.length > 0) return text;
-  if (message.errorMessage) return message.errorMessage;
-  if (message.stopReason === "aborted") return "（已停止生成）";
-  return "";
+  if (message.errorMessage) {
+    const formatted = formatErrorMessage(message.errorMessage);
+    return {
+      text: text.length > 0 ? `${text}\n\n[错误] ${formatted.summary}` : formatted.summary,
+      ...(formatted.detail === undefined ? {} : { errorDetail: formatted.detail }),
+    };
+  }
+  if (text.length > 0) return { text };
+  if (message.stopReason === "aborted") return { text: "（已停止生成）" };
+  return { text: "" };
 }
 
 function isUserMessage(message: Message | undefined): message is UserMessage {
@@ -102,7 +114,7 @@ function entryToChatMessage(entry: EntryRecord): ChatMessageItem | null {
   }
 
   if (entry.kind === "pi.assistant" && isAssistantMessage(firstModelMessage)) {
-    const text = extractAssistantText(firstModelMessage);
+    const { text, errorDetail } = extractAssistantContent(firstModelMessage);
     const isError =
       firstModelMessage.stopReason === "error" || Boolean(firstModelMessage.errorMessage);
     const meta =
@@ -114,6 +126,7 @@ function entryToChatMessage(entry: EntryRecord): ChatMessageItem | null {
       role: "assistant",
       speaker: "Assistant",
       text: text || "（空回复）",
+      ...(errorDetail === undefined ? {} : { errorDetail }),
       ...(typeof firstModelMessage.timestamp === "number"
         ? { timestamp: firstModelMessage.timestamp }
         : {}),
@@ -168,7 +181,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
   const live = getLiveState(view);
   const partial = live?.generation?.message as AssistantMessage | undefined;
   if (live?.run !== undefined) {
-    const partialText = partial ? extractAssistantText(partial) : "";
+    const partialText = partial ? extractAssistantContent(partial).text : "";
     const meta =
       partial?.provider && partial?.model ? `${partial.provider} / ${partial.model}` : undefined;
     items.push({
