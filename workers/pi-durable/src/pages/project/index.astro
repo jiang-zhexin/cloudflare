@@ -8,6 +8,8 @@ import SettingsIcon from "@/assets/icons/settings.svg";
 import SquareIcon from "@/assets/icons/square.svg";
 import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
+
+import "@/client/markdown/prose.css";
 ---
 
 <Layout title="对话 · Zhexin Cloud">
@@ -298,6 +300,11 @@ import Layout from "@/layouts/Layout.astro";
   } from "@/client/api.ts";
   import { formatDateTime } from "@/client/config.ts";
   import { formatBannerError, formatRunFailureBanner } from "@/client/error-format.ts";
+  import {
+    copyCodeFromButton,
+    highlightCodeElement,
+    MarkdownStreamRenderer,
+  } from "@/client/markdown/index.ts";
   import { PiSessionClient } from "@/client/session-client.ts";
   import {
     deriveChatMessages,
@@ -361,6 +368,8 @@ import Layout from "@/layouts/Layout.astro";
     #providers: readonly ProviderCatalogItem[] = [];
     #session: PiSessionClient | null = null;
     #messageNodes = new Map<string, HTMLLIElement>();
+    #markdownRenderers = new Map<string, MarkdownStreamRenderer>();
+    #stickToBottom = false;
     #lastConversationId: number | null = null;
     #lastConversationsRef: readonly ConversationSummary[] | null = null;
     #lastRenderedActiveId: number | null | undefined = undefined;
@@ -530,6 +539,10 @@ import Layout from "@/layouts/Layout.astro";
       this.#controller?.abort();
       this.#session?.disconnect();
       this.#session = null;
+      for (const renderer of this.#markdownRenderers.values()) {
+        renderer.destroy();
+      }
+      this.#markdownRenderers.clear();
     }
 
     #showPageError(message: string) {
@@ -809,8 +822,13 @@ import Layout from "@/layouts/Layout.astro";
       const nearBottom =
         forceScrollBottom ||
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96;
+      this.#stickToBottom = nearBottom;
 
       if (forceScrollBottom) {
+        for (const renderer of this.#markdownRenderers.values()) {
+          renderer.destroy();
+        }
+        this.#markdownRenderers.clear();
         this.#messageNodes.clear();
         list.replaceChildren();
       }
@@ -820,6 +838,8 @@ import Layout from "@/layouts/Layout.astro";
         if (!nextKeys.has(key)) {
           node.remove();
           this.#messageNodes.delete(key);
+          this.#markdownRenderers.get(key)?.destroy();
+          this.#markdownRenderers.delete(key);
         }
       }
 
@@ -874,12 +894,34 @@ import Layout from "@/layouts/Layout.astro";
         }
         if (bodyEl) {
           bodyEl.hidden = item.text.length === 0;
-          if (bodyEl.textContent !== item.text) {
-            bodyEl.textContent = item.text;
+          const useMarkdown = item.role === "assistant" && !item.isError;
+          if (useMarkdown) {
+            bodyEl.classList.add("md-prose");
+            let renderer = this.#markdownRenderers.get(item.key);
+            if (!renderer) {
+              renderer = new MarkdownStreamRenderer(bodyEl, () => {
+                if (this.#stickToBottom) {
+                  const vp = this.#viewport;
+                  if (vp) vp.scrollTop = vp.scrollHeight;
+                }
+              });
+              this.#markdownRenderers.set(item.key, renderer);
+            }
+            renderer.update(item.text, { streaming: Boolean(item.streaming) });
+          } else {
+            const oldRenderer = this.#markdownRenderers.get(item.key);
+            if (oldRenderer) {
+              oldRenderer.destroy();
+              this.#markdownRenderers.delete(item.key);
+            }
+            bodyEl.classList.remove("md-prose");
+            if (bodyEl.textContent !== item.text) {
+              bodyEl.textContent = item.text;
+            }
           }
         }
         if (toolsEl) {
-          this.#renderToolCalls(toolsEl, item.toolCalls);
+          this.#renderToolCalls(toolsEl, item.toolCalls, Boolean(item.streaming));
         }
         if (detailsEl && rawEl) {
           const hasDetail = Boolean(item.errorDetail);
@@ -900,7 +942,11 @@ import Layout from "@/layouts/Layout.astro";
       }
     }
 
-    #renderToolCalls(container: HTMLElement, toolCalls: readonly ToolCallView[] | undefined) {
+    #renderToolCalls(
+      container: HTMLElement,
+      toolCalls: readonly ToolCallView[] | undefined,
+      streaming: boolean,
+    ) {
       if (!toolCalls || toolCalls.length === 0) {
         container.hidden = true;
         if (container.childElementCount > 0) container.replaceChildren();
@@ -976,9 +1022,17 @@ import Layout from "@/layouts/Layout.astro";
         const inputText = call.code ?? call.argsText ?? "";
         if (inputSection && inputLabel && inputEl) {
           inputSection.hidden = inputText.length === 0;
-          const labelText = call.code !== undefined ? "脚本" : "参数";
+          const isCode = call.code !== undefined;
+          const labelText = isCode ? "脚本" : "参数";
           if (inputLabel.textContent !== labelText) inputLabel.textContent = labelText;
-          if (inputEl.textContent !== inputText) inputEl.textContent = inputText;
+
+          if (isCode && inputText.length > 0 && !(streaming && call.status === "pending")) {
+            highlightCodeElement(inputEl, inputText, "javascript");
+          } else {
+            delete inputEl.dataset.highlightSig;
+            delete inputEl.dataset.highlighted;
+            if (inputEl.textContent !== inputText) inputEl.textContent = inputText;
+          }
         }
 
         if (nestedSection && nestedList) {
@@ -1176,7 +1230,14 @@ import Layout from "@/layouts/Layout.astro";
     #onClick(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLButtonElement>("button[data-action]");
-      if (!button || !this.#session) return;
+      if (!button) return;
+
+      if (button.dataset.action === "copy-code") {
+        void copyCodeFromButton(button);
+        return;
+      }
+
+      if (!this.#session) return;
 
       switch (button.dataset.action) {
         case "new-conversation":
@@ -1965,6 +2026,9 @@ import Layout from "@/layouts/Layout.astro";
     font-size: 0.93rem;
     line-height: 1.65;
   }
+  .message-body.md-prose {
+    white-space: normal;
+  }
   .message-body[hidden] {
     display: none;
   }
@@ -2095,11 +2159,15 @@ import Layout from "@/layouts/Layout.astro";
       0.78rem/1.5 ui-monospace,
       SFMono-Regular,
       Menlo,
+      Monaco,
       Consolas,
       monospace;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     tab-size: 2;
+  }
+  .tool-code > code {
+    font: inherit;
   }
   .tool-code:focus-visible {
     outline: 2px solid var(--ring);
