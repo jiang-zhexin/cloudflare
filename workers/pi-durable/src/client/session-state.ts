@@ -1,5 +1,11 @@
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
-import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  Message,
+  ToolCall,
+  ToolResultMessage,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 import type {
   AgentState,
   ConversationView,
@@ -7,7 +13,10 @@ import type {
   InboxState,
   LiveState,
   ModelRef,
+  NestedToolSlot,
+  ToolSlot,
 } from "@earendil-works/pi-durable";
+import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
 import type { ConversationSummary, ServerEvent } from "@/shared/protocol.ts";
 
@@ -15,11 +24,41 @@ import { formatErrorMessage } from "./error-format.ts";
 
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "closed";
 
+export type ToolCallStatus =
+  | "pending"
+  | "running"
+  | "sleeping"
+  | "waiting"
+  | "ok"
+  | "error"
+  | "cancelled";
+
+export interface NestedToolCallView {
+  readonly key: string;
+  readonly name: string;
+  readonly argsPreview?: string;
+  readonly status: ToolCallStatus;
+  readonly durationMs?: number;
+  readonly error?: string;
+}
+
+export interface ToolCallView {
+  readonly callId: string;
+  readonly name: string;
+  readonly status: ToolCallStatus;
+  readonly code?: string;
+  readonly argsText?: string;
+  readonly output?: string;
+  readonly isError?: boolean;
+  readonly nestedCalls?: readonly NestedToolCallView[];
+}
+
 export interface ChatMessageItem {
   readonly key: string;
   readonly role: "user" | "assistant" | "system";
   readonly speaker: string;
   readonly text: string;
+  readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
   readonly timestamp?: number;
   readonly streaming?: boolean;
@@ -59,6 +98,22 @@ function extractUserText(content: UserMessage["content"]): string {
   return content.map((block) => (block.type === "text" ? block.text : "[图片]")).join("\n");
 }
 
+const CODEMODE_OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\nOutput:\n$/;
+
+function extractToolResultText(content: ToolResultMessage["content"], toolName?: string): string {
+  const blocks =
+    toolName === "codemode" &&
+    content[0]?.type === "text" &&
+    CODEMODE_OUTPUT_HEADER_RE.test(content[0].text)
+      ? content.slice(1)
+      : content;
+
+  return blocks
+    .map((block) => (block.type === "text" ? block.text : `[图片: ${block.mimeType}]`))
+    .join("\n")
+    .trim();
+}
+
 function parseAttributedUserText(raw: string): { speaker: string; text: string } {
   const match = /^\[([^\]\n]+)\]\n([\s\S]*)$/.exec(raw);
   if (!match) return { speaker: "用户", text: raw };
@@ -68,11 +123,15 @@ function parseAttributedUserText(raw: string): { speaker: string; text: string }
 function extractAssistantContent(message: AssistantMessage): {
   readonly text: string;
   readonly errorDetail?: string;
+  readonly toolCalls: readonly ToolCall[];
 } {
   const parts: string[] = [];
+  const toolCalls: ToolCall[] = [];
   for (const block of message.content) {
     if (block.type === "text" && block.text.length > 0) {
       parts.push(block.text);
+    } else if (block.type === "toolCall") {
+      toolCalls.push(block);
     }
   }
   const text = parts.join("");
@@ -81,11 +140,14 @@ function extractAssistantContent(message: AssistantMessage): {
     return {
       text: text.length > 0 ? `${text}\n\n[错误] ${formatted.summary}` : formatted.summary,
       ...(formatted.detail === undefined ? {} : { errorDetail: formatted.detail }),
+      toolCalls,
     };
   }
-  if (text.length > 0) return { text };
-  if (message.stopReason === "aborted") return { text: "（已停止生成）" };
-  return { text: "" };
+  if (text.length > 0) return { text, toolCalls };
+  if (message.stopReason === "aborted" && toolCalls.length === 0) {
+    return { text: "（已停止生成）", toolCalls };
+  }
+  return { text: "", toolCalls };
 }
 
 function isUserMessage(message: Message | undefined): message is UserMessage {
@@ -96,7 +158,140 @@ function isAssistantMessage(message: Message | undefined): message is AssistantM
   return message?.role === "assistant";
 }
 
-function entryToChatMessage(entry: EntryRecord): ChatMessageItem | null {
+function isToolResultMessage(message: Message | undefined): message is ToolResultMessage {
+  return message?.role === "toolResult";
+}
+
+function formatCompactArgs(args: unknown): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  try {
+    const serialized = JSON.stringify(args);
+    if (!serialized || serialized === "{}") return undefined;
+    return serialized.length > 160 ? `${serialized.slice(0, 157)}...` : serialized;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatPrettyArgs(args: unknown): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  try {
+    const serialized = JSON.stringify(args, null, 2);
+    if (!serialized || serialized === "{}") return undefined;
+    return serialized;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractCodemodeDetailsCalls(details: unknown): readonly NestedToolCallView[] | undefined {
+  if (typeof details !== "object" || details === null || !("calls" in details)) {
+    return undefined;
+  }
+  const rawCalls = (details as { calls?: unknown }).calls;
+  if (!Array.isArray(rawCalls) || rawCalls.length === 0) return undefined;
+
+  const result: NestedToolCallView[] = [];
+  for (const raw of rawCalls) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const call = raw as Partial<CodemodeNestedCall>;
+    if (typeof call.id !== "number" || typeof call.name !== "string") continue;
+    const status: ToolCallStatus =
+      call.status === "ok" ||
+      call.status === "error" ||
+      call.status === "cancelled" ||
+      call.status === "running"
+        ? call.status
+        : "ok";
+    result.push({
+      key: `c-${call.id}`,
+      name: call.name,
+      ...(typeof call.args === "string" && call.args.length > 0 ? { argsPreview: call.args } : {}),
+      status,
+      ...(typeof call.durationMs === "number" ? { durationMs: call.durationMs } : {}),
+      ...(typeof call.error === "string" && call.error.length > 0 ? { error: call.error } : {}),
+    });
+  }
+  return result.length > 0 ? result : undefined;
+}
+
+function mapLiveNestedSlots(
+  slots: readonly NestedToolSlot[] | undefined,
+): readonly NestedToolCallView[] | undefined {
+  if (!slots || slots.length === 0) return undefined;
+  return slots.map((slot) => {
+    const status: ToolCallStatus =
+      slot.status === "done" ? (slot.summary?.isError ? "error" : "ok") : slot.status;
+    const argsPreview = formatCompactArgs(slot.arguments);
+    return {
+      key: slot.callId,
+      name: slot.name,
+      ...(argsPreview === undefined ? {} : { argsPreview }),
+      status,
+      ...(slot.summary?.durationMs === undefined ? {} : { durationMs: slot.summary.durationMs }),
+      ...(slot.summary?.error === undefined ? {} : { error: slot.summary.error }),
+    };
+  });
+}
+
+function buildToolCallView(
+  call: ToolCall,
+  result: ToolResultMessage | undefined,
+  liveSlot: ToolSlot | undefined,
+  liveNested: readonly NestedToolSlot[] | undefined,
+): ToolCallView {
+  const isCodemode = call.name === "codemode";
+  const rawCode =
+    isCodemode && typeof call.arguments?.code === "string" ? call.arguments.code : undefined;
+  const argsText = isCodemode ? undefined : formatPrettyArgs(call.arguments);
+
+  if (result !== undefined) {
+    const output = extractToolResultText(result.content, call.name);
+    const nestedCalls = extractCodemodeDetailsCalls(result.details);
+    return {
+      callId: call.id,
+      name: call.name,
+      status: result.isError ? "error" : "ok",
+      ...(rawCode === undefined ? {} : { code: rawCode }),
+      ...(argsText === undefined ? {} : { argsText }),
+      ...(output.length > 0 ? { output } : {}),
+      ...(result.isError ? { isError: true } : {}),
+      ...(nestedCalls === undefined ? {} : { nestedCalls }),
+    };
+  }
+
+  if (liveSlot !== undefined) {
+    const status: ToolCallStatus = liveSlot.status === "done" ? "ok" : liveSlot.status;
+    const nestedCalls = mapLiveNestedSlots(liveNested);
+    return {
+      callId: call.id,
+      name: call.name,
+      status,
+      ...(rawCode === undefined ? {} : { code: rawCode }),
+      ...(argsText === undefined ? {} : { argsText }),
+      ...(liveSlot.output !== undefined && liveSlot.output.length > 0
+        ? { output: liveSlot.output }
+        : {}),
+      ...(nestedCalls === undefined ? {} : { nestedCalls }),
+    };
+  }
+
+  return {
+    callId: call.id,
+    name: call.name,
+    status: "pending",
+    ...(rawCode === undefined ? {} : { code: rawCode }),
+    ...(argsText === undefined ? {} : { argsText }),
+  };
+}
+
+function entryToChatMessage(
+  entry: EntryRecord,
+  toolResultsByCallId: ReadonlyMap<string, ToolResultMessage>,
+  liveToolsByCallId: ReadonlyMap<string, ToolSlot>,
+  liveNestedByParent: ReadonlyMap<string, readonly NestedToolSlot[]>,
+  matchedToolResultIds: Set<string>,
+): ChatMessageItem | null {
   const firstModelMessage = entry.model?.[0];
 
   if (entry.kind === "pi.user" && isUserMessage(firstModelMessage)) {
@@ -114,18 +309,33 @@ function entryToChatMessage(entry: EntryRecord): ChatMessageItem | null {
   }
 
   if (entry.kind === "pi.assistant" && isAssistantMessage(firstModelMessage)) {
-    const { text, errorDetail } = extractAssistantContent(firstModelMessage);
+    const { text, errorDetail, toolCalls } = extractAssistantContent(firstModelMessage);
     const isError =
       firstModelMessage.stopReason === "error" || Boolean(firstModelMessage.errorMessage);
     const meta =
       firstModelMessage.provider && firstModelMessage.model
         ? `${firstModelMessage.provider} / ${firstModelMessage.model}`
         : undefined;
+
+    const toolCallViews = toolCalls.map((call) => {
+      const result = toolResultsByCallId.get(call.id);
+      if (result !== undefined) {
+        matchedToolResultIds.add(call.id);
+      }
+      return buildToolCallView(
+        call,
+        result,
+        liveToolsByCallId.get(call.id),
+        liveNestedByParent.get(call.id),
+      );
+    });
+
     return {
       key: `entry-${entry.id}`,
       role: "assistant",
       speaker: "Assistant",
-      text: text || "（空回复）",
+      text: text || (toolCallViews.length > 0 ? "" : "（空回复）"),
+      ...(toolCallViews.length > 0 ? { toolCalls: toolCallViews } : {}),
       ...(errorDetail === undefined ? {} : { errorDetail }),
       ...(typeof firstModelMessage.timestamp === "number"
         ? { timestamp: firstModelMessage.timestamp }
@@ -171,24 +381,99 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
   }
 
   const orderedEntries = [...merged.values()].toSorted((a, b) => a.id - b.id);
-  const items: ChatMessageItem[] = [];
 
+  const toolResultsByCallId = new Map<string, ToolResultMessage>();
   for (const entry of orderedEntries) {
-    const item = entryToChatMessage(entry);
-    if (item !== null) items.push(item);
+    const first = entry.model?.[0];
+    if (entry.kind === "pi.tool-result" && isToolResultMessage(first)) {
+      toolResultsByCallId.set(first.toolCallId, first);
+    }
   }
 
   const live = getLiveState(view);
+  const liveToolsByCallId = new Map<string, ToolSlot>();
+  if (live?.tools) {
+    for (const slot of live.tools) {
+      liveToolsByCallId.set(slot.callId, slot);
+    }
+  }
+
+  const liveNestedByParent = new Map<string, NestedToolSlot[]>();
+  if (live?.nestedTools) {
+    for (const nested of live.nestedTools) {
+      const existing = liveNestedByParent.get(nested.parentCallId);
+      if (existing) existing.push(nested);
+      else liveNestedByParent.set(nested.parentCallId, [nested]);
+    }
+  }
+
+  const matchedToolResultIds = new Set<string>();
+  const items: ChatMessageItem[] = [];
+
+  for (const entry of orderedEntries) {
+    const item = entryToChatMessage(
+      entry,
+      toolResultsByCallId,
+      liveToolsByCallId,
+      liveNestedByParent,
+      matchedToolResultIds,
+    );
+    if (item !== null) {
+      items.push(item);
+      continue;
+    }
+
+    // Fallback for orphaned tool-result entries whose assistant entry fell outside the loaded window.
+    const first = entry.model?.[0];
+    if (
+      entry.kind === "pi.tool-result" &&
+      isToolResultMessage(first) &&
+      !matchedToolResultIds.has(first.toolCallId)
+    ) {
+      const output = extractToolResultText(first.content, first.toolName);
+      const nestedCalls = extractCodemodeDetailsCalls(first.details);
+      items.push({
+        key: `entry-${entry.id}`,
+        role: "assistant",
+        speaker: "Assistant",
+        text: "",
+        toolCalls: [
+          {
+            callId: first.toolCallId,
+            name: first.toolName,
+            status: first.isError ? "error" : "ok",
+            ...(output.length > 0 ? { output } : {}),
+            ...(first.isError ? { isError: true } : {}),
+            ...(nestedCalls === undefined ? {} : { nestedCalls }),
+          },
+        ],
+        ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+      });
+    }
+  }
+
   const partial = live?.generation?.message as AssistantMessage | undefined;
-  if (live?.run !== undefined) {
-    const partialText = partial ? extractAssistantContent(partial).text : "";
+  const hasRunningTools = (live?.tools?.length ?? 0) > 0;
+  if (live?.run !== undefined && (live.generation !== undefined || !hasRunningTools)) {
+    const extracted = partial ? extractAssistantContent(partial) : undefined;
+    const partialText = extracted?.text ?? "";
+    const partialToolCalls = extracted?.toolCalls.map((call) =>
+      buildToolCallView(call, undefined, liveToolsByCallId.get(call.id), undefined),
+    );
     const meta =
       partial?.provider && partial?.model ? `${partial.provider} / ${partial.model}` : undefined;
     items.push({
       key: "live-stream",
       role: "assistant",
       speaker: "Assistant",
-      text: partialText || (live.generation?.retry ? "正在重试模型请求…" : "正在思考…"),
+      text:
+        partialText ||
+        (partialToolCalls && partialToolCalls.length > 0
+          ? ""
+          : live.generation?.retry
+            ? "正在重试模型请求…"
+            : "正在思考…"),
+      ...(partialToolCalls && partialToolCalls.length > 0 ? { toolCalls: partialToolCalls } : {}),
       streaming: true,
       ...(meta === undefined ? {} : { meta }),
     });

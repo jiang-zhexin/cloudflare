@@ -1,6 +1,7 @@
 import { bindings, defineConfig, defineWorker, exports } from "cf/config";
 
 import { worker as AuthWorker } from "../auth/cloudflare.config.ts";
+import { worker as CodemodeSandboxWorker } from "../codemode-sandbox/cloudflare.config.ts";
 import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
 export const worker = defineWorker({
@@ -29,6 +30,10 @@ export default defineConfig({
     ...worker,
     env: {
       AUTH: bindings.worker({ worker: AuthWorker, exportName: "AuthService" }),
+      CODEMODE_SANDBOX: bindings.durableObject({
+        exportName: "CodemodeSandbox",
+        worker: CodemodeSandboxWorker,
+      }),
       SESSIONS: bindings.durableObject({ exportName: "Session", worker }),
       DB: bindings.d1({ name: "pi-durable", id: "bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0" }),
     },

@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
+import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
   AgentDoc,
   configure,
@@ -39,7 +40,9 @@ export const INTERNAL_USER_NAME_HEADER = "x-pi-user-name";
 const PROJECT_ID_STORAGE_KEY = "app:project-id";
 const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
+const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
 const HEARTBEAT_MS = 60_000;
+const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 
 interface ConversationMetaEntry {
@@ -149,6 +152,7 @@ const conversationSummary = (
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
   #models!: MutableModels;
+  #sandbox!: RemoteCodemodeSandbox;
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
@@ -189,35 +193,71 @@ export class Session extends DurableObject<Env> {
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
     this.#models = createProjectModels(credentials);
+    const sandbox = new RemoteCodemodeSandbox({
+      timeoutMs: CODEMODE_TIMEOUT_MS,
+      remote: () => this.env.CODEMODE_SANDBOX.getByName(crypto.randomUUID()),
+    });
+    this.#sandbox = sandbox;
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
-    const harness = await Harness.open(
-      storage,
-      {
-        ...createChatHarnessOptions({
-          models: this.#models,
-          getSettings: () => this.#settings,
-        }),
-        onReport: ({ error, ...report }) =>
-          reportError("Harness reported a failure", error, report),
-        onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
-      },
-      BACKGROUND_CONTEXT,
-    );
+    let harness: Harness;
+    try {
+      harness = await Harness.open(
+        storage,
+        {
+          ...createChatHarnessOptions({
+            models: this.#models,
+            sandbox,
+            getSettings: () => this.#settings,
+          }),
+          onReport: ({ error, ...report }) =>
+            reportError("Harness reported a failure", error, report),
+          onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
+        },
+        BACKGROUND_CONTEXT,
+      );
+    } catch (error) {
+      await sandbox.close().catch(() => undefined);
+      throw error;
+    }
 
     void harness.closed.then((end) => {
+      void sandbox.close().catch(() => undefined);
       if (end.kind === "failed") this.ctx.abort("Harness failed");
     });
 
     try {
       this.#harness = harness;
+      await this.#enableCodemodeOnExistingConversations();
       await this.#restoreViews();
       await this.#arm(harness.wake());
       harness.resume();
     } catch (error) {
       await harness.close(BACKGROUND_CONTEXT);
+      await sandbox.close().catch(() => undefined);
       throw error;
     }
+  }
+
+  async #enableCodemodeOnExistingConversations(): Promise<void> {
+    const migrated = await this.ctx.storage.get<boolean>(CODEMODE_MIGRATED_STORAGE_KEY);
+    if (migrated) return;
+
+    await this.#harness.commit(async (tx) => {
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        for (const item of page.items) {
+          const agent = await tx.doc(AgentDoc, item.id);
+          if (Array.isArray(agent.tools) && agent.tools.length === 0) {
+            await configure(tx, item.id, { tools: null });
+          }
+        }
+        cursor = page.next;
+      } while (cursor !== undefined);
+    }, BACKGROUND_CONTEXT);
+
+    await this.ctx.storage.put(CODEMODE_MIGRATED_STORAGE_KEY, true);
   }
 
   async #ensureProjectId(projectId: string): Promise<void> {
@@ -331,6 +371,7 @@ export class Session extends DurableObject<Env> {
       }
     }
     await this.#harness.close(BACKGROUND_CONTEXT);
+    await this.#sandbox.close().catch(() => undefined);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }

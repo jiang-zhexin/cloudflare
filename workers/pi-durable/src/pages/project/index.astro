@@ -185,10 +185,57 @@ import Layout from "@/layouts/Layout.astro";
                   <span class="message-tag" data-msg-tag hidden></span>
                 </div>
                 <div class="message-body" data-msg-body></div>
+                <div class="message-tools" data-msg-tools hidden></div>
                 <details class="message-error-details" data-msg-details hidden>
                   <summary class="message-error-summary">查看原始错误</summary>
                   <pre class="message-error-raw" data-msg-raw></pre>
                 </details>
+              </li>
+            </template>
+
+            <template data-tool-call-template>
+              <details class="tool-call">
+                <summary class="tool-call-summary">
+                  <code class="tool-call-name" data-tool-name></code>
+                  <span class="tool-call-status" data-tool-status></span>
+                  <span class="tool-call-count" data-tool-count hidden></span>
+                </summary>
+                <div class="tool-call-body">
+                  <div class="tool-section" data-tool-input-section hidden>
+                    <span class="tool-section-label" data-tool-input-label></span>
+                    <pre
+                      class="tool-code"
+                      role="region"
+                      aria-label="工具输入代码或参数"
+                      tabindex="0"
+                    ><code data-tool-input></code></pre>
+                  </div>
+                  <div class="tool-section" data-tool-nested-section hidden>
+                    <span class="tool-section-label">子工具调用</span>
+                    <ul class="tool-nested-list" data-tool-nested-list></ul>
+                  </div>
+                  <div class="tool-section" data-tool-output-section hidden>
+                    <span class="tool-section-label">输出</span>
+                    <pre
+                      class="tool-code"
+                      role="region"
+                      aria-label="工具执行输出"
+                      tabindex="0"
+                    ><code data-tool-output></code></pre>
+                  </div>
+                </div>
+              </details>
+            </template>
+
+            <template data-nested-call-template>
+              <li class="tool-nested-item">
+                <div class="tool-nested-head">
+                  <code class="tool-nested-name" data-nested-name></code>
+                  <span class="tool-nested-status" data-nested-status></span>
+                  <span class="tool-nested-duration" data-nested-duration hidden></span>
+                </div>
+                <code class="tool-nested-args" data-nested-args hidden></code>
+                <p class="tool-nested-error" data-nested-error hidden></p>
               </li>
             </template>
           </div>
@@ -255,10 +302,37 @@ import Layout from "@/layouts/Layout.astro";
     getLiveState,
     isConversationBusy,
     type ChatMessageItem,
+    type NestedToolCallView,
+    type ToolCallStatus,
+    type ToolCallView,
   } from "@/client/session-state.ts";
   import type { ConversationSummary } from "@/shared/protocol.ts";
 
   const MODEL_VALUE_SEP = "::";
+
+  function toolStatusLabel(status: ToolCallStatus): string {
+    switch (status) {
+      case "pending":
+        return "等待中";
+      case "running":
+        return "运行中";
+      case "sleeping":
+      case "waiting":
+        return "挂起等待";
+      case "ok":
+        return "已完成";
+      case "error":
+        return "执行失败";
+      case "cancelled":
+        return "已取消";
+    }
+  }
+
+  function formatDuration(ms: number | undefined): string {
+    if (ms === undefined) return "";
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
 
   function conversationLabel(conv: ConversationSummary): string {
     return conv.title?.trim() || `对话 #${conv.id}`;
@@ -352,6 +426,12 @@ import Layout from "@/layouts/Layout.astro";
     }
     get #messageTemplate() {
       return this.querySelector<HTMLTemplateElement>("[data-message-template]");
+    }
+    get #toolCallTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-tool-call-template]");
+    }
+    get #nestedCallTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-nested-call-template]");
     }
     get #composerForm() {
       return this.querySelector<HTMLFormElement>("[data-composer-form]");
@@ -762,6 +842,7 @@ import Layout from "@/layouts/Layout.astro";
         const metaEl = li.querySelector<HTMLElement>("[data-msg-meta]");
         const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
         const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
+        const toolsEl = li.querySelector<HTMLElement>("[data-msg-tools]");
         const detailsEl = li.querySelector<HTMLDetailsElement>("[data-msg-details]");
         const rawEl = li.querySelector<HTMLElement>("[data-msg-raw]");
 
@@ -785,8 +866,14 @@ import Layout from "@/layouts/Layout.astro";
           tagEl.textContent = tagText;
           tagEl.hidden = tagText.length === 0;
         }
-        if (bodyEl && bodyEl.textContent !== item.text) {
-          bodyEl.textContent = item.text;
+        if (bodyEl) {
+          bodyEl.hidden = item.text.length === 0;
+          if (bodyEl.textContent !== item.text) {
+            bodyEl.textContent = item.text;
+          }
+        }
+        if (toolsEl) {
+          this.#renderToolCalls(toolsEl, item.toolCalls);
         }
         if (detailsEl && rawEl) {
           const hasDetail = Boolean(item.errorDetail);
@@ -804,6 +891,177 @@ import Layout from "@/layouts/Layout.astro";
 
       if (nearBottom) {
         viewport.scrollTop = viewport.scrollHeight;
+      }
+    }
+
+    #renderToolCalls(container: HTMLElement, toolCalls: readonly ToolCallView[] | undefined) {
+      if (!toolCalls || toolCalls.length === 0) {
+        container.hidden = true;
+        if (container.childElementCount > 0) container.replaceChildren();
+        return;
+      }
+
+      const template = this.#toolCallTemplate;
+      if (!template) return;
+
+      container.hidden = false;
+      const existingById = new Map<string, HTMLDetailsElement>();
+      for (const child of Array.from(container.children)) {
+        if (child instanceof HTMLDetailsElement && child.dataset.callId) {
+          existingById.set(child.dataset.callId, child);
+        }
+      }
+
+      const nextIds = new Set(toolCalls.map((call) => call.callId));
+      for (const [id, node] of existingById) {
+        if (!nextIds.has(id)) {
+          node.remove();
+          existingById.delete(id);
+        }
+      }
+
+      let previous: HTMLDetailsElement | null = null;
+      for (const call of toolCalls) {
+        let details = existingById.get(call.callId);
+        if (!details) {
+          const fragment = template.content.cloneNode(true) as DocumentFragment;
+          const created = fragment.querySelector<HTMLDetailsElement>("details");
+          if (!created) continue;
+          created.dataset.callId = call.callId;
+          details = created;
+          container.insertBefore(
+            details,
+            previous === null ? container.firstChild : previous.nextSibling,
+          );
+        } else if (previous === null && container.firstElementChild !== details) {
+          container.insertBefore(details, container.firstChild);
+        } else if (previous !== null && previous.nextElementSibling !== details) {
+          container.insertBefore(details, previous.nextSibling);
+        }
+
+        details.dataset.status = call.status;
+        details.classList.toggle("is-error", Boolean(call.isError || call.status === "error"));
+
+        const nameEl = details.querySelector<HTMLElement>("[data-tool-name]");
+        const statusEl = details.querySelector<HTMLElement>("[data-tool-status]");
+        const countEl = details.querySelector<HTMLElement>("[data-tool-count]");
+        const inputSection = details.querySelector<HTMLElement>("[data-tool-input-section]");
+        const inputLabel = details.querySelector<HTMLElement>("[data-tool-input-label]");
+        const inputEl = details.querySelector<HTMLElement>("[data-tool-input]");
+        const nestedSection = details.querySelector<HTMLElement>("[data-tool-nested-section]");
+        const nestedList = details.querySelector<HTMLUListElement>("[data-tool-nested-list]");
+        const outputSection = details.querySelector<HTMLElement>("[data-tool-output-section]");
+        const outputEl = details.querySelector<HTMLElement>("[data-tool-output]");
+
+        if (nameEl && nameEl.textContent !== call.name) {
+          nameEl.textContent = call.name;
+        }
+        if (statusEl) {
+          const label = toolStatusLabel(call.status);
+          if (statusEl.textContent !== label) statusEl.textContent = label;
+        }
+        if (countEl) {
+          const nestedCount = call.nestedCalls?.length ?? 0;
+          countEl.hidden = nestedCount === 0;
+          const countText = nestedCount > 0 ? `${nestedCount} 次子调用` : "";
+          if (countEl.textContent !== countText) countEl.textContent = countText;
+        }
+
+        const inputText = call.code ?? call.argsText ?? "";
+        if (inputSection && inputLabel && inputEl) {
+          inputSection.hidden = inputText.length === 0;
+          const labelText = call.code !== undefined ? "脚本" : "参数";
+          if (inputLabel.textContent !== labelText) inputLabel.textContent = labelText;
+          if (inputEl.textContent !== inputText) inputEl.textContent = inputText;
+        }
+
+        if (nestedSection && nestedList) {
+          this.#renderNestedCalls(nestedSection, nestedList, call.nestedCalls);
+        }
+
+        const outputText = call.output ?? "";
+        if (outputSection && outputEl) {
+          outputSection.hidden = outputText.length === 0;
+          if (outputEl.textContent !== outputText) outputEl.textContent = outputText;
+        }
+
+        previous = details;
+      }
+    }
+
+    #renderNestedCalls(
+      section: HTMLElement,
+      list: HTMLUListElement,
+      nestedCalls: readonly NestedToolCallView[] | undefined,
+    ) {
+      if (!nestedCalls || nestedCalls.length === 0) {
+        section.hidden = true;
+        if (list.childElementCount > 0) list.replaceChildren();
+        return;
+      }
+
+      section.hidden = false;
+      const existingByKey = new Map<string, HTMLLIElement>();
+      for (const child of Array.from(list.children)) {
+        if (child instanceof HTMLLIElement && child.dataset.nestedKey) {
+          existingByKey.set(child.dataset.nestedKey, child);
+        }
+      }
+
+      const nextKeys = new Set(nestedCalls.map((item) => item.key));
+      for (const [key, node] of existingByKey) {
+        if (!nextKeys.has(key)) {
+          node.remove();
+          existingByKey.delete(key);
+        }
+      }
+
+      const template = this.#nestedCallTemplate;
+      if (!template) return;
+
+      let previous: HTMLLIElement | null = null;
+      for (const nested of nestedCalls) {
+        let li = existingByKey.get(nested.key);
+        if (!li) {
+          const fragment = template.content.cloneNode(true) as DocumentFragment;
+          const created = fragment.querySelector<HTMLLIElement>("li");
+          if (!created) continue;
+          created.dataset.nestedKey = nested.key;
+          li = created;
+          list.insertBefore(li, previous === null ? list.firstChild : previous.nextSibling);
+        } else if (previous === null && list.firstElementChild !== li) {
+          list.insertBefore(li, list.firstChild);
+        } else if (previous !== null && previous.nextElementSibling !== li) {
+          list.insertBefore(li, previous.nextSibling);
+        }
+
+        li.dataset.status = nested.status;
+        const nameEl = li.querySelector<HTMLElement>("[data-nested-name]");
+        const statusEl = li.querySelector<HTMLElement>("[data-nested-status]");
+        const durationEl = li.querySelector<HTMLElement>("[data-nested-duration]");
+        const argsEl = li.querySelector<HTMLElement>("[data-nested-args]");
+        const errorEl = li.querySelector<HTMLElement>("[data-nested-error]");
+
+        if (nameEl && nameEl.textContent !== nested.name) nameEl.textContent = nested.name;
+        const statusText = toolStatusLabel(nested.status);
+        if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText;
+        const durationText = formatDuration(nested.durationMs);
+        if (durationEl) {
+          durationEl.hidden = durationText.length === 0;
+          if (durationEl.textContent !== durationText) durationEl.textContent = durationText;
+        }
+        if (argsEl) {
+          const argsText = nested.argsPreview ?? "";
+          argsEl.hidden = argsText.length === 0;
+          if (argsEl.textContent !== argsText) argsEl.textContent = argsText;
+        }
+        if (errorEl) {
+          const errText = nested.error ?? "";
+          errorEl.hidden = errText.length === 0;
+          if (errorEl.textContent !== errText) errorEl.textContent = errText;
+        }
+
+        previous = li;
       }
     }
 
@@ -1653,6 +1911,224 @@ import Layout from "@/layouts/Layout.astro";
     overflow-wrap: anywhere;
     font-size: 0.93rem;
     line-height: 1.65;
+  }
+  .message-body[hidden] {
+    display: none;
+  }
+
+  .message-tools {
+    display: grid;
+    gap: 0.45rem;
+    margin-block-start: 0.5rem;
+  }
+  .message-body[hidden] + .message-tools {
+    margin-block-start: 0.15rem;
+  }
+  .message-tools[hidden] {
+    display: none;
+  }
+  .tool-call {
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    background: var(--surface-subtle);
+  }
+  .tool-call.is-error {
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
+  }
+  .tool-call-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding: 0.45rem 0.65rem;
+    color: var(--fg);
+    font-size: 0.8rem;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    border-radius: 0.5rem;
+  }
+  .tool-call-summary::-webkit-details-marker {
+    display: none;
+  }
+  .tool-call-summary::before {
+    content: "";
+    inline-size: 0.42em;
+    block-size: 0.42em;
+    border-inline-end: 1.5px solid var(--fg-muted);
+    border-block-end: 1.5px solid var(--fg-muted);
+    rotate: -45deg;
+    flex-shrink: 0;
+  }
+  .tool-call[open] > .tool-call-summary::before {
+    rotate: 45deg;
+  }
+  .tool-call::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  .tool-call:not([open])::details-content {
+    block-size: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tool-call-summary::before {
+      transition: rotate 150ms ease;
+    }
+    .tool-call::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 180ms;
+      transition-timing-function: ease-in-out;
+      transition-behavior: allow-discrete;
+    }
+  }
+  .tool-call-summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+  .tool-call-name {
+    font:
+      600 0.78rem/1.3 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    color: var(--fg);
+  }
+  .tool-call-status {
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-size: 0.7rem;
+    font-weight: 600;
+  }
+  .tool-call[data-status="ok"] .tool-call-status {
+    background: color-mix(in oklch, var(--fg-muted) 12%, transparent);
+    color: var(--fg-muted);
+  }
+  .tool-call[data-status="error"] .tool-call-status {
+    background: color-mix(in oklch, var(--danger-fg) 14%, transparent);
+    color: var(--danger-fg);
+  }
+  .tool-call-count {
+    color: var(--fg-subtle);
+    font-size: 0.74rem;
+  }
+  .tool-call-count[hidden] {
+    display: none;
+  }
+  .tool-call-body {
+    display: grid;
+    gap: 0.6rem;
+    padding: 0 0.65rem 0.65rem;
+  }
+  .tool-section {
+    display: grid;
+    gap: 0.25rem;
+  }
+  .tool-section[hidden] {
+    display: none;
+  }
+  .tool-section-label {
+    color: var(--fg-subtle);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .tool-code {
+    margin: 0;
+    padding: 0.55rem 0.7rem;
+    max-block-size: 18rem;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface);
+    color: var(--fg);
+    font:
+      0.78rem/1.5 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 2;
+  }
+  .tool-code:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .tool-nested-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.35rem;
+  }
+  .tool-nested-item {
+    display: grid;
+    gap: 0.2rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 0.4rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 0.76rem;
+  }
+  .tool-nested-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .tool-nested-name {
+    font:
+      600 0.75rem/1.3 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    color: var(--fg);
+  }
+  .tool-nested-status {
+    color: var(--accent-fg);
+    font-size: 0.7rem;
+    font-weight: 600;
+  }
+  .tool-nested-item[data-status="ok"] .tool-nested-status {
+    color: var(--fg-muted);
+  }
+  .tool-nested-item[data-status="error"] .tool-nested-status {
+    color: var(--danger-fg);
+  }
+  .tool-nested-duration {
+    color: var(--fg-subtle);
+    font-size: 0.72rem;
+  }
+  .tool-nested-duration[hidden] {
+    display: none;
+  }
+  .tool-nested-args {
+    color: var(--fg-muted);
+    font:
+      0.72rem/1.4 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    overflow-wrap: anywhere;
+  }
+  .tool-nested-args[hidden] {
+    display: none;
+  }
+  .tool-nested-error {
+    margin: 0;
+    color: var(--danger-fg);
+    font-size: 0.74rem;
+    overflow-wrap: anywhere;
+  }
+  .tool-nested-error[hidden] {
+    display: none;
   }
 
   .composer {

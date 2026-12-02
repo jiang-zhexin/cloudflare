@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.json",
-  "references": [{ "path": "../auth" }],
+  "references": [{ "path": "../auth" }, { "path": "../codemode-sandbox" }],
   "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src"],
   "contentMappers": [
     {
