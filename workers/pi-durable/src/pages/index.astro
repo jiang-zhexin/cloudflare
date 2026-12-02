@@ -1772,7 +1772,7 @@ import Layout from "@/layouts/Layout.astro";
     font-size: 0.8rem;
     font-weight: 650;
     transition:
-      border-color var(--theme-transition, 0s),
+      border-color var(--control-transition, 0s),
       opacity var(--theme-transition, 0s);
   }
   .account-chip[hidden] {
@@ -1860,7 +1860,7 @@ import Layout from "@/layouts/Layout.astro";
     border-radius: 0.45rem;
     text-decoration: none;
     color: var(--fg-muted);
-    transition: background-color var(--theme-transition, 0s);
+    transition: background-color var(--control-transition, 0s);
   }
   nav a:hover,
   nav a:focus-visible {
@@ -1881,9 +1881,6 @@ import Layout from "@/layouts/Layout.astro";
     background: var(--surface);
     box-shadow: 0 3px 9px oklch(0.15 0.01 65 / 0.06);
     scroll-margin-block: 1rem;
-    transition:
-      background-color var(--theme-transition, 0s),
-      border-color var(--theme-transition, 0s);
   }
   .card p {
     font-size: 0.85rem;
@@ -1967,8 +1964,8 @@ import Layout from "@/layouts/Layout.astro";
     border-radius: 0.45rem;
     background: var(--surface-input);
     transition:
-      border-color var(--theme-transition, 0s),
-      background-color var(--theme-transition, 0s);
+      border-color var(--control-transition, 0s),
+      background-color var(--control-transition, 0s);
   }
   .auth-mode-options.three-col {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2004,8 +2001,8 @@ import Layout from "@/layouts/Layout.astro";
     cursor: pointer;
     user-select: none;
     transition:
-      background-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s);
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
   }
   .auth-mode-option label:hover {
     color: var(--fg);
@@ -2045,7 +2042,7 @@ import Layout from "@/layouts/Layout.astro";
     font-size: 0.83rem;
     font-weight: 550;
     text-decoration: none;
-    transition: background-color var(--theme-transition, 0s);
+    transition: background-color var(--control-transition, 0s);
   }
   .button-link:hover {
     background: var(--accent-hover);
@@ -2071,8 +2068,8 @@ import Layout from "@/layouts/Layout.astro";
     font: inherit;
     font-size: 0.88rem;
     transition:
-      border-color var(--theme-transition, 0s),
-      background-color var(--theme-transition, 0s);
+      border-color var(--control-transition, 0s),
+      background-color var(--control-transition, 0s);
   }
   input:not([type="radio"]):focus-visible,
   select:focus-visible {
@@ -2121,7 +2118,7 @@ import Layout from "@/layouts/Layout.astro";
     padding: 0.7rem 0.6rem;
     border-block-start: 0;
     border-radius: 0.55rem;
-    transition: background-color var(--theme-transition, 0s);
+    transition: background-color var(--control-transition, 0s);
   }
   .project-item:first-child {
     margin-block-start: 0;
@@ -2168,8 +2165,8 @@ import Layout from "@/layouts/Layout.astro";
     color: var(--fg-muted);
     text-decoration: none;
     transition:
-      color var(--theme-transition, 0s),
-      background-color var(--theme-transition, 0s);
+      color var(--control-transition, 0s),
+      background-color var(--control-transition, 0s);
   }
   .icon-link:hover {
     color: var(--fg);
@@ -2294,9 +2291,9 @@ import Layout from "@/layouts/Layout.astro";
     font-size: 0.84rem;
     cursor: pointer;
     transition:
-      background-color var(--theme-transition, 0s),
-      border-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s),
+      background-color var(--control-transition, 0s),
+      border-color var(--control-transition, 0s),
+      color var(--control-transition, 0s),
       opacity var(--theme-transition, 0s);
   }
   button:not(:disabled):hover {

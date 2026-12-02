@@ -2109,8 +2109,8 @@ import "@/client/markdown/prose.css";
     background-image: linear-gradient(var(--surface-subtle), var(--surface-subtle));
     color: var(--fg-muted);
     transition:
-      background-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s);
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
   }
   .conn-pill[data-state="connected"] {
     background-image: linear-gradient(var(--success-bg), var(--success-bg));
@@ -2137,9 +2137,9 @@ import "@/client/markdown/prose.css";
     font-size: 0.8rem;
     cursor: pointer;
     transition:
-      border-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s),
-      background-color var(--theme-transition, 0s);
+      border-color var(--control-transition, 0s),
+      color var(--control-transition, 0s),
+      background-color var(--control-transition, 0s);
   }
   .model-select:not(:disabled):hover {
     color: var(--fg);
@@ -2170,8 +2170,8 @@ import "@/client/markdown/prose.css";
     text-decoration: none;
     cursor: pointer;
     transition:
-      background-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s);
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
   }
   .icon-btn:hover {
     background: var(--surface-subtle);
@@ -2212,9 +2212,6 @@ import "@/client/markdown/prose.css";
     min-block-size: 0;
     border-inline-end: 1px solid var(--border);
     background: var(--bg);
-    transition:
-      background-color var(--theme-transition, 0s),
-      border-color var(--theme-transition, 0s);
   }
   .sidebar-head {
     padding: 0 0.75rem 0.35rem;
@@ -2271,8 +2268,8 @@ import "@/client/markdown/prose.css";
     font-size: 0.86rem;
     font-weight: 500;
     transition:
-      background-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s);
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
   }
   .sidebar-settings-btn:hover {
     background: var(--surface-subtle);
@@ -2287,7 +2284,7 @@ import "@/client/markdown/prose.css";
     align-items: center;
     gap: 0.15rem;
     border-radius: 0.45rem;
-    transition: background-color var(--theme-transition, 0s);
+    transition: background-color var(--control-transition, 0s);
   }
   .conv-row:hover {
     background: var(--surface-subtle);
@@ -2343,8 +2340,8 @@ import "@/client/markdown/prose.css";
     opacity: 0;
     transition:
       opacity 120ms ease,
-      background-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s);
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
   }
   .conv-row:hover .conv-more-btn,
   .conv-row:focus-within .conv-more-btn,
@@ -2405,7 +2402,7 @@ import "@/client/markdown/prose.css";
     font-size: 0.84rem;
     text-align: start;
     cursor: pointer;
-    transition: background-color var(--theme-transition, 0s);
+    transition: background-color var(--control-transition, 0s);
   }
   .conv-menu-item:hover,
   .conv-menu-item:focus-visible {
@@ -2629,7 +2626,6 @@ import "@/client/markdown/prose.css";
   }
   .message + .message {
     border-block-start: 1px solid var(--border);
-    transition: border-color var(--theme-transition, 0s);
   }
   .message.is-error .message-tag {
     background: color-mix(in oklch, var(--danger-fg) 14%, transparent);
@@ -2655,7 +2651,7 @@ import "@/client/markdown/prose.css";
     cursor: pointer;
     user-select: none;
     list-style: none;
-    transition: color var(--theme-transition, 0s);
+    transition: color var(--control-transition, 0s);
   }
   .message-error-summary::-webkit-details-marker {
     display: none;
@@ -2780,7 +2776,7 @@ import "@/client/markdown/prose.css";
     cursor: pointer;
     user-select: none;
     list-style: none;
-    transition: color var(--theme-transition, 0s);
+    transition: color var(--control-transition, 0s);
   }
   .thinking-summary::-webkit-details-marker {
     display: none;
@@ -2895,7 +2891,7 @@ import "@/client/markdown/prose.css";
     max-block-size: 24rem;
     overflow-y: auto;
     overscroll-behavior: contain;
-    transition: border-color var(--theme-transition, 0s);
+    transition: border-color var(--control-transition, 0s);
   }
   .message-thinking[data-active="true"] .thinking-body {
     border-inline-start-color: color-mix(in oklch, var(--accent) 55%, var(--border));
@@ -3161,7 +3157,7 @@ import "@/client/markdown/prose.css";
     border-radius: 0.75rem;
     background: var(--surface-input);
     box-shadow: 0 2px 10px oklch(0.15 0.01 65 / 0.07);
-    transition: border-color var(--theme-transition, 0s);
+    transition: border-color var(--control-transition, 0s);
   }
   .composer-box:focus-within {
     border-color: var(--ring);
@@ -3215,7 +3211,7 @@ import "@/client/markdown/prose.css";
     padding: 0 0.55rem;
     border-radius: 0.45rem;
     background: var(--surface-subtle);
-    transition: background-color var(--theme-transition, 0s);
+    transition: background-color var(--control-transition, 0s);
   }
   .thinking-control[hidden] {
     display: none;
@@ -3372,7 +3368,7 @@ import "@/client/markdown/prose.css";
     border-radius: 50%;
     background: var(--border-strong);
     transition:
-      background-color 120ms ease,
+      background-color var(--control-transition, 0s),
       transform 120ms ease;
   }
   .thinking-ticks :global(.thinking-tick.is-filled) {
@@ -3390,7 +3386,7 @@ import "@/client/markdown/prose.css";
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
     user-select: none;
-    transition: color var(--theme-transition, 0s);
+    transition: color var(--control-transition, 0s);
   }
   .thinking-control[data-thinking-active="true"] .thinking-value {
     color: var(--accent-fg);

@@ -177,8 +177,8 @@
   font-size: 0.74rem;
   cursor: pointer;
   transition:
-    background-color 140ms ease,
-    color 140ms ease;
+    background-color var(--control-transition, 0s),
+    color var(--control-transition, 0s);
 }
 
 .md-prose .md-copy-btn:hover {
@@ -220,12 +220,12 @@
 }
 
 /* Shiki dual-theme token colors (shared by Markdown code blocks and tool code) */
-:root[data-theme="light"] .md-tok {
-  color: var(--shiki-light, inherit);
-}
-
-:root[data-theme="dark"] .md-tok {
-  color: var(--shiki-dark, inherit);
+.md-tok {
+  color: color-mix(
+    in oklab,
+    var(--shiki-light, currentColor),
+    var(--shiki-dark, currentColor) var(--theme-dark-weight)
+  );
 }
 
 /* GFM Tables */

@@ -122,25 +122,13 @@ import Layout from "@/layouts/Layout.astro";
 </script>
 
 <style>
-  @property --login-glow-color {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: transparent;
-  }
-
   .login-page {
-    --login-glow-color: var(--accent-soft);
     display: grid;
     place-items: center;
     box-sizing: border-box;
     min-block-size: calc(100dvh - var(--topbar-height));
     padding-block: 1rem calc(1rem + var(--topbar-height));
-    background: radial-gradient(
-      ellipse 24rem 19rem at center,
-      var(--login-glow-color),
-      transparent
-    );
-    transition: --login-glow-color var(--theme-transition, 0s);
+    background: radial-gradient(ellipse 24rem 19rem at center, var(--accent-soft), transparent);
     font:
       1rem / 1.5 system-ui,
       sans-serif;
@@ -158,9 +146,6 @@ import Layout from "@/layouts/Layout.astro";
     border: 1px solid var(--border);
     border-radius: 0.75rem;
     background: var(--surface);
-    transition:
-      background-color var(--theme-transition, 0s),
-      border-color var(--theme-transition, 0s);
     box-shadow:
       0 0.75rem 2rem oklch(0.15 0.012 65 / 0.1),
       0 0.125rem 0.375rem oklch(0.15 0.012 65 / 0.07);
@@ -169,12 +154,6 @@ import Layout from "@/layouts/Layout.astro";
 
   .brand-mark {
     color: var(--accent-fg);
-  }
-
-  .brand-mark,
-  .login-heading p,
-  .login-footer {
-    transition: color var(--theme-transition, 0s);
   }
 
   .login-heading h1 {
@@ -205,8 +184,8 @@ import Layout from "@/layouts/Layout.astro";
     color: var(--accent-on);
     cursor: pointer;
     transition:
-      background-color var(--theme-transition, 0s),
-      color var(--theme-transition, 0s),
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s),
       opacity var(--theme-transition, 0s);
     font: inherit;
     font-weight: 600;
