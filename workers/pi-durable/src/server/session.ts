@@ -4,6 +4,7 @@ import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
   AgentDoc,
   configure,
+  createRegistry,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
@@ -13,6 +14,7 @@ import {
   type EntryId,
   Harness,
   type ModelRef,
+  type Registry,
   ROOT_CONVERSATION_ID,
   type Wake,
   type WatchHandle,
@@ -30,6 +32,7 @@ import {
 } from "../shared/protocol.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore } from "./credentials.ts";
+import { buildProjectMcpExtensions, D1McpClientFactory } from "./mcp-registry.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
@@ -153,6 +156,10 @@ export class Session extends DurableObject<Env> {
   #harness!: Harness;
   #models!: MutableModels;
   #sandbox!: RemoteCodemodeSandbox;
+  #registry!: Registry;
+  #mcpClientFactory!: D1McpClientFactory;
+  readonly #installedMcpExtensions = new Set<string>();
+  #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
@@ -193,6 +200,8 @@ export class Session extends DurableObject<Env> {
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
     this.#models = createProjectModels(credentials);
+    this.#registry = createRegistry();
+    this.#mcpClientFactory = new D1McpClientFactory(this.env.DB);
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,
       remote: () => this.env.CODEMODE_SANDBOX.getByName(crypto.randomUUID()),
@@ -202,14 +211,17 @@ export class Session extends DurableObject<Env> {
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     let harness: Harness;
     try {
+      const chatOptions = createChatHarnessOptions({
+        models: this.#models,
+        sandbox,
+        registry: this.#registry,
+        getSettings: () => this.#settings,
+      });
+      await this.#syncMcpExtensions();
       harness = await Harness.open(
         storage,
         {
-          ...createChatHarnessOptions({
-            models: this.#models,
-            sandbox,
-            getSettings: () => this.#settings,
-          }),
+          ...chatOptions,
           onReport: ({ error, ...report }) =>
             reportError("Harness reported a failure", error, report),
           onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
@@ -264,12 +276,49 @@ export class Session extends DurableObject<Env> {
     if (this.#projectId === projectId) return;
     await this.ctx.storage.put(PROJECT_ID_STORAGE_KEY, projectId);
     this.#projectId = projectId;
+    await this.#syncMcpExtensions();
+  }
+
+  #syncMcpExtensions(): Promise<void> {
+    const run = this.#mcpSyncChain.then(async () => {
+      const projectId = this.#projectId;
+      const nextExtensions =
+        projectId === undefined
+          ? []
+          : await buildProjectMcpExtensions(this.env.DB, projectId, this.#mcpClientFactory);
+      const nextNames = new Set(nextExtensions.map((extension) => extension.name));
+
+      for (const existingName of this.#installedMcpExtensions) {
+        if (!nextNames.has(existingName)) {
+          const installed = this.#registry.snapshot().extension(existingName);
+          if (installed !== undefined) {
+            this.#registry.uninstall(installed);
+          }
+          this.#installedMcpExtensions.delete(existingName);
+        }
+      }
+
+      for (const extension of nextExtensions) {
+        this.#registry.install(extension);
+        this.#installedMcpExtensions.add(extension.name);
+      }
+    });
+    this.#mcpSyncChain = run.catch(() => undefined);
+    return run;
   }
 
   // --- Typed DO RPC methods (called by Hono control-plane routes) ---
 
   async initProject(projectId: string): Promise<void> {
     await this.#ensureProjectId(projectId);
+  }
+
+  async syncMcpTools(projectId: string): Promise<void> {
+    if (this.#projectId !== projectId) {
+      await this.#ensureProjectId(projectId);
+      return;
+    }
+    await this.#syncMcpExtensions();
   }
 
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {

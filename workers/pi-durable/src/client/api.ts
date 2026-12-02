@@ -58,7 +58,18 @@ export type ProjectListItem = InferResponseType<
 export type ProjectDetail = InferResponseType<(typeof rpc.api.projects)[":projectId"]["$get"], 200>;
 export type ProjectMember = ProjectDetail["members"][number];
 export type ProjectBoundCredential = ProjectDetail["credentials"][number];
+export type ProjectMcpGrant = ProjectDetail["mcpGrants"][number];
 export type ProjectSettings = ProjectDetail["settings"];
+export type UserMcpServer = InferResponseType<
+  (typeof rpc.api)["mcp-servers"]["$get"],
+  200
+>["servers"][number];
+export type CreateMcpServerInput = InferRequestType<
+  (typeof rpc.api)["mcp-servers"]["$post"]
+>["json"];
+export type UpdateMcpServerInput = InferRequestType<
+  (typeof rpc.api)["mcp-servers"][":mcpServerId"]["$patch"]
+>["json"];
 export type UpdateProjectSettingsInput = InferRequestType<
   (typeof rpc.api.projects)[":projectId"]["settings"]["$put"]
 >["json"];
@@ -156,6 +167,54 @@ export const apiClient = {
     return unwrap(rpc.api.credentials[":credentialId"].$delete({ param: { credentialId } }));
   },
 
+  listMcpServers(
+    signal?: AbortSignal,
+  ): Promise<InferResponseType<(typeof rpc.api)["mcp-servers"]["$get"], 200>> {
+    return unwrap(
+      rpc.api["mcp-servers"].$get(undefined, signal ? { init: { signal } } : undefined),
+    );
+  },
+
+  createMcpServer(
+    json: CreateMcpServerInput,
+  ): Promise<InferResponseType<(typeof rpc.api)["mcp-servers"]["$post"], 201>> {
+    return unwrap(rpc.api["mcp-servers"].$post({ json }));
+  },
+
+  updateMcpServer(
+    mcpServerId: string,
+    json: UpdateMcpServerInput,
+  ): Promise<InferResponseType<(typeof rpc.api)["mcp-servers"][":mcpServerId"]["$patch"], 200>> {
+    return unwrap(rpc.api["mcp-servers"][":mcpServerId"].$patch({ param: { mcpServerId }, json }));
+  },
+
+  deleteMcpServer(
+    mcpServerId: string,
+  ): Promise<InferResponseType<(typeof rpc.api)["mcp-servers"][":mcpServerId"]["$delete"], 200>> {
+    return unwrap(rpc.api["mcp-servers"][":mcpServerId"].$delete({ param: { mcpServerId } }));
+  },
+
+  syncMcpServer(
+    mcpServerId: string,
+  ): Promise<
+    InferResponseType<(typeof rpc.api)["mcp-servers"][":mcpServerId"]["sync"]["$post"], 200>
+  > {
+    return unwrap(rpc.api["mcp-servers"][":mcpServerId"].sync.$post({ param: { mcpServerId } }));
+  },
+
+  startMcpOAuth(
+    mcpServerId: string,
+  ): Promise<
+    InferResponseType<
+      (typeof rpc.api)["mcp-servers"][":mcpServerId"]["oauth"]["start"]["$post"],
+      200
+    >
+  > {
+    return unwrap(
+      rpc.api["mcp-servers"][":mcpServerId"].oauth.start.$post({ param: { mcpServerId } }),
+    );
+  },
+
   listProjects(
     signal?: AbortSignal,
   ): Promise<InferResponseType<typeof rpc.api.projects.$get, 200>> {
@@ -225,6 +284,36 @@ export const apiClient = {
     return unwrap(
       rpc.api.projects[":projectId"].providers[":providerId"].$delete({
         param: { projectId, providerId },
+      }),
+    );
+  },
+
+  grantProjectMcpServer(
+    projectId: string,
+    mcpServerId: string,
+  ): Promise<
+    InferResponseType<(typeof rpc.api.projects)[":projectId"]["mcp-servers"]["$post"], 201>
+  > {
+    return unwrap(
+      rpc.api.projects[":projectId"]["mcp-servers"].$post({
+        param: { projectId },
+        json: { mcpServerId },
+      }),
+    );
+  },
+
+  revokeProjectMcpServer(
+    projectId: string,
+    grantId: string,
+  ): Promise<
+    InferResponseType<
+      (typeof rpc.api.projects)[":projectId"]["mcp-servers"][":grantId"]["$delete"],
+      200
+    >
+  > {
+    return unwrap(
+      rpc.api.projects[":projectId"]["mcp-servers"][":grantId"].$delete({
+        param: { projectId, grantId },
       }),
     );
   },

@@ -14,7 +14,7 @@ import Layout from "@/layouts/Layout.astro";
         Project settings
       </p>
       <h1 data-page-title>项目设置</h1>
-      <p class="intro">配置项目的默认模型、System Prompt、模型凭证授权与协作成员。</p>
+      <p class="intro">配置项目的默认模型、System Prompt、模型凭证、MCP 授权与协作成员。</p>
       <noscript>请启用 JavaScript 以管理项目设置。</noscript>
 
       <p class="global-status" data-global-status role="status">
@@ -30,6 +30,7 @@ import Layout from "@/layouts/Layout.astro";
           <a href="#general">基本信息</a>
           <a href="#model">模型与提示词</a>
           <a href="#credentials">凭证授权</a>
+          <a href="#mcp">MCP 授权</a>
           <a href="#members">协作成员</a>
           <a href="#danger">危险操作</a>
         </nav>
@@ -112,6 +113,43 @@ import Layout from "@/layouts/Layout.astro";
                 </div>
                 <button type="button" class="danger-btn" data-action="unbind-credential" hidden>
                   解绑
+                </button>
+              </li>
+            </template>
+          </section>
+
+          <section class="card" id="mcp">
+            <div class="card-head">
+              <div>
+                <h2>MCP 授权</h2>
+                <p>授权自己名下的远程 MCP 服务器给本项目。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                data-grant-mcp-trigger
+                popovertarget="grant-mcp-dialog"
+                aria-label="授权 MCP 服务器"
+                title="授权 MCP 服务器"
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+            <p class="section-status" data-mcp-grants-status role="status"></p>
+            <ul class="item-list" data-mcp-grants></ul>
+
+            <template data-mcp-grant-template>
+              <li class="row item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <code class="mcp-alias" data-mcp-alias></code>
+                    <span class="badge neutral" data-mcp-owner></span>
+                    <span class="badge neutral" data-mcp-tools></span>
+                  </div>
+                  <p class="mcp-detail" data-mcp-detail></p>
+                </div>
+                <button type="button" class="danger-btn" data-action="revoke-mcp" hidden>
+                  撤销
                 </button>
               </li>
             </template>
@@ -293,6 +331,43 @@ import Layout from "@/layouts/Layout.astro";
             </button>
           </div>
         </dialog>
+
+        <dialog
+          id="grant-mcp-dialog"
+          popover="auto"
+          data-grant-mcp-dialog
+          aria-labelledby="grant-mcp-title"
+        >
+          <h1 id="grant-mcp-title" class="dialog-title">
+            授权 MCP 服务器
+          </h1>
+          <form class="dialog-form" data-grant-mcp-form>
+            <div class="field" data-grant-mcp-select-field>
+              <label for="grant-mcp-select">选择你的 MCP 服务器</label>
+              <select id="grant-mcp-select" name="mcpServerId" required></select>
+              <p class="field-hint">
+                授权后，本项目内的所有成员均可通过 AI 对话调用此 MCP 服务器。
+              </p>
+            </div>
+            <p class="dialog-body" data-grant-mcp-empty-hint hidden>
+              你还没有可授权的 MCP 服务器，请先前往工作台添加并完成认证。
+            </p>
+            <p class="dialog-helper">
+              <a class="text-link" href="/#mcp">
+                前往工作台管理我的 MCP 服务器 →
+              </a>
+            </p>
+            <p class="dialog-error" data-grant-mcp-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button type="button" popovertarget="grant-mcp-dialog" popovertargetaction="hide">
+                取消
+              </button>
+              <button type="submit" class="primary" data-grant-mcp-submit>
+                确认授权
+              </button>
+            </div>
+          </form>
+        </dialog>
       </project-settings>
     </main>
   </div>
@@ -307,6 +382,8 @@ import Layout from "@/layouts/Layout.astro";
     type ProjectDetail,
     type ProviderCatalogItem,
     type UserCredential,
+    type UserMcpServer,
+    type UserProfile,
   } from "@/client/api.ts";
   import { formatDateTime, parseAvatarUrl } from "@/client/config.ts";
 
@@ -328,9 +405,11 @@ import Layout from "@/layouts/Layout.astro";
   class ProjectSettings extends HTMLElement {
     #controller?: AbortController;
     #projectId = "";
+    #me: UserProfile | null = null;
     #detail: ProjectDetail | null = null;
     #providers: readonly ProviderCatalogItem[] = [];
     #userCredentials: UserCredential[] = [];
+    #userMcpServers: UserMcpServer[] = [];
 
     get #isOwner() {
       return this.#detail?.project.role === "owner";
@@ -398,6 +477,36 @@ import Layout from "@/layouts/Layout.astro";
     get #bindCredError() {
       return this.querySelector<HTMLElement>("[data-bind-cred-error]");
     }
+    get #mcpGrantsList() {
+      return this.querySelector<HTMLUListElement>("[data-mcp-grants]");
+    }
+    get #mcpGrantTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-mcp-grant-template]");
+    }
+    get #mcpGrantsStatus() {
+      return this.querySelector<HTMLElement>("[data-mcp-grants-status]");
+    }
+    get #grantMcpDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-grant-mcp-dialog]");
+    }
+    get #grantMcpForm() {
+      return this.querySelector<HTMLFormElement>("[data-grant-mcp-form]");
+    }
+    get #grantMcpSelect() {
+      return this.querySelector("#grant-mcp-select") as HTMLSelectElement | null;
+    }
+    get #grantMcpSelectField() {
+      return this.querySelector<HTMLElement>("[data-grant-mcp-select-field]");
+    }
+    get #grantMcpEmptyHint() {
+      return this.querySelector<HTMLElement>("[data-grant-mcp-empty-hint]");
+    }
+    get #grantMcpSubmitBtn() {
+      return this.querySelector<HTMLButtonElement>("[data-grant-mcp-submit]");
+    }
+    get #grantMcpError() {
+      return this.querySelector<HTMLElement>("[data-grant-mcp-error]");
+    }
     get #addMemberTrigger() {
       return this.querySelector<HTMLButtonElement>("[data-add-member-trigger]");
     }
@@ -457,6 +566,23 @@ import Layout from "@/layouts/Layout.astro";
       this.#addMemberForm?.addEventListener("submit", (event) => void this.#onAddMember(event), {
         signal,
       });
+      this.#grantMcpForm?.addEventListener("submit", (event) => void this.#onGrantMcp(event), {
+        signal,
+      });
+      this.#grantMcpDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if (this.#grantMcpError) {
+            this.#grantMcpError.hidden = true;
+            this.#grantMcpError.textContent = "";
+          }
+          if ((event as ToggleEvent).newState === "open") {
+            this.#renderGrantMcpOptions();
+            this.#grantMcpSelect?.focus();
+          }
+        },
+        { signal },
+      );
       this.#bindCredDialog?.addEventListener(
         "toggle",
         (event) => {
@@ -515,16 +641,20 @@ import Layout from "@/layouts/Layout.astro";
 
     async #load(signal: AbortSignal) {
       try {
-        const [detail, providersRes, credsRes] = await Promise.all([
+        const [me, detail, providersRes, credsRes, mcpRes] = await Promise.all([
+          apiClient.getMe(signal),
           apiClient.getProject(this.#projectId, signal),
           apiClient.listProviders(signal),
           apiClient.listCredentials(signal),
+          apiClient.listMcpServers(signal),
         ]);
         if (signal.aborted) return;
 
+        this.#me = me;
         this.#detail = detail;
         this.#providers = providersRes.providers;
         this.#userCredentials = credsRes.credentials;
+        this.#userMcpServers = mcpRes.servers;
 
         this.#renderAll(signal);
         this.#setGlobalStatus("");
@@ -571,6 +701,8 @@ import Layout from "@/layouts/Layout.astro";
       this.#renderModelSelect();
       this.#renderProviderBindings();
       this.#renderBindCredentialOptions();
+      this.#renderMcpGrants();
+      this.#renderGrantMcpOptions();
       this.#renderMembers(signal);
     }
 
@@ -685,6 +817,96 @@ import Layout from "@/layouts/Layout.astro";
             ? this.#isOwner
               ? "暂未授权任何模型凭证，点击右上角 + 添加授权。"
               : "该项目暂未授权任何模型凭证。"
+            : "";
+      }
+    }
+
+    #renderGrantMcpOptions() {
+      const select = this.#grantMcpSelect;
+      const selectField = this.#grantMcpSelectField;
+      const emptyHint = this.#grantMcpEmptyHint;
+      const submitBtn = this.#grantMcpSubmitBtn;
+      if (!select) return;
+
+      const grantedIds = new Set((this.#detail?.mcpGrants ?? []).map((item) => item.mcpServerId));
+      const candidates = this.#userMcpServers.filter((server) => !grantedIds.has(server.id));
+      const available = candidates.filter(
+        (server) => server.authType !== "oauth" || server.oauthConnected,
+      );
+
+      const hasAny = candidates.length > 0;
+      if (selectField) selectField.hidden = !hasAny;
+      if (emptyHint) {
+        emptyHint.hidden = hasAny;
+        emptyHint.textContent =
+          this.#userMcpServers.length === 0
+            ? "你还没有添加任何 MCP 服务器，请先前往工作台添加后再授权给此项目。"
+            : "你名下的所有 MCP 服务器均已授权给此项目。";
+      }
+      if (submitBtn) {
+        submitBtn.hidden = !hasAny;
+        submitBtn.disabled = available.length === 0;
+      }
+      if (!hasAny) {
+        select.replaceChildren();
+        return;
+      }
+
+      const options = candidates.map((server) => {
+        const opt = document.createElement("option");
+        opt.value = server.id;
+        const needsOAuth = server.authType === "oauth" && !server.oauthConnected;
+        opt.disabled = needsOAuth;
+        const toolInfo =
+          server.toolsSyncedAt !== null ? `${server.toolCount} 个工具` : "尚未同步工具";
+        opt.textContent = needsOAuth
+          ? `${server.slug} (${server.url}) · 需先在工作台完成 OAuth`
+          : `${server.slug} (${toolInfo}) · ${server.url}`;
+        return opt;
+      });
+
+      select.replaceChildren(...options);
+      const firstEnabled = options.find((opt) => !opt.disabled);
+      if (firstEnabled) select.value = firstEnabled.value;
+    }
+
+    #renderMcpGrants() {
+      const list = this.#mcpGrantsList;
+      const template = this.#mcpGrantTemplate;
+      const detail = this.#detail;
+      if (!list || !template || !detail) return;
+
+      const currentUserId = this.#me?.id;
+      const nodes = detail.mcpGrants.map((grant) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const aliasEl = fragment.querySelector<HTMLElement>("[data-mcp-alias]");
+        const ownerEl = fragment.querySelector<HTMLElement>("[data-mcp-owner]");
+        const toolsEl = fragment.querySelector<HTMLElement>("[data-mcp-tools]");
+        const detailEl = fragment.querySelector<HTMLElement>("[data-mcp-detail]");
+        const revokeBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="revoke-mcp"]',
+        );
+
+        if (aliasEl) aliasEl.textContent = grant.alias;
+        if (ownerEl) ownerEl.textContent = `授权人：${grant.grantedByName}`;
+        if (toolsEl) toolsEl.textContent = `${grant.toolCount} 个工具`;
+        if (detailEl) {
+          const parts = [grant.url, `授权于 ${formatDateTime(grant.createdAt)}`];
+          if (grant.lastError) parts.push(`同步异常：${grant.lastError}`);
+          detailEl.textContent = parts.join(" · ");
+        }
+        if (revokeBtn) {
+          revokeBtn.dataset.grantId = grant.id;
+          revokeBtn.hidden = !this.#isOwner && grant.grantedBy !== currentUserId;
+        }
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+      if (this.#mcpGrantsStatus) {
+        this.#mcpGrantsStatus.textContent =
+          detail.mcpGrants.length === 0
+            ? "暂未授权任何远程 MCP 服务器，点击右上角 + 授权你名下的 MCP。"
             : "";
       }
     }
@@ -858,6 +1080,42 @@ import Layout from "@/layouts/Layout.astro";
       }
     }
 
+    async #onGrantMcp(event: SubmitEvent) {
+      event.preventDefault();
+      if (!this.#grantMcpForm) return;
+      const mcpServerId = String(new FormData(this.#grantMcpForm).get("mcpServerId") ?? "");
+      if (!mcpServerId) return;
+
+      const btn = this.#grantMcpSubmitBtn;
+      if (btn) btn.disabled = true;
+      if (this.#grantMcpError) {
+        this.#grantMcpError.hidden = true;
+        this.#grantMcpError.textContent = "";
+      }
+
+      try {
+        const { grant } = await apiClient.grantProjectMcpServer(this.#projectId, mcpServerId);
+        if (this.#detail) {
+          const nextGrants = [...this.#detail.mcpGrants, grant].toSorted((a, b) =>
+            a.alias.localeCompare(b.alias),
+          );
+          this.#detail = { ...this.#detail, mcpGrants: nextGrants };
+          this.#renderMcpGrants();
+          this.#renderGrantMcpOptions();
+        }
+        this.#grantMcpDialog?.hidePopover();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#grantMcpError) {
+          this.#grantMcpError.textContent =
+            error instanceof ApiError ? error.message : "授权 MCP 服务器失败。";
+          this.#grantMcpError.hidden = false;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async #onAddMember(event: SubmitEvent) {
       event.preventDefault();
       if (!this.#isOwner || !this.#addMemberForm || !this.#controller) return;
@@ -927,6 +1185,32 @@ import Layout from "@/layouts/Layout.astro";
           }
           break;
         }
+        case "revoke-mcp": {
+          const grantId = button.dataset.grantId;
+          if (!grantId) return;
+
+          button.disabled = true;
+          if (this.#mcpGrantsStatus) this.#mcpGrantsStatus.textContent = "";
+          try {
+            await apiClient.revokeProjectMcpServer(this.#projectId, grantId);
+            if (this.#detail) {
+              this.#detail = {
+                ...this.#detail,
+                mcpGrants: this.#detail.mcpGrants.filter((item) => item.id !== grantId),
+              };
+              this.#renderMcpGrants();
+              this.#renderGrantMcpOptions();
+            }
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            if (this.#mcpGrantsStatus) {
+              this.#mcpGrantsStatus.textContent =
+                error instanceof ApiError ? error.message : "撤销 MCP 授权失败。";
+            }
+            button.disabled = false;
+          }
+          break;
+        }
 
         case "remove-member": {
           const userId = button.dataset.userId;
@@ -940,8 +1224,11 @@ import Layout from "@/layouts/Layout.astro";
               this.#detail = {
                 ...this.#detail,
                 members: this.#detail.members.filter((m) => m.userId !== userId),
+                mcpGrants: this.#detail.mcpGrants.filter((g) => g.grantedBy !== userId),
               };
               this.#renderMembers(this.#controller.signal);
+              this.#renderMcpGrants();
+              this.#renderGrantMcpOptions();
             }
           } catch (error) {
             if (error instanceof UnauthorizedError) return;
@@ -1288,6 +1575,18 @@ import Layout from "@/layouts/Layout.astro";
   .badge.neutral {
     background: var(--surface-subtle);
     color: var(--fg-muted);
+  }
+  .mcp-alias {
+    font:
+      600 0.88rem/1.3 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    color: var(--fg);
+  }
+  .mcp-detail {
+    overflow-wrap: anywhere;
   }
 
   button {

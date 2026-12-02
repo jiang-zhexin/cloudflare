@@ -28,7 +28,7 @@ import Layout from "@/layouts/Layout.astro";
         Pi Durable Workspace
       </p>
       <h1>工作台</h1>
-      <p class="intro">管理你的 AI 对话项目和模型凭证。</p>
+      <p class="intro">管理你的 AI 对话项目、模型凭证和远程 MCP 服务器。</p>
       <noscript>请启用 JavaScript 以使用工作台。</noscript>
 
       <p class="global-status" data-global-status role="status">
@@ -39,6 +39,7 @@ import Layout from "@/layouts/Layout.astro";
         <nav aria-label="工作台目录">
           <a href="#projects">我的项目</a>
           <a href="#credentials">模型凭证</a>
+          <a href="#mcp">MCP 服务器</a>
         </nav>
 
         <div class="cards">
@@ -114,6 +115,59 @@ import Layout from "@/layouts/Layout.astro";
                     编辑
                   </button>
                   <button type="button" class="danger-btn" data-action="delete-credential">
+                    删除
+                  </button>
+                </div>
+              </li>
+            </template>
+          </section>
+
+          <section class="card" id="mcp">
+            <div class="card-head">
+              <div>
+                <h2>MCP 服务器</h2>
+                <p>远程 MCP 服务器归属你的个人账号，可在多个项目中按需授权共享。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                data-action="open-create-mcp"
+                aria-label="添加 MCP 服务器"
+                title="添加 MCP 服务器"
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p class="section-status" data-mcp-status role="status"></p>
+            <ul class="item-list" data-mcp-list></ul>
+
+            <template data-mcp-template>
+              <li class="row item mcp-item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <code class="mcp-slug" data-mcp-slug></code>
+                    <span class="badge neutral" data-mcp-auth-badge></span>
+                    <span class="badge neutral" data-mcp-tools-badge hidden></span>
+                  </div>
+                  <p class="mcp-meta" data-mcp-meta></p>
+                  <p class="mcp-error" data-mcp-error hidden></p>
+                  <details class="mcp-tools-preview" data-mcp-tools-details hidden>
+                    <summary>查看已缓存工具</summary>
+                    <ul class="mcp-tool-chips" data-mcp-tool-chips></ul>
+                  </details>
+                </div>
+                <div class="row-actions">
+                  <button type="button" data-action="oauth-mcp" hidden>
+                    OAuth 授权
+                  </button>
+                  <button type="button" data-action="sync-mcp">
+                    刷新工具
+                  </button>
+                  <button type="button" data-action="edit-mcp">
+                    编辑
+                  </button>
+                  <button type="button" class="danger-btn" data-action="delete-mcp">
                     删除
                   </button>
                 </div>
@@ -333,6 +387,144 @@ import Layout from "@/layouts/Layout.astro";
             </button>
           </div>
         </dialog>
+
+        <dialog
+          id="mcp-server-dialog"
+          popover="auto"
+          data-mcp-server-dialog
+          aria-labelledby="mcp-dialog-title"
+        >
+          <h1 id="mcp-dialog-title" class="dialog-title" data-mcp-dialog-title>
+            添加 MCP 服务器
+          </h1>
+          <form class="dialog-form" data-mcp-server-form>
+            <div class="field">
+              <label for="mcp-slug">服务器名称</label>
+              <input
+                id="mcp-slug"
+                name="slug"
+                type="text"
+                placeholder="例如：github、linear、notion"
+                pattern="[a-z][a-z0-9_-]{0,47}"
+                maxlength="48"
+                autocomplete="off"
+                aria-describedby="mcp-slug-hint"
+                required
+              />
+              <p id="mcp-slug-hint" class="field-hint">
+                以小写字母开头，仅含小写字母、数字、下划线或连字符。
+              </p>
+            </div>
+
+            <div class="field">
+              <label for="mcp-url">服务地址</label>
+              <input
+                id="mcp-url"
+                name="url"
+                type="url"
+                placeholder="https://mcp.example.com/mcp"
+                maxlength="2048"
+                autocomplete="off"
+                required
+              />
+            </div>
+
+            <fieldset class="auth-mode-fieldset" data-mcp-auth-fieldset>
+              <legend>认证方式</legend>
+              <div class="auth-mode-options three-col">
+                <span class="auth-mode-option">
+                  <input id="mcp-auth-none" type="radio" name="authType" value="none" checked />
+                  <label for="mcp-auth-none">无认证</label>
+                </span>
+                <span class="auth-mode-option">
+                  <input id="mcp-auth-headers" type="radio" name="authType" value="headers" />
+                  <label for="mcp-auth-headers">自定义 Header</label>
+                </span>
+                <span class="auth-mode-option">
+                  <input id="mcp-auth-oauth" type="radio" name="authType" value="oauth" />
+                  <label for="mcp-auth-oauth">OAuth 2.1</label>
+                </span>
+              </div>
+            </fieldset>
+
+            <div class="mcp-headers-section" data-mcp-headers-section hidden>
+              <div class="mcp-headers-head">
+                <span class="mcp-headers-title">自定义请求头</span>
+                <button type="button" data-action="add-mcp-header-row">
+                  + 添加 Header
+                </button>
+              </div>
+              <p class="field-hint" data-mcp-headers-hint>
+                例如 <code>Authorization: Bearer ...</code> 或 <code>X-API-Key</code>。
+              </p>
+              <div class="mcp-headers-rows" data-mcp-headers-rows></div>
+            </div>
+
+            <p class="dialog-error" data-mcp-form-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button type="button" popovertarget="mcp-server-dialog" popovertargetaction="hide">
+                取消
+              </button>
+              <button type="submit" class="primary" data-mcp-form-submit>
+                保存并同步工具
+              </button>
+            </div>
+          </form>
+
+          <template data-mcp-header-row-template>
+            <div class="mcp-header-row" data-mcp-header-row>
+              <input
+                type="text"
+                name="headerKey"
+                placeholder="Header 名称，如 Authorization"
+                aria-label="Header 名称"
+                maxlength="128"
+                autocomplete="off"
+              />
+              <input
+                type="password"
+                name="headerValue"
+                placeholder="Header 值"
+                aria-label="Header 值"
+                maxlength="4096"
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                class="danger-btn"
+                data-action="remove-mcp-header-row"
+                aria-label="移除此请求头"
+              >
+                移除
+              </button>
+            </div>
+          </template>
+        </dialog>
+
+        <dialog
+          id="delete-mcp-dialog"
+          popover="auto"
+          data-delete-mcp-dialog
+          aria-labelledby="delete-mcp-title"
+        >
+          <h1 id="delete-mcp-title" class="dialog-title">
+            确认删除此 MCP 服务器？
+          </h1>
+          <p class="dialog-body" data-delete-mcp-copy></p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              popovertarget="delete-mcp-dialog"
+              popovertargetaction="hide"
+              autofocus
+            >
+              取消
+            </button>
+            <button type="button" class="danger-btn" data-action="confirm-delete-mcp">
+              确认删除
+            </button>
+          </div>
+        </dialog>
       </workspace-home>
     </main>
   </div>
@@ -347,6 +539,7 @@ import Layout from "@/layouts/Layout.astro";
     type ProjectListItem,
     type ProviderCatalogItem,
     type UserCredential,
+    type UserMcpServer,
     type UserProfile,
   } from "@/client/api.ts";
   import { AUTH_ORIGIN, formatDateTime, parseAvatarUrl } from "@/client/config.ts";
@@ -356,9 +549,12 @@ import Layout from "@/layouts/Layout.astro";
     #oauthAbort: AbortController | undefined;
     #providers: readonly ProviderCatalogItem[] = [];
     #credentials: UserCredential[] = [];
+    #mcpServers: UserMcpServer[] = [];
     #projects: ProjectListItem[] = [];
     #editingCredentialId: string | null = null;
     #deletingCredentialId: string | null = null;
+    #editingMcpServerId: string | null = null;
+    #deletingMcpServerId: string | null = null;
     #createOAuthReady = false;
 
     get #globalStatus() {
@@ -369,6 +565,51 @@ import Layout from "@/layouts/Layout.astro";
     }
     get #credentialsStatus() {
       return this.querySelector<HTMLElement>("[data-credentials-status]");
+    }
+    get #mcpStatus() {
+      return this.querySelector<HTMLElement>("[data-mcp-status]");
+    }
+    get #mcpList() {
+      return this.querySelector<HTMLUListElement>("[data-mcp-list]");
+    }
+    get #mcpTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-mcp-template]");
+    }
+    get #mcpDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-mcp-server-dialog]");
+    }
+    get #mcpDialogTitle() {
+      return this.querySelector<HTMLElement>("[data-mcp-dialog-title]");
+    }
+    get #mcpForm() {
+      return this.querySelector<HTMLFormElement>("[data-mcp-server-form]");
+    }
+    get #mcpAuthFieldset() {
+      return this.querySelector<HTMLFieldSetElement>("[data-mcp-auth-fieldset]");
+    }
+    get #mcpHeadersSection() {
+      return this.querySelector<HTMLElement>("[data-mcp-headers-section]");
+    }
+    get #mcpHeadersHint() {
+      return this.querySelector<HTMLElement>("[data-mcp-headers-hint]");
+    }
+    get #mcpHeadersRows() {
+      return this.querySelector<HTMLElement>("[data-mcp-headers-rows]");
+    }
+    get #mcpHeaderRowTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-mcp-header-row-template]");
+    }
+    get #mcpFormError() {
+      return this.querySelector<HTMLElement>("[data-mcp-form-error]");
+    }
+    get #mcpFormSubmit() {
+      return this.querySelector<HTMLButtonElement>("[data-mcp-form-submit]");
+    }
+    get #deleteMcpDialog() {
+      return this.querySelector<HTMLDialogElement>("[data-delete-mcp-dialog]");
+    }
+    get #deleteMcpCopy() {
+      return this.querySelector<HTMLElement>("[data-delete-mcp-copy]");
     }
     get #projectList() {
       return this.querySelector<HTMLUListElement>("[data-project-list]");
@@ -532,6 +773,28 @@ import Layout from "@/layouts/Layout.astro";
         (event) => {
           if ((event as ToggleEvent).newState === "closed") {
             this.#deletingCredentialId = null;
+          }
+        },
+        { signal },
+      );
+      this.#mcpForm?.addEventListener("submit", (event) => void this.#onSubmitMcpServer(event), {
+        signal,
+      });
+      this.#mcpAuthFieldset?.addEventListener("change", () => this.#syncMcpAuthMode(), { signal });
+      this.#mcpDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if ((event as ToggleEvent).newState === "closed") {
+            this.#editingMcpServerId = null;
+          }
+        },
+        { signal },
+      );
+      this.#deleteMcpDialog?.addEventListener(
+        "toggle",
+        (event) => {
+          if ((event as ToggleEvent).newState === "closed") {
+            this.#deletingMcpServerId = null;
           }
         },
         { signal },
@@ -717,22 +980,26 @@ import Layout from "@/layouts/Layout.astro";
 
     async #load(signal: AbortSignal) {
       try {
-        const [me, providersRes, projectsRes, credsRes] = await Promise.all([
+        const [me, providersRes, projectsRes, credsRes, mcpRes] = await Promise.all([
           apiClient.getMe(signal),
           apiClient.listProviders(signal),
           apiClient.listProjects(signal),
           apiClient.listCredentials(signal),
+          apiClient.listMcpServers(signal),
         ]);
         if (signal.aborted) return;
 
         this.#providers = providersRes.providers;
         this.#projects = projectsRes.projects;
         this.#credentials = credsRes.credentials;
+        this.#mcpServers = mcpRes.servers;
 
         this.#renderUserChip(me, signal);
         this.#renderProviderOptions();
         this.#renderProjects();
         this.#renderCredentials();
+        this.#renderMcpServers();
+        this.#consumeMcpOAuthNotice();
         this.#setGlobalStatus("");
         this.hidden = false;
       } catch (error) {
@@ -1005,6 +1272,433 @@ import Layout from "@/layouts/Layout.astro";
           }
           break;
         }
+        case "open-create-mcp": {
+          this.#openMcpDialog(null);
+          break;
+        }
+        case "edit-mcp": {
+          const id = button.dataset.mcpServerId;
+          const server = this.#mcpServers.find((item) => item.id === id);
+          if (!server) return;
+          this.#openMcpDialog(server);
+          break;
+        }
+        case "add-mcp-header-row": {
+          this.#appendMcpHeaderRow();
+          break;
+        }
+        case "remove-mcp-header-row": {
+          button.closest("[data-mcp-header-row]")?.remove();
+          break;
+        }
+        case "oauth-mcp": {
+          const id = button.dataset.mcpServerId;
+          if (!id) return;
+          button.disabled = true;
+          if (this.#mcpStatus) this.#mcpStatus.textContent = "正在发起 OAuth 2.1 授权…";
+          try {
+            const started = await apiClient.startMcpOAuth(id);
+            if (started.authorized && started.server) {
+              this.#mcpServers = this.#mcpServers.map((item) =>
+                item.id === id ? started.server! : item,
+              );
+              this.#renderMcpServers();
+              if (this.#mcpStatus) this.#mcpStatus.textContent = "OAuth 令牌已刷新并完成同步。";
+            } else if (started.authorizationUrl) {
+              location.assign(started.authorizationUrl);
+              return;
+            }
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            if (this.#mcpStatus) {
+              this.#mcpStatus.textContent =
+                error instanceof ApiError ? error.message : "启动 OAuth 授权失败。";
+            }
+          } finally {
+            button.disabled = false;
+          }
+          break;
+        }
+        case "sync-mcp": {
+          const id = button.dataset.mcpServerId;
+          if (!id) return;
+          const originalText = button.textContent;
+          button.disabled = true;
+          button.textContent = "同步中…";
+          if (this.#mcpStatus) this.#mcpStatus.textContent = "";
+          try {
+            const { server } = await apiClient.syncMcpServer(id);
+            this.#mcpServers = this.#mcpServers.map((item) => (item.id === id ? server : item));
+            this.#renderMcpServers();
+            if (this.#mcpStatus) {
+              this.#mcpStatus.textContent = `已同步「${server.slug}」：共发现 ${server.toolCount} 个工具。`;
+            }
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            try {
+              const refreshed = await apiClient.listMcpServers();
+              this.#mcpServers = refreshed.servers;
+              this.#renderMcpServers();
+            } catch {
+              // Ignore secondary refresh error.
+            }
+            if (this.#mcpStatus) {
+              this.#mcpStatus.textContent =
+                error instanceof ApiError ? error.message : "同步 MCP 工具列表失败。";
+            }
+          } finally {
+            button.disabled = false;
+            button.textContent = originalText;
+          }
+          break;
+        }
+        case "delete-mcp": {
+          const id = button.dataset.mcpServerId;
+          const server = this.#mcpServers.find((item) => item.id === id);
+          if (!server || !this.#deleteMcpDialog) return;
+          this.#deletingMcpServerId = server.id;
+          if (this.#deleteMcpCopy) {
+            this.#deleteMcpCopy.textContent = `确认删除 MCP 服务器「${server.slug}」(${server.url})？所有已授权使用它的项目将自动移除该 MCP，且操作不可撤销。`;
+          }
+          this.#deleteMcpDialog.showPopover();
+          break;
+        }
+        case "confirm-delete-mcp": {
+          const id = this.#deletingMcpServerId;
+          if (!id) return;
+          button.disabled = true;
+          try {
+            await apiClient.deleteMcpServer(id);
+            this.#mcpServers = this.#mcpServers.filter((item) => item.id !== id);
+            this.#renderMcpServers();
+            this.#deleteMcpDialog?.hidePopover();
+          } catch (error) {
+            if (error instanceof UnauthorizedError) return;
+            this.#deleteMcpDialog?.hidePopover();
+            if (this.#mcpStatus) {
+              this.#mcpStatus.textContent =
+                error instanceof ApiError ? error.message : "删除 MCP 服务器失败，请稍后重试。";
+            }
+          } finally {
+            button.disabled = false;
+          }
+          break;
+        }
+      }
+    }
+
+    #consumeMcpOAuthNotice() {
+      const params = new URLSearchParams(location.search);
+      const oauthOk = params.get("mcpOAuth");
+      const oauthError = params.get("mcpOAuthError");
+      const syncError = params.get("mcpSyncError");
+      if (!oauthOk && !oauthError && !syncError) return;
+
+      if (this.#mcpStatus) {
+        if (oauthError) {
+          this.#mcpStatus.textContent = `MCP OAuth 授权失败：${oauthError}`;
+        } else if (syncError) {
+          this.#mcpStatus.textContent = `MCP OAuth 授权已完成，但同步工具列表失败：${syncError}`;
+        } else {
+          this.#mcpStatus.textContent = "MCP OAuth 授权成功，工具列表已同步。";
+        }
+      }
+
+      params.delete("mcpOAuth");
+      params.delete("mcpOAuthError");
+      params.delete("mcpSyncError");
+      const nextSearch = params.toString();
+      const nextUrl = `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash}`;
+      history.replaceState(null, "", nextUrl);
+    }
+
+    #renderMcpServers() {
+      const list = this.#mcpList;
+      const template = this.#mcpTemplate;
+      if (!list || !template) return;
+
+      const nodes = this.#mcpServers.map((server) => {
+        const fragment = template.content.cloneNode(true) as DocumentFragment;
+        const slugEl = fragment.querySelector<HTMLElement>("[data-mcp-slug]");
+        const authBadge = fragment.querySelector<HTMLElement>("[data-mcp-auth-badge]");
+        const toolsBadge = fragment.querySelector<HTMLElement>("[data-mcp-tools-badge]");
+        const metaEl = fragment.querySelector<HTMLElement>("[data-mcp-meta]");
+        const errorEl = fragment.querySelector<HTMLElement>("[data-mcp-error]");
+        const detailsEl = fragment.querySelector<HTMLDetailsElement>("[data-mcp-tools-details]");
+        const chipsEl = fragment.querySelector<HTMLUListElement>("[data-mcp-tool-chips]");
+        const oauthBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="oauth-mcp"]',
+        );
+        const syncBtn = fragment.querySelector<HTMLButtonElement>('button[data-action="sync-mcp"]');
+        const editBtn = fragment.querySelector<HTMLButtonElement>('button[data-action="edit-mcp"]');
+        const delBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="delete-mcp"]',
+        );
+
+        if (slugEl) slugEl.textContent = server.slug;
+        if (authBadge) {
+          if (server.authType === "oauth") {
+            authBadge.textContent = server.oauthConnected ? "OAuth 已授权" : "OAuth 待授权";
+            authBadge.classList.toggle("neutral", !server.oauthConnected);
+          } else if (server.authType === "headers") {
+            authBadge.textContent = `Header (${server.headers.length})`;
+            authBadge.classList.add("neutral");
+          } else {
+            authBadge.textContent = "无认证";
+            authBadge.classList.add("neutral");
+          }
+        }
+        if (toolsBadge) {
+          toolsBadge.hidden = server.toolsSyncedAt === null;
+          toolsBadge.textContent = `${server.toolCount} 个工具`;
+        }
+        if (metaEl) {
+          const parts = [server.url];
+          if (server.authType === "headers" && server.headers.length > 0) {
+            parts.push(server.headers.map((h) => `${h.key}: ${h.maskedValue}`).join(", "));
+          }
+          if (server.toolsSyncedAt !== null) {
+            parts.push(`同步于 ${formatDateTime(server.toolsSyncedAt)}`);
+          } else if (server.authType === "oauth" && !server.oauthConnected) {
+            parts.push("请先点击右侧「OAuth 授权」完成连接");
+          }
+          metaEl.textContent = parts.join(" · ");
+        }
+        if (errorEl) {
+          errorEl.hidden = !server.lastError;
+          errorEl.textContent = server.lastError ? `最近同步错误：${server.lastError}` : "";
+        }
+        if (detailsEl && chipsEl) {
+          detailsEl.hidden = server.toolNames.length === 0;
+          if (server.toolNames.length > 0) {
+            const chips = server.toolNames.map((name) => {
+              const li = document.createElement("li");
+              const code = document.createElement("code");
+              code.textContent = name;
+              li.appendChild(code);
+              return li;
+            });
+            chipsEl.replaceChildren(...chips);
+          }
+        }
+        if (oauthBtn) {
+          oauthBtn.hidden = server.authType !== "oauth";
+          oauthBtn.textContent = server.oauthConnected ? "重新授权" : "OAuth 授权";
+          oauthBtn.dataset.mcpServerId = server.id;
+        }
+        if (syncBtn) {
+          syncBtn.dataset.mcpServerId = server.id;
+          syncBtn.disabled = server.authType === "oauth" && !server.oauthConnected;
+        }
+        if (editBtn) editBtn.dataset.mcpServerId = server.id;
+        if (delBtn) delBtn.dataset.mcpServerId = server.id;
+
+        return fragment;
+      });
+
+      list.replaceChildren(...nodes);
+      if (this.#mcpStatus && this.#mcpServers.length === 0 && !this.#mcpStatus.textContent) {
+        this.#mcpStatus.textContent = "还没有添加任何远程 MCP 服务器，点击右上角 + 添加。";
+      } else if (
+        this.#mcpStatus &&
+        this.#mcpServers.length > 0 &&
+        this.#mcpStatus.textContent === "还没有添加任何远程 MCP 服务器，点击右上角 + 添加。"
+      ) {
+        this.#mcpStatus.textContent = "";
+      }
+    }
+
+    #selectedMcpAuthType(): "none" | "headers" | "oauth" {
+      const checked = this.#mcpForm?.querySelector<HTMLInputElement>(
+        'input[name="authType"]:checked',
+      );
+      if (checked?.value === "headers" || checked?.value === "oauth") return checked.value;
+      return "none";
+    }
+
+    #appendMcpHeaderRow(key = "", value = "") {
+      const rows = this.#mcpHeadersRows;
+      const template = this.#mcpHeaderRowTemplate;
+      if (!rows || !template) return;
+      const fragment = template.content.cloneNode(true) as DocumentFragment;
+      const keyInput = fragment.querySelector<HTMLInputElement>('input[name="headerKey"]');
+      const valueInput = fragment.querySelector<HTMLInputElement>('input[name="headerValue"]');
+      if (keyInput) keyInput.value = key;
+      if (valueInput) valueInput.value = value;
+      rows.appendChild(fragment);
+    }
+
+    #syncMcpAuthMode() {
+      const authType = this.#selectedMcpAuthType();
+      const isEditing = this.#editingMcpServerId !== null;
+      if (this.#mcpHeadersSection) {
+        this.#mcpHeadersSection.hidden = authType !== "headers";
+      }
+      if (
+        authType === "headers" &&
+        (this.#mcpHeadersRows?.childElementCount ?? 0) === 0 &&
+        !isEditing
+      ) {
+        this.#appendMcpHeaderRow("Authorization", "");
+      }
+      if (this.#mcpFormSubmit) {
+        if (authType === "oauth") {
+          this.#mcpFormSubmit.textContent = isEditing ? "保存更改" : "保存并前往 OAuth 授权";
+        } else {
+          this.#mcpFormSubmit.textContent = isEditing ? "保存并同步工具" : "保存并同步工具";
+        }
+      }
+    }
+
+    #openMcpDialog(server: UserMcpServer | null) {
+      const dialog = this.#mcpDialog;
+      const form = this.#mcpForm;
+      if (!dialog || !form) return;
+
+      this.#editingMcpServerId = server?.id ?? null;
+      form.reset();
+      this.#mcpHeadersRows?.replaceChildren();
+
+      if (this.#mcpDialogTitle) {
+        this.#mcpDialogTitle.textContent = server
+          ? `编辑 MCP 服务器 · ${server.slug}`
+          : "添加 MCP 服务器";
+      }
+
+      const slugInput = form.querySelector<HTMLInputElement>("#mcp-slug");
+      const urlInput = form.querySelector<HTMLInputElement>("#mcp-url");
+      if (slugInput) slugInput.value = server?.slug ?? "";
+      if (urlInput) urlInput.value = server?.url ?? "";
+
+      const authType = server?.authType ?? "none";
+      const radio = form.querySelector<HTMLInputElement>(
+        `input[name="authType"][value="${authType}"]`,
+      );
+      if (radio) radio.checked = true;
+
+      if (this.#mcpHeadersHint) {
+        this.#mcpHeadersHint.textContent =
+          server && server.authType === "headers"
+            ? `当前已配置请求头：${server.headers.map((h) => h.key).join(", ")}。留空表示保持原请求头不变；添加新行将整体替换。`
+            : "例如 Authorization: Bearer ... 或 X-API-Key。";
+      }
+
+      if (this.#mcpFormError) {
+        this.#mcpFormError.hidden = true;
+        this.#mcpFormError.textContent = "";
+      }
+
+      this.#syncMcpAuthMode();
+      dialog.showPopover();
+      slugInput?.focus();
+    }
+
+    async #onSubmitMcpServer(event: SubmitEvent) {
+      event.preventDefault();
+      const form = this.#mcpForm;
+      if (!form) return;
+
+      const formData = new FormData(form);
+      const slug = String(formData.get("slug") ?? "")
+        .trim()
+        .toLowerCase();
+      const url = String(formData.get("url") ?? "").trim();
+      const authType = this.#selectedMcpAuthType();
+      if (!slug || !url) return;
+
+      const headers: { key: string; value: string }[] = [];
+      if (authType === "headers" && this.#mcpHeadersRows) {
+        for (const row of this.#mcpHeadersRows.querySelectorAll<HTMLElement>(
+          "[data-mcp-header-row]",
+        )) {
+          const key =
+            row.querySelector<HTMLInputElement>('input[name="headerKey"]')?.value.trim() ?? "";
+          const value =
+            row.querySelector<HTMLInputElement>('input[name="headerValue"]')?.value.trim() ?? "";
+          if (key.length > 0 && value.length > 0) {
+            headers.push({ key, value });
+          } else if (key.length > 0 || value.length > 0) {
+            if (this.#mcpFormError) {
+              this.#mcpFormError.textContent = "每组自定义 Header 都需要同时填写名称和值。";
+              this.#mcpFormError.hidden = false;
+            }
+            return;
+          }
+        }
+      }
+
+      const submitBtn = this.#mcpFormSubmit;
+      const originalLabel = submitBtn?.textContent ?? "";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "正在保存…";
+      }
+      if (this.#mcpFormError) {
+        this.#mcpFormError.hidden = true;
+        this.#mcpFormError.textContent = "";
+      }
+
+      const editingId = this.#editingMcpServerId;
+      try {
+        if (editingId === null) {
+          const { server } = await apiClient.createMcpServer({
+            slug,
+            url,
+            authType,
+            ...(authType === "headers" ? { headers } : {}),
+          });
+          this.#mcpServers = [...this.#mcpServers, server].toSorted((a, b) =>
+            a.slug.localeCompare(b.slug),
+          );
+          this.#renderMcpServers();
+
+          if (authType === "oauth") {
+            if (submitBtn) submitBtn.textContent = "正在跳转 OAuth 授权…";
+            try {
+              const started = await apiClient.startMcpOAuth(server.id);
+              if (started.authorizationUrl) {
+                location.assign(started.authorizationUrl);
+                return;
+              }
+            } catch (oauthError) {
+              this.#mcpDialog?.hidePopover();
+              if (this.#mcpStatus) {
+                this.#mcpStatus.textContent = `已保存「${server.slug}」，但启动 OAuth 授权失败：${
+                  oauthError instanceof ApiError
+                    ? oauthError.message
+                    : "请点击右侧「OAuth 授权」重试。"
+                }`;
+              }
+              return;
+            }
+          }
+
+          this.#mcpDialog?.hidePopover();
+        } else {
+          const { server } = await apiClient.updateMcpServer(editingId, {
+            slug,
+            url,
+            authType,
+            ...(authType === "headers" && headers.length > 0 ? { headers } : {}),
+          });
+          this.#mcpServers = this.#mcpServers
+            .map((item) => (item.id === editingId ? server : item))
+            .toSorted((a, b) => a.slug.localeCompare(b.slug));
+          this.#renderMcpServers();
+          this.#mcpDialog?.hidePopover();
+        }
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        if (this.#mcpFormError) {
+          this.#mcpFormError.textContent =
+            error instanceof ApiError ? error.message : "保存 MCP 服务器失败，请重试。";
+          this.#mcpFormError.hidden = false;
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = originalLabel;
+        }
       }
     }
 
@@ -1276,6 +1970,9 @@ import Layout from "@/layouts/Layout.astro";
       border-color var(--theme-transition, 0s),
       background-color var(--theme-transition, 0s);
   }
+  .auth-mode-options.three-col {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .auth-mode-option {
     position: relative;
     display: grid;
@@ -1494,6 +2191,91 @@ import Layout from "@/layouts/Layout.astro";
   .badge.neutral {
     background: var(--surface-subtle);
     color: var(--fg-muted);
+  }
+  .mcp-slug {
+    font:
+      600 0.9rem/1.3 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    color: var(--fg);
+  }
+  .mcp-meta {
+    overflow-wrap: anywhere;
+  }
+  .mcp-error {
+    margin-block-start: 0.2rem;
+    color: var(--danger-fg);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .mcp-error[hidden] {
+    display: none;
+  }
+  .mcp-tools-preview {
+    margin-block-start: 0.35rem;
+    font-size: 0.8rem;
+  }
+  .mcp-tools-preview[hidden] {
+    display: none;
+  }
+  .mcp-tools-preview summary {
+    color: var(--accent-fg);
+    cursor: pointer;
+    user-select: none;
+  }
+  .mcp-tool-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-block-start: 0.4rem;
+    padding: 0;
+    list-style: none;
+  }
+  .mcp-tool-chips code {
+    display: inline-block;
+    padding: 0.1rem 0.42rem;
+    border: 1px solid var(--border);
+    border-radius: 0.35rem;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+    font:
+      0.74rem/1.35 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+  }
+  .mcp-headers-section {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .mcp-headers-section[hidden] {
+    display: none;
+  }
+  .mcp-headers-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .mcp-headers-title {
+    font-size: 0.85rem;
+    font-weight: 550;
+  }
+  .mcp-headers-rows {
+    display: grid;
+    gap: 0.45rem;
+  }
+  .mcp-header-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .mcp-header-row input {
+    min-inline-size: 0;
   }
 
   button {

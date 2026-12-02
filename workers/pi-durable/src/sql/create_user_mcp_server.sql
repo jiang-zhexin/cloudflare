@@ -1,0 +1,33 @@
+insert into "user_mcp_server" (
+  "id",
+  "user_id",
+  "slug",
+  "url",
+  "auth_type",
+  "custom_headers_json",
+  "created_at",
+  "updated_at"
+)
+values (
+  :id,
+  :user_id,
+  :slug,
+  :url,
+  :auth_type,
+  :custom_headers_json::nullable(text),
+  :created_at,
+  :updated_at
+)
+returning
+  "id",
+  "user_id",
+  "slug",
+  "url",
+  "auth_type",
+  "custom_headers_json",
+  "oauth_state_json",
+  "cached_tools_json",
+  "tools_synced_at",
+  "last_error",
+  "created_at",
+  "updated_at"

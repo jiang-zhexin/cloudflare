@@ -6,26 +6,60 @@ import * as v from "valibot";
 
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
+import clearUserMcpServerOAuth from "../sql/clear_user_mcp_server_oauth.sql";
+import consumeMcpOAuthPendingFlow from "../sql/consume_mcp_oauth_pending_flow.sql";
 import consumeOAuthPendingFlow from "../sql/consume_oauth_pending_flow.sql";
+import createMcpOAuthPendingFlow from "../sql/create_mcp_oauth_pending_flow.sql";
 import createOAuthPendingFlow from "../sql/create_oauth_pending_flow.sql";
 import createProject from "../sql/create_project.sql";
+import createProjectMcpGrant from "../sql/create_project_mcp_grant.sql";
 import createUserCredential from "../sql/create_user_credential.sql";
+import createUserMcpServer from "../sql/create_user_mcp_server.sql";
 import createUserOAuthCredential from "../sql/create_user_oauth_credential.sql";
+import deleteExpiredMcpOAuthPendingFlows from "../sql/delete_expired_mcp_oauth_pending_flows.sql";
 import deleteExpiredOAuthPendingFlows from "../sql/delete_expired_oauth_pending_flows.sql";
 import deleteProject from "../sql/delete_project.sql";
+import deleteProjectMcpGrant from "../sql/delete_project_mcp_grant.sql";
+import deleteProjectMemberMcpGrants from "../sql/delete_project_member_mcp_grants.sql";
 import deleteUserCredential from "../sql/delete_user_credential.sql";
+import deleteUserMcpServer from "../sql/delete_user_mcp_server.sql";
+import getProjectMcpGrant from "../sql/get_project_mcp_grant.sql";
 import getProjectMembership from "../sql/get_project_membership.sql";
 import getUserCredential from "../sql/get_user_credential.sql";
+import getUserMcpServer from "../sql/get_user_mcp_server.sql";
 import getUserOAuthHostId from "../sql/get_user_oauth_host_id.sql";
+import listMcpServerProjectIds from "../sql/list_mcp_server_project_ids.sql";
 import listProjectCredentials from "../sql/list_project_credentials.sql";
+import listProjectMcpGrants from "../sql/list_project_mcp_grants.sql";
 import listProjectMembers from "../sql/list_project_members.sql";
 import listUserCredentials from "../sql/list_user_credentials.sql";
+import listUserMcpServers from "../sql/list_user_mcp_servers.sql";
 import listUserProjects from "../sql/list_user_projects.sql";
 import removeProjectMember from "../sql/remove_project_member.sql";
 import unbindProjectCredential from "../sql/unbind_project_credential.sql";
 import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
+import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
 import { formatCredentialHint } from "./credentials.ts";
+import {
+  buildCimdDocument,
+  buildMcpOAuthClientOptions,
+  completeMcpSignIn,
+  MCP_OAUTH_CALLBACK_PATH,
+  MCP_OAUTH_PENDING_FLOW_TTL_MS,
+  startMcpSignIn,
+  summarizeMcpOAuthState,
+  type McpSignInRedirect,
+} from "./mcp-oauth.ts";
+import {
+  buildProjectMcpAlias,
+  MCP_SERVER_SLUG_PATTERN,
+  parseCachedMcpToolsJson,
+  summarizeCustomHeaders,
+  syncMcpServerTools,
+  toMcpUserSlug,
+  type McpAuthType,
+} from "./mcp-registry.ts";
 import {
   buildOpenAIChatGPTAuthorizationStart,
   createAgentHostId,
@@ -107,7 +141,127 @@ const configureConversationModelBody = v.object({
   model: modelRefSchema,
 });
 
+const mcpAuthTypeSchema = v.picklist(["none", "headers", "oauth"] as const);
+
+const mcpServerSlugSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.toLowerCase(),
+  v.regex(
+    MCP_SERVER_SLUG_PATTERN,
+    "标识须以小写字母开头，仅含小写字母、数字、下划线或连字符（最长 48 位）。",
+  ),
+);
+
+const mcpUrlSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.minLength(1),
+  v.maxLength(2048),
+  v.check((value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  }, "请输入合法的 http:// 或 https:// MCP 服务地址。"),
+);
+
+const mcpHeaderEntrySchema = v.object({
+  key: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+  value: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4096)),
+});
+
+const createMcpServerBody = v.object({
+  slug: mcpServerSlugSchema,
+  url: mcpUrlSchema,
+  authType: mcpAuthTypeSchema,
+  headers: v.optional(v.pipe(v.array(mcpHeaderEntrySchema), v.maxLength(32))),
+});
+
+const updateMcpServerBody = v.object({
+  slug: v.optional(mcpServerSlugSchema),
+  url: v.optional(mcpUrlSchema),
+  authType: v.optional(mcpAuthTypeSchema),
+  headers: v.optional(v.pipe(v.array(mcpHeaderEntrySchema), v.maxLength(32))),
+});
+
+const grantProjectMcpBody = v.object({
+  mcpServerId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+});
+
 const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
+
+function serializeMcpHeaders(
+  headers: readonly { readonly key: string; readonly value: string }[] | undefined,
+): string | null {
+  if (!headers || headers.length === 0) return null;
+  const record: Record<string, string> = {};
+  for (const item of headers) {
+    record[item.key] = item.value;
+  }
+  return JSON.stringify(record);
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Error && /unique constraint/i.test(error.message);
+}
+
+function formatUserMcpServer(row: {
+  id: string;
+  slug: string;
+  url: string;
+  auth_type: string;
+  custom_headers_json: string | null;
+  oauth_state_json: string | null;
+  cached_tools_json: string | null;
+  tools_synced_at: number | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}) {
+  const authType: McpAuthType =
+    row.auth_type === "oauth" ? "oauth" : row.auth_type === "headers" ? "headers" : "none";
+  const oauth = summarizeMcpOAuthState(row.oauth_state_json);
+  const tools = parseCachedMcpToolsJson(row.cached_tools_json);
+  return {
+    id: row.id,
+    slug: row.slug,
+    url: row.url,
+    authType,
+    oauthConnected: authType === "oauth" && oauth.connected,
+    oauthExpiresAt: oauth.expiresAt,
+    oauthScope: oauth.scope,
+    headers: authType === "headers" ? summarizeCustomHeaders(row.custom_headers_json) : [],
+    toolCount: tools.length,
+    toolNames: tools.map((tool) => tool.name),
+    toolsSyncedAt: row.tools_synced_at,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function syncProjectSessionsMcp(env: Env, projectIds: readonly string[]): Promise<void> {
+  const uniqueIds = [...new Set(projectIds)];
+  if (uniqueIds.length === 0) return;
+  await Promise.allSettled(
+    uniqueIds.map((projectId) =>
+      env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).syncMcpTools(
+        projectId,
+      ),
+    ),
+  );
+}
+
+async function syncAffectedProjectsForMcpServer(env: Env, mcpServerId: string): Promise<void> {
+  const rows = await listMcpServerProjectIds.run(env.DB, { mcp_server_id: mcpServerId });
+  await syncProjectSessionsMcp(
+    env,
+    rows.map((row) => row.project_id),
+  );
+}
 
 function formatUserCredential(row: {
   id: string;
@@ -142,7 +296,21 @@ if (import.meta.env.DEV) {
   baseApp.use(prettyJSON({ force: true }));
 }
 
-// Verify session via AuthService RPC on every /api/* route.
+// Public OAuth Client ID Metadata Documents (CIMD) fetched by third-party MCP authorization servers.
+baseApp.get("/mcp/oauth/client.json", (c) => {
+  return c.json(buildCimdDocument(new URL(c.req.url).origin), 200, {
+    "Cache-Control": "public, max-age=3600",
+  });
+});
+
+baseApp.get("/mcp/oauth/:callbackId/client.json", (c) => {
+  const callbackId = c.req.param("callbackId");
+  return c.json(buildCimdDocument(new URL(c.req.url).origin, callbackId), 200, {
+    "Cache-Control": "public, max-age=3600",
+  });
+});
+
+// Verify session via AuthService RPC on every protected /api/* route.
 baseApp.use("*", async (c, next) => {
   const cookie = c.req.header("cookie") ?? null;
   const session = await c.env.AUTH.getSession(cookie);
@@ -344,6 +512,341 @@ const api = baseApp
     }
     return c.json({ ok: true as const }, 200);
   })
+  // --- User Remote MCP Servers ---
+  .get("/mcp-servers", async (c) => {
+    const { user } = c.get("auth");
+    const rows = await listUserMcpServers.run(c.env.DB, { user_id: user.id });
+    return c.json({ servers: rows.map(formatUserMcpServer) }, 200);
+  })
+  .post("/mcp-servers", sValidator("json", createMcpServerBody), async (c) => {
+    const { user } = c.get("auth");
+    const { slug, url, authType, headers } = c.req.valid("json");
+    if (authType === "headers" && (!headers || headers.length === 0)) {
+      return c.json({ error: "自定义 Header 认证至少需要填写一组请求头。" }, 400);
+    }
+
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    let created;
+    try {
+      created = await createUserMcpServer.run(c.env.DB, {
+        id,
+        user_id: user.id,
+        slug,
+        url,
+        auth_type: authType,
+        custom_headers_json: authType === "headers" ? serializeMcpHeaders(headers) : null,
+        created_at: now,
+        updated_at: now,
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        return c.json({ error: `已存在名为 "${slug}" 的 MCP 服务器，请更换名称。` }, 409);
+      }
+      throw error;
+    }
+
+    if (authType !== "oauth") {
+      await syncMcpServerTools(c.env.DB, created.id);
+    }
+
+    const refreshed = await getUserMcpServer.run(c.env.DB, { id: created.id, user_id: user.id });
+    return c.json({ server: formatUserMcpServer(refreshed ?? created) }, 201);
+  })
+  .patch("/mcp-servers/:mcpServerId", sValidator("json", updateMcpServerBody), async (c) => {
+    const { user } = c.get("auth");
+    const mcpServerId = c.req.param("mcpServerId");
+    const existing = await getUserMcpServer.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+    });
+    if (existing === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+
+    const patch = c.req.valid("json");
+    const nextSlug = patch.slug ?? existing.slug;
+    const nextUrl = patch.url ?? existing.url;
+    const nextAuthType: McpAuthType =
+      patch.authType ??
+      (existing.auth_type === "oauth"
+        ? "oauth"
+        : existing.auth_type === "headers"
+          ? "headers"
+          : "none");
+
+    let nextHeadersJson: string | null = null;
+    if (nextAuthType === "headers") {
+      if (patch.headers !== undefined) {
+        if (patch.headers.length === 0) {
+          return c.json({ error: "自定义 Header 认证至少需要填写一组请求头。" }, 400);
+        }
+        nextHeadersJson = serializeMcpHeaders(patch.headers);
+      } else {
+        if (!existing.custom_headers_json) {
+          return c.json({ error: "切换到自定义 Header 认证时请至少填写一组请求头。" }, 400);
+        }
+        nextHeadersJson = existing.custom_headers_json;
+      }
+    }
+
+    const shouldClearOAuth =
+      (nextAuthType !== "oauth" && existing.auth_type === "oauth") ||
+      (nextAuthType === "oauth" && nextUrl !== existing.url);
+    const now = Date.now();
+
+    let updated;
+    try {
+      updated = await updateUserMcpServer.run(c.env.DB, {
+        id: mcpServerId,
+        user_id: user.id,
+        slug: nextSlug,
+        url: nextUrl,
+        auth_type: nextAuthType,
+        custom_headers_json: nextHeadersJson,
+        updated_at: now,
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        return c.json({ error: `已存在名为 "${nextSlug}" 的 MCP 服务器，请更换名称。` }, 409);
+      }
+      throw error;
+    }
+
+    if (updated === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+
+    if (shouldClearOAuth) {
+      await clearUserMcpServerOAuth.run(c.env.DB, {
+        id: mcpServerId,
+        user_id: user.id,
+        updated_at: now,
+      });
+    }
+
+    if (
+      nextAuthType !== "oauth" ||
+      (summarizeMcpOAuthState(updated.oauth_state_json).connected && !shouldClearOAuth)
+    ) {
+      await syncMcpServerTools(c.env.DB, updated.id, { appOrigin: new URL(c.req.url).origin });
+    }
+    await syncAffectedProjectsForMcpServer(c.env, updated.id);
+
+    const latest = await getUserMcpServer.run(c.env.DB, { id: updated.id, user_id: user.id });
+    return c.json({ server: formatUserMcpServer(latest ?? updated) }, 200);
+  })
+  .delete("/mcp-servers/:mcpServerId", async (c) => {
+    const { user } = c.get("auth");
+    const mcpServerId = c.req.param("mcpServerId");
+    const existing = await getUserMcpServer.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+    });
+    if (existing === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+
+    const affected = await listMcpServerProjectIds.run(c.env.DB, { mcp_server_id: mcpServerId });
+    await deleteUserMcpServer.run(c.env.DB, { id: mcpServerId, user_id: user.id });
+    await syncProjectSessionsMcp(
+      c.env,
+      affected.map((row) => row.project_id),
+    );
+    return c.json({ ok: true as const }, 200);
+  })
+  .post("/mcp-servers/:mcpServerId/sync", async (c) => {
+    const { user } = c.get("auth");
+    const mcpServerId = c.req.param("mcpServerId");
+    const existing = await getUserMcpServer.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+    });
+    if (existing === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+    if (
+      existing.auth_type === "oauth" &&
+      !summarizeMcpOAuthState(existing.oauth_state_json).connected
+    ) {
+      return c.json({ error: "请先完成该 MCP 服务器的 OAuth 授权。" }, 400);
+    }
+
+    const syncResult = await syncMcpServerTools(c.env.DB, mcpServerId, {
+      appOrigin: new URL(c.req.url).origin,
+    });
+    if (syncResult.ok) {
+      await syncAffectedProjectsForMcpServer(c.env, mcpServerId);
+    }
+
+    const latest = await getUserMcpServer.run(c.env.DB, { id: mcpServerId, user_id: user.id });
+    if (latest === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+    if (!syncResult.ok) {
+      return c.json({ error: syncResult.error, server: formatUserMcpServer(latest) }, 502);
+    }
+    return c.json({ server: formatUserMcpServer(latest) }, 200);
+  })
+  .post("/mcp-servers/:mcpServerId/oauth/start", async (c) => {
+    const { user } = c.get("auth");
+    const mcpServerId = c.req.param("mcpServerId");
+    const existing = await getUserMcpServer.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+    });
+    if (existing === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+    if (existing.auth_type !== "oauth") {
+      return c.json({ error: "该 MCP 服务器未启用 OAuth 认证。" }, 400);
+    }
+
+    const now = Date.now();
+    await deleteExpiredMcpOAuthPendingFlows.run(c.env.DB, { now });
+
+    const appOrigin = new URL(c.req.url).origin;
+    const redirectUrl = `${appOrigin}${MCP_OAUTH_CALLBACK_PATH}`;
+    const clientOptions = buildMcpOAuthClientOptions({
+      db: c.env.DB,
+      mcpServerId: existing.id,
+      serverUrl: existing.url,
+      appOrigin,
+    });
+
+    let started;
+    try {
+      started = await startMcpSignIn({
+        ...clientOptions,
+        redirectUrl,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "无法启动 MCP OAuth 授权流程。";
+      return c.json({ error: message }, 400);
+    }
+
+    if (started.kind === "authorized") {
+      await syncMcpServerTools(c.env.DB, existing.id, { appOrigin });
+      await syncAffectedProjectsForMcpServer(c.env, existing.id);
+      const latest = await getUserMcpServer.run(c.env.DB, { id: existing.id, user_id: user.id });
+      return c.json(
+        {
+          authorized: true as const,
+          authorizationUrl: null,
+          server: formatUserMcpServer(latest ?? existing),
+        },
+        200,
+      );
+    }
+
+    await createMcpOAuthPendingFlow.run(c.env.DB, {
+      state: started.state,
+      user_id: user.id,
+      mcp_server_id: existing.id,
+      redirect_url: redirectUrl,
+      authorization_url: started.authorizationUrl,
+      authorization_redirect_url: started.redirectUrl,
+      scope: started.scope ?? null,
+      expires_at: now + MCP_OAUTH_PENDING_FLOW_TTL_MS,
+      created_at: now,
+    });
+
+    return c.json(
+      {
+        authorized: false as const,
+        authorizationUrl: started.authorizationUrl,
+        server: null,
+      },
+      200,
+    );
+  })
+  .get("/mcp/oauth/callback/:callbackId?", async (c) => {
+    const { user } = c.get("auth");
+    const redirectHome = (params: Record<string, string>) => {
+      const target = new URL("/", c.req.url);
+      for (const [key, value] of Object.entries(params)) {
+        target.searchParams.set(key, value);
+      }
+      target.hash = "mcp";
+      return c.redirect(target.toString(), 302);
+    };
+
+    const oauthError = c.req.query("error");
+    if (oauthError) {
+      const description = c.req.query("error_description");
+      return redirectHome({
+        mcpOAuthError: description ? `${description} (${oauthError})` : oauthError,
+      });
+    }
+
+    const code = c.req.query("code")?.trim();
+    const state = c.req.query("state")?.trim();
+    const iss = c.req.query("iss")?.trim();
+    if (!code || !state) {
+      return redirectHome({ mcpOAuthError: "OAuth 回调缺少 code 或 state 参数。" });
+    }
+
+    const flow = await consumeMcpOAuthPendingFlow.run(c.env.DB, {
+      state,
+      user_id: user.id,
+    });
+    if (flow === null) {
+      return redirectHome({ mcpOAuthError: "OAuth 授权会话不存在或已被使用，请重新授权。" });
+    }
+    if (flow.expires_at <= Date.now()) {
+      return redirectHome({ mcpOAuthError: "OAuth 授权会话已过期，请重新发起授权。" });
+    }
+
+    const server = await getUserMcpServer.run(c.env.DB, {
+      id: flow.mcp_server_id,
+      user_id: user.id,
+    });
+    if (server === null) {
+      return redirectHome({ mcpOAuthError: "对应的 MCP 服务器已不存在。" });
+    }
+
+    const appOrigin = new URL(c.req.url).origin;
+    const authorization: McpSignInRedirect = {
+      kind: "redirect",
+      authorizationUrl: flow.authorization_url,
+      redirectUrl: flow.authorization_redirect_url,
+      state: flow.state,
+      ...(flow.scope === null ? {} : { scope: flow.scope }),
+    };
+
+    try {
+      await completeMcpSignIn({
+        ...buildMcpOAuthClientOptions({
+          db: c.env.DB,
+          mcpServerId: server.id,
+          serverUrl: server.url,
+          appOrigin,
+        }),
+        redirectUrl: flow.redirect_url,
+        authorization,
+        response: {
+          code,
+          state,
+          ...(iss ? { iss } : {}),
+        },
+      });
+    } catch (error) {
+      return redirectHome({
+        mcpOAuthError: error instanceof Error ? error.message : "OAuth 换取访问令牌失败。",
+      });
+    }
+
+    const syncResult = await syncMcpServerTools(c.env.DB, server.id, { appOrigin });
+    await syncAffectedProjectsForMcpServer(c.env, server.id);
+
+    if (!syncResult.ok) {
+      return redirectHome({
+        mcpOAuth: "ok",
+        mcpSyncError: syncResult.error,
+      });
+    }
+    return redirectHome({ mcpOAuth: "ok" });
+  })
   // --- Projects ---
   .get("/projects", async (c) => {
     const { user } = c.get("auth");
@@ -386,15 +889,22 @@ const api = baseApp
       return c.json({ error: "Project not found" }, 404);
     }
 
-    const [rawMembers, rawCredentials, settings] = await Promise.all([
+    const [rawMembers, rawCredentials, rawMcpGrants, settings] = await Promise.all([
       listProjectMembers.run(c.env.DB, { project_id: projectId }),
       listProjectCredentials.run(c.env.DB, { project_id: projectId }),
+      listProjectMcpGrants.run(c.env.DB, { project_id: projectId }),
       c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).getSettings(
         projectId,
       ),
     ]);
 
-    const profiles = await c.env.AUTH.getUsersByIds(rawMembers.map((member) => member.user_id));
+    const userIdsToLookup = [
+      ...new Set([
+        ...rawMembers.map((member) => member.user_id),
+        ...rawMcpGrants.map((grant) => grant.granted_by),
+      ]),
+    ];
+    const profiles = await c.env.AUTH.getUsersByIds(userIdsToLookup);
     const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
 
     const members = rawMembers.map((member) => {
@@ -423,11 +933,36 @@ const api = baseApp
       createdAt: row.created_at,
     }));
 
+    const mcpGrants = rawMcpGrants.map((row) => {
+      const profile = profileById.get(row.granted_by);
+      const authType: McpAuthType =
+        row.auth_type === "oauth" ? "oauth" : row.auth_type === "headers" ? "headers" : "none";
+      const tools = parseCachedMcpToolsJson(row.cached_tools_json);
+      return {
+        id: row.id,
+        mcpServerId: row.mcp_server_id,
+        alias: row.alias,
+        serverSlug: row.server_slug,
+        url: row.url,
+        authType,
+        oauthConnected:
+          authType === "oauth" && summarizeMcpOAuthState(row.oauth_state_json).connected,
+        toolCount: tools.length,
+        toolsSyncedAt: row.tools_synced_at,
+        lastError: row.last_error,
+        grantedBy: row.granted_by,
+        grantedByName: profile?.name ?? row.granted_by_name,
+        grantedByEmail: profile?.email ?? null,
+        createdAt: row.created_at,
+      };
+    });
+
     return c.json(
       {
         project: membership,
         members,
         credentials,
+        mcpGrants,
         settings,
       },
       200,
@@ -597,6 +1132,132 @@ const api = baseApp
     });
     return c.json({ ok: true as const }, 200);
   })
+  .post("/projects/:projectId/mcp-servers", sValidator("json", grantProjectMcpBody), async (c) => {
+    const { user } = c.get("auth");
+    const projectId = c.req.param("projectId");
+    const membership = await getProjectMembership.run(c.env.DB, {
+      project_id: projectId,
+      user_id: user.id,
+    });
+    if (membership === null) {
+      return c.json({ error: "Project not found" }, 404);
+    }
+
+    const { mcpServerId } = c.req.valid("json");
+    const server = await getUserMcpServer.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+    });
+    if (server === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+    if (
+      server.auth_type === "oauth" &&
+      !summarizeMcpOAuthState(server.oauth_state_json).connected
+    ) {
+      return c.json({ error: "请先在工作台完成该 MCP 服务器的 OAuth 授权后再授权给项目。" }, 400);
+    }
+
+    // Sync tools lazily if this server has never synced successfully yet.
+    if (server.tools_synced_at === null) {
+      await syncMcpServerTools(c.env.DB, server.id, { appOrigin: new URL(c.req.url).origin });
+    }
+
+    const existingGrants = await listProjectMcpGrants.run(c.env.DB, { project_id: projectId });
+    if (existingGrants.some((grant) => grant.mcp_server_id === server.id)) {
+      return c.json({ error: "该 MCP 服务器已授权给当前项目。" }, 409);
+    }
+
+    const displayName = user.name || user.email;
+    const userSlug = toMcpUserSlug(displayName, user.email, user.id);
+    const existingAliases = new Set(existingGrants.map((grant) => grant.alias));
+    const alias = buildProjectMcpAlias(server.slug, userSlug, existingAliases);
+
+    const now = Date.now();
+    let created;
+    try {
+      created = await createProjectMcpGrant.run(c.env.DB, {
+        id: crypto.randomUUID(),
+        project_id: projectId,
+        mcp_server_id: server.id,
+        alias,
+        granted_by: user.id,
+        granted_by_name: displayName,
+        created_at: now,
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        return c.json({ error: "该 MCP 服务器已授权给当前项目。" }, 409);
+      }
+      throw error;
+    }
+
+    await c.env.SESSIONS.getByName(projectId, {
+      locationHint: SESSION_LOCATION_HINT,
+    }).syncMcpTools(projectId);
+
+    const latestServer =
+      (await getUserMcpServer.run(c.env.DB, { id: server.id, user_id: user.id })) ?? server;
+    const authType: McpAuthType =
+      latestServer.auth_type === "oauth"
+        ? "oauth"
+        : latestServer.auth_type === "headers"
+          ? "headers"
+          : "none";
+    const tools = parseCachedMcpToolsJson(latestServer.cached_tools_json);
+
+    return c.json(
+      {
+        grant: {
+          id: created.id,
+          mcpServerId: latestServer.id,
+          alias: created.alias,
+          serverSlug: latestServer.slug,
+          url: latestServer.url,
+          authType,
+          oauthConnected:
+            authType === "oauth" && summarizeMcpOAuthState(latestServer.oauth_state_json).connected,
+          toolCount: tools.length,
+          toolsSyncedAt: latestServer.tools_synced_at,
+          lastError: latestServer.last_error,
+          grantedBy: user.id,
+          grantedByName: displayName,
+          grantedByEmail: user.email,
+          createdAt: created.created_at,
+        },
+      },
+      201,
+    );
+  })
+  .delete("/projects/:projectId/mcp-servers/:grantId", async (c) => {
+    const { user } = c.get("auth");
+    const projectId = c.req.param("projectId");
+    const grantId = c.req.param("grantId");
+    const membership = await getProjectMembership.run(c.env.DB, {
+      project_id: projectId,
+      user_id: user.id,
+    });
+    if (membership === null) {
+      return c.json({ error: "Project not found" }, 404);
+    }
+
+    const grant = await getProjectMcpGrant.run(c.env.DB, {
+      id: grantId,
+      project_id: projectId,
+    });
+    if (grant === null) {
+      return c.json({ error: "MCP authorization not found" }, 404);
+    }
+    if (grant.granted_by !== user.id && membership.role !== "owner") {
+      return c.json({ error: "仅授权人本人或项目 Owner 可以撤销此 MCP 授权。" }, 403);
+    }
+
+    await deleteProjectMcpGrant.run(c.env.DB, { id: grantId, project_id: projectId });
+    await c.env.SESSIONS.getByName(projectId, {
+      locationHint: SESSION_LOCATION_HINT,
+    }).syncMcpTools(projectId);
+    return c.json({ ok: true as const }, 200);
+  })
   .put(
     "/projects/:projectId/conversations/:conversationId/model",
     sValidator("json", configureConversationModelBody),
@@ -682,9 +1343,14 @@ const api = baseApp
       project_id: projectId,
       user_id: targetUserId,
     });
-    await c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).kickUser(
-      targetUserId,
-    );
+    await deleteProjectMemberMcpGrants.run(c.env.DB, {
+      project_id: projectId,
+      user_id: targetUserId,
+    });
+    const sessionStub = c.env.SESSIONS.getByName(projectId, {
+      locationHint: SESSION_LOCATION_HINT,
+    });
+    await Promise.all([sessionStub.kickUser(targetUserId), sessionStub.syncMcpTools(projectId)]);
     return c.json({ ok: true as const }, 200);
   })
   .get("/projects/:projectId/ws", async (c) => {
