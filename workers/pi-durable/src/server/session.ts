@@ -44,6 +44,7 @@ export const INTERNAL_USER_NAME_HEADER = "x-pi-user-name";
 const PROJECT_ID_STORAGE_KEY = "app:project-id";
 const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
+const PENDING_PROMPTS_STORAGE_KEY = "app:pending-prompts";
 const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
@@ -52,6 +53,12 @@ const CONVERSATION_PAGE_SIZE = 100;
 interface ConversationMetaEntry {
   readonly title?: string;
   readonly deleted?: boolean;
+}
+
+interface PendingPromptEntry {
+  readonly requestId: string;
+  readonly conversationId: ConversationId;
+  readonly content: string;
 }
 
 type ConversationCommandReceipt = {
@@ -177,6 +184,9 @@ export class Session extends DurableObject<Env> {
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
+  #pendingPrompts: PendingPromptEntry[] = [];
+  #needsResume = false;
+  #pendingPromptDrain: Promise<void> = Promise.resolve();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
@@ -193,13 +203,15 @@ export class Session extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(fallback);
     }
 
-    const [projectId, settings, conversationMeta] = await Promise.all([
+    const [projectId, settings, conversationMeta, pendingPrompts] = await Promise.all([
       this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
       this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
       this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
+      this.ctx.storage.get<PendingPromptEntry[]>(PENDING_PROMPTS_STORAGE_KEY),
     ]);
     this.#projectId = projectId;
     this.#conversationMeta = conversationMeta ?? {};
+    this.#pendingPrompts = Array.isArray(pendingPrompts) ? [...pendingPrompts] : [];
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
     this.#models = createProjectModels(credentials);
@@ -291,8 +303,10 @@ export class Session extends DurableObject<Env> {
       this.#harness = harness;
       await this.#enableCodemodeOnExistingConversations();
       await this.#restoreViews();
-      await this.#arm(harness.wake());
-      harness.resume();
+      const wake = harness.wake();
+      // Defer harness resumption to alarm() so outbound model requests run outside eyeball request context.
+      this.#needsResume = wake.active || wake.at !== undefined;
+      await this.#arm(wake);
     } catch (error) {
       await harness.close(BACKGROUND_CONTEXT);
       await sandbox.close().catch(() => undefined);
@@ -502,6 +516,8 @@ export class Session extends DurableObject<Env> {
   }
 
   async destroy(): Promise<void> {
+    this.#pendingPrompts = [];
+    this.#needsResume = false;
     for (const socket of this.#connections()) {
       await this.#stopView(socket);
       try {
@@ -557,6 +573,8 @@ export class Session extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    await this.#drainPendingPrompts();
+    this.#needsResume = false;
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
     await this.#arm(this.#harness.wake());
@@ -740,6 +758,7 @@ export class Session extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        await this.#removePendingPromptsForConversation(conversation.id);
         await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined);
         const key = String(conversation.id);
         const existing = this.#conversationMeta[key];
@@ -836,17 +855,6 @@ export class Session extends DurableObject<Env> {
         }
 
         const state = connectionState(socket);
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        const submission = await conversation.submit(
-          {
-            type: "input",
-            content: attributedPrompt(state?.username ?? "User", command.content),
-            requestId: command.requestId,
-            whenBusy: "followUp",
-          },
-          BACKGROUND_CONTEXT,
-        );
-
         if (command.conversationId === undefined) {
           await this.#watchConversation(socket, conversation.id);
           if (created) {
@@ -854,13 +862,19 @@ export class Session extends DurableObject<Env> {
           }
         }
 
+        // Queue submission for alarm() so outbound model fetches are decoupled from the eyeball WebSocket context.
+        await this.#enqueuePendingPrompt({
+          requestId: command.requestId,
+          conversationId: conversation.id,
+          content: attributedPrompt(state?.username ?? "User", command.content),
+        });
+
         this.#send(socket, {
           type: "command.result",
           command: command.type,
           requestId: command.requestId,
           ok: true,
           conversationId: conversation.id,
-          submissionId: submission.id,
         });
         return;
       }
@@ -888,6 +902,7 @@ export class Session extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        await this.#removePendingPromptsForConversation(conversation.id);
         await conversation.abort(BACKGROUND_CONTEXT);
         this.#send(socket, {
           type: "command.result",
@@ -1014,8 +1029,68 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  async #persistPendingPrompts(): Promise<void> {
+    if (this.#pendingPrompts.length === 0) {
+      await this.ctx.storage.delete(PENDING_PROMPTS_STORAGE_KEY);
+    } else {
+      await this.ctx.storage.put(PENDING_PROMPTS_STORAGE_KEY, this.#pendingPrompts);
+    }
+  }
+
+  async #enqueuePendingPrompt(entry: PendingPromptEntry): Promise<void> {
+    if (!this.#pendingPrompts.some((item) => item.requestId === entry.requestId)) {
+      this.#pendingPrompts = [...this.#pendingPrompts, entry];
+      await this.#persistPendingPrompts();
+    }
+    await this.#arm(this.#harness.wake());
+  }
+
+  async #removePendingPromptsForConversation(conversationId: ConversationId): Promise<void> {
+    const next = this.#pendingPrompts.filter((item) => item.conversationId !== conversationId);
+    if (next.length === this.#pendingPrompts.length) return;
+    this.#pendingPrompts = next;
+    await this.#persistPendingPrompts();
+  }
+
+  #drainPendingPrompts(): Promise<void> {
+    const run = this.#pendingPromptDrain.then(async () => {
+      while (this.#pendingPrompts.length > 0) {
+        const next = this.#pendingPrompts[0];
+        if (next === undefined) break;
+        try {
+          const conversation = await this.#requireConversation(next.conversationId);
+          await conversation.submit(
+            {
+              type: "input",
+              content: next.content,
+              requestId: next.requestId,
+              whenBusy: "followUp",
+            },
+            BACKGROUND_CONTEXT,
+          );
+        } catch (error) {
+          reportError("Deferred prompt submission failed", error, {
+            conversationId: next.conversationId,
+            requestId: next.requestId,
+          });
+        } finally {
+          this.#pendingPrompts = this.#pendingPrompts.filter(
+            (item) => item.requestId !== next.requestId,
+          );
+          await this.#persistPendingPrompts();
+        }
+      }
+    });
+    this.#pendingPromptDrain = run.catch(() => undefined);
+    return run;
+  }
+
   #arm(wake: Wake): Promise<void> {
     const write = this.#alarmWrites.then(async () => {
+      if (this.#pendingPrompts.length > 0 || this.#needsResume) {
+        await this.ctx.storage.setAlarm(Date.now());
+        return;
+      }
       const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
       const at =
         heartbeat === undefined || wake.at === undefined
