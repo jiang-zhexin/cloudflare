@@ -385,7 +385,12 @@ import Layout from "@/layouts/Layout.astro";
     type UserMcpServer,
     type UserProfile,
   } from "@/client/api.ts";
-  import { formatDateTime, parseAvatarUrl } from "@/client/config.ts";
+  import {
+    buildProjectUrl,
+    formatDateTime,
+    parseAvatarUrl,
+    parseConversationIdParam,
+  } from "@/client/config.ts";
 
   const MODEL_VALUE_SEP = "::";
 
@@ -540,14 +545,16 @@ import Layout from "@/layouts/Layout.astro";
       this.#controller = new AbortController();
       const { signal } = this.#controller;
 
-      const projectId = new URLSearchParams(location.search).get("id")?.trim() ?? "";
+      const params = new URLSearchParams(location.search);
+      const projectId = params.get("id")?.trim() ?? "";
       if (!projectId) {
         this.#setGlobalStatus("缺少项目 ID，请从工作台选择项目进入。");
         return;
       }
       this.#projectId = projectId;
       if (this.#backChatLink) {
-        this.#backChatLink.href = `/project?id=${encodeURIComponent(projectId)}`;
+        const conversationId = parseConversationIdParam(params.get("conversation"));
+        this.#backChatLink.href = buildProjectUrl(projectId, conversationId);
       }
 
       this.#renameForm?.addEventListener("submit", (event) => void this.#onRename(event), {

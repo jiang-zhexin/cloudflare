@@ -15,17 +15,20 @@ const HISTORY_PAGE_SIZE = 40;
 
 export class PiSessionClient extends EventTarget {
   readonly #projectId: string;
-  #state: SessionSnapshotState = createInitialSessionState();
+  #state: SessionSnapshotState;
   #socket: WebSocket | null = null;
   #closed = false;
   #reconnectTimer: number | null = null;
   #reconnectAttempt = 0;
   #pendingOpenConversationId: number | null = null;
+  #pendingOpenRequestId: string | null = null;
   #awaitingNewConversation = false;
 
-  constructor(projectId: string) {
+  constructor(projectId: string, initialConversationId: number | null = null) {
     super();
     this.#projectId = projectId;
+    this.#pendingOpenConversationId = initialConversationId;
+    this.#state = createInitialSessionState(initialConversationId);
   }
 
   get state(): SessionSnapshotState {
@@ -54,14 +57,31 @@ export class PiSessionClient extends EventTarget {
     this.#setState({ ...this.#state, connection: "closed" });
   }
 
-  openConversation(conversationId: number): void {
+  openConversation(conversationId: number): boolean {
+    if (this.#closed || this.#state.connection === "closed") {
+      this.#setState({ ...this.#state, error: "当前未连接到实时会话，请稍候重试。" });
+      return false;
+    }
     this.#awaitingNewConversation = false;
     this.#pendingOpenConversationId = conversationId;
-    this.#send({
-      type: "conversation.open",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
+    this.#pendingOpenRequestId = null;
+
+    if (this.#socket?.readyState === WebSocket.OPEN) {
+      const requestId = crypto.randomUUID();
+      this.#pendingOpenRequestId = requestId;
+      this.#setState({ ...this.#state, pendingConversationId: conversationId, error: null });
+      this.#socket.send(
+        JSON.stringify({
+          type: "conversation.open",
+          requestId,
+          conversationId,
+        } satisfies ClientCommand),
+      );
+      return true;
+    }
+
+    this.#setState({ ...this.#state, pendingConversationId: conversationId, error: null });
+    return true;
   }
 
   startDraft(): void {
@@ -69,9 +89,11 @@ export class PiSessionClient extends EventTarget {
       this.#state.activeConversationId !== null || this.#pendingOpenConversationId !== null;
     this.#awaitingNewConversation = false;
     this.#pendingOpenConversationId = null;
+    this.#pendingOpenRequestId = null;
     this.#setState({
       ...this.#state,
       activeConversationId: null,
+      pendingConversationId: null,
       view: null,
       olderEntries: [],
       oldestLoadedId: null,
@@ -90,6 +112,12 @@ export class PiSessionClient extends EventTarget {
   }
 
   submitPrompt(content: string, model?: ModelRef): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
     const conversationId = this.#state.activeConversationId;
     const trimmed = content.trim();
     if (trimmed.length === 0) return false;
@@ -124,6 +152,10 @@ export class PiSessionClient extends EventTarget {
   deleteConversation(conversationId: number): boolean {
     if (this.#pendingOpenConversationId === conversationId) {
       this.#pendingOpenConversationId = null;
+      this.#pendingOpenRequestId = null;
+      if (this.#state.pendingConversationId === conversationId) {
+        this.#setState({ ...this.#state, pendingConversationId: null });
+      }
     }
     return this.#send({
       type: "conversation.delete",
@@ -177,11 +209,27 @@ export class PiSessionClient extends EventTarget {
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return;
       this.#reconnectAttempt = 0;
-      this.#setState({ ...this.#state, connection: "connected", error: null });
       const targetConversation =
         this.#pendingOpenConversationId ?? this.#state.activeConversationId;
       if (targetConversation !== null) {
-        this.openConversation(targetConversation);
+        const requestId = crypto.randomUUID();
+        this.#pendingOpenConversationId = targetConversation;
+        this.#pendingOpenRequestId = requestId;
+        this.#setState({
+          ...this.#state,
+          connection: "connected",
+          pendingConversationId: targetConversation,
+          error: null,
+        });
+        socket.send(
+          JSON.stringify({
+            type: "conversation.open",
+            requestId,
+            conversationId: targetConversation,
+          } satisfies ClientCommand),
+        );
+      } else {
+        this.#setState({ ...this.#state, connection: "connected", error: null });
       }
     });
 
@@ -190,21 +238,53 @@ export class PiSessionClient extends EventTarget {
       try {
         const parsed = JSON.parse(event.data) as ServerEvent;
         if (parsed.type === "conversation.view") {
-          if (this.#pendingOpenConversationId === null && !this.#awaitingNewConversation) {
+          const matchesPending = this.#pendingOpenConversationId === parsed.conversationId;
+          const matchesRestoredActive =
+            this.#pendingOpenConversationId === null &&
+            this.#state.activeConversationId === parsed.conversationId;
+          if (!this.#awaitingNewConversation && !matchesPending && !matchesRestoredActive) {
             return;
           }
           this.#awaitingNewConversation = false;
-          this.#pendingOpenConversationId = parsed.conversationId;
+          this.#pendingOpenConversationId = null;
+          this.#pendingOpenRequestId = null;
         } else if (parsed.type === "conversation.deleted") {
           if (this.#pendingOpenConversationId === parsed.conversationId) {
             this.#pendingOpenConversationId = null;
+            this.#pendingOpenRequestId = null;
           }
-        } else if (
-          parsed.type === "command.result" &&
-          parsed.command === "prompt.submit" &&
-          !parsed.ok
-        ) {
-          this.#awaitingNewConversation = false;
+        } else if (parsed.type === "command.result") {
+          if (parsed.command === "conversation.open") {
+            if (parsed.requestId !== this.#pendingOpenRequestId) {
+              return;
+            }
+            const failedConversationId = this.#pendingOpenConversationId;
+            this.#pendingOpenRequestId = null;
+            if (!parsed.ok) {
+              this.#pendingOpenConversationId = null;
+              const activeFailed =
+                failedConversationId !== null &&
+                this.#state.activeConversationId === failedConversationId;
+              const nextState = applyServerEvent(this.#state, parsed);
+              this.#setState({
+                ...nextState,
+                pendingConversationId: null,
+                ...(activeFailed
+                  ? {
+                      activeConversationId: null,
+                      view: null,
+                      olderEntries: [],
+                      oldestLoadedId: null,
+                      hasOlder: false,
+                      loadingOlder: false,
+                    }
+                  : {}),
+              });
+              return;
+            }
+          } else if (parsed.command === "prompt.submit" && !parsed.ok) {
+            this.#awaitingNewConversation = false;
+          }
         }
         this.#setState(applyServerEvent(this.#state, parsed));
       } catch {

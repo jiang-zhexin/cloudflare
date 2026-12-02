@@ -25,6 +25,36 @@ export function parseAvatarUrl(value: string | null | undefined): string | null 
   return null;
 }
 
+export function parseConversationIdParam(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function buildProjectUrl(projectId: string, conversationId?: number | null): string {
+  const params = new URLSearchParams();
+  params.set("id", projectId);
+  if (conversationId !== undefined && conversationId !== null) {
+    params.set("conversation", String(conversationId));
+  }
+  return `/project?${params.toString()}`;
+}
+
+export function buildProjectSettingsUrl(
+  projectId: string,
+  conversationId?: number | null,
+  hash = "",
+): string {
+  const params = new URLSearchParams();
+  params.set("id", projectId);
+  if (conversationId !== undefined && conversationId !== null) {
+    params.set("conversation", String(conversationId));
+  }
+  return `/project/settings?${params.toString()}${hash}`;
+}
+
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
   dateStyle: "medium",
   timeStyle: "short",

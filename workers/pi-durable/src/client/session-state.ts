@@ -71,6 +71,7 @@ export interface SessionSnapshotState {
   readonly connection: ConnectionStatus;
   readonly conversations: readonly ConversationSummary[];
   readonly activeConversationId: number | null;
+  readonly pendingConversationId: number | null;
   readonly view: ConversationView | null;
   readonly olderEntries: readonly EntryRecord[];
   readonly oldestLoadedId: number | null;
@@ -79,11 +80,14 @@ export interface SessionSnapshotState {
   readonly error: string | null;
 }
 
-export function createInitialSessionState(): SessionSnapshotState {
+export function createInitialSessionState(
+  initialConversationId: number | null = null,
+): SessionSnapshotState {
   return {
     connection: "connecting",
     conversations: [],
     activeConversationId: null,
+    pendingConversationId: initialConversationId,
     view: null,
     olderEntries: [],
     oldestLoadedId: null,
@@ -519,6 +523,7 @@ export function applyServerEvent(
       return {
         ...state,
         activeConversationId: event.conversationId,
+        pendingConversationId: null,
         view: event.view,
         olderEntries,
         oldestLoadedId: firstEntryId,
@@ -540,18 +545,25 @@ export function applyServerEvent(
     }
 
     case "conversation.deleted": {
-      if (state.activeConversationId !== event.conversationId) {
+      const clearActive = state.activeConversationId === event.conversationId;
+      const clearPending = state.pendingConversationId === event.conversationId;
+      if (!clearActive && !clearPending) {
         return state;
       }
       return {
         ...state,
-        activeConversationId: null,
-        view: null,
-        olderEntries: [],
-        oldestLoadedId: null,
-        hasOlder: false,
-        loadingOlder: false,
-        error: null,
+        ...(clearPending ? { pendingConversationId: null } : {}),
+        ...(clearActive
+          ? {
+              activeConversationId: null,
+              view: null,
+              olderEntries: [],
+              oldestLoadedId: null,
+              hasOlder: false,
+              loadingOlder: false,
+              error: null,
+            }
+          : {}),
       };
     }
 

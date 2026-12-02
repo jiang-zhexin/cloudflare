@@ -61,9 +61,9 @@ import "@/client/markdown/prose.css";
         </div>
         <template data-conversation-template>
           <li class="conv-row">
-            <button type="button" class="conv-item" data-action="open-conversation">
+            <a class="conv-item" data-action="open-conversation" href="/project">
               <span class="conv-label" data-conv-label></span>
-            </button>
+            </a>
             <button
               type="button"
               class="conv-more-btn"
@@ -298,7 +298,12 @@ import "@/client/markdown/prose.css";
     type ProjectDetail,
     type ProviderCatalogItem,
   } from "@/client/api.ts";
-  import { formatDateTime } from "@/client/config.ts";
+  import {
+    buildProjectSettingsUrl,
+    buildProjectUrl,
+    formatDateTime,
+    parseConversationIdParam,
+  } from "@/client/config.ts";
   import { formatBannerError, formatRunFailureBanner } from "@/client/error-format.ts";
   import {
     copyCodeFromButton,
@@ -364,6 +369,7 @@ import "@/client/markdown/prose.css";
   class ProjectChat extends HTMLElement {
     #controller?: AbortController;
     #projectId = "";
+    #initialConversationId: number | null = null;
     #projectDetail: ProjectDetail | null = null;
     #providers: readonly ProviderCatalogItem[] = [];
     #session: PiSessionClient | null = null;
@@ -454,6 +460,9 @@ import "@/client/markdown/prose.css";
     get #stopBtn() {
       return this.querySelector<HTMLButtonElement>('button[data-action="abort-run"]');
     }
+    get #sendBtn() {
+      return this.querySelector<HTMLButtonElement>("[data-send-btn]");
+    }
     get #convMenu() {
       return this.querySelector<HTMLElement>("[data-conv-menu]");
     }
@@ -476,16 +485,23 @@ import "@/client/markdown/prose.css";
       this.#controller = new AbortController();
       const { signal } = this.#controller;
 
-      const projectId = new URLSearchParams(location.search).get("id")?.trim() ?? "";
+      const params = new URLSearchParams(location.search);
+      const projectId = params.get("id")?.trim() ?? "";
       if (!projectId) {
         this.#showPageError("缺少项目 ID，请从工作台选择项目进入。");
         return;
       }
       this.#projectId = projectId;
 
-      const settingsHref = `/project/settings?id=${encodeURIComponent(projectId)}`;
-      if (this.#settingsLink) this.#settingsLink.href = settingsHref;
-      if (this.#setupLink) this.#setupLink.href = `${settingsHref}#credentials`;
+      const rawConversation = params.get("conversation");
+      const initialConversationId = parseConversationIdParam(rawConversation);
+      this.#initialConversationId = initialConversationId;
+      if (rawConversation !== null && initialConversationId === null) {
+        this.#syncUrl(null, "replace");
+      }
+      this.#updateSettingsLinks(initialConversationId);
+
+      window.addEventListener("popstate", () => this.#onPopState(), { signal });
 
       this.#sidebarToggle?.addEventListener("click", () => this.#toggleSidebar(), { signal });
       this.#sidebarBackdrop?.addEventListener("click", () => this.#setSidebarOpen(false), {
@@ -564,6 +580,105 @@ import "@/client/markdown/prose.css";
       this.#sidebarToggle?.setAttribute("aria-expanded", String(open));
     }
 
+    #syncUrl(conversationId: number | null, mode: "push" | "replace") {
+      const url = new URL(location.href);
+      url.searchParams.set("id", this.#projectId);
+      if (conversationId === null) {
+        url.searchParams.delete("conversation");
+      } else {
+        url.searchParams.set("conversation", String(conversationId));
+      }
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      const currentUrl = `${location.pathname}${location.search}${location.hash}`;
+      if (nextUrl === currentUrl) return;
+      if (mode === "push") {
+        history.pushState(null, "", nextUrl);
+      } else {
+        history.replaceState(null, "", nextUrl);
+      }
+    }
+
+    #updateSettingsLinks(conversationId: number | null) {
+      if (this.#settingsLink) {
+        this.#settingsLink.href = buildProjectSettingsUrl(this.#projectId, conversationId);
+      }
+      if (this.#setupLink) {
+        this.#setupLink.href = buildProjectSettingsUrl(
+          this.#projectId,
+          conversationId,
+          "#credentials",
+        );
+      }
+    }
+
+    #updateDocumentTitle(
+      conversations: readonly ConversationSummary[],
+      conversationId: number | null,
+    ) {
+      const projectName = this.#projectDetail?.project.name;
+      if (!projectName) return;
+      const activeConv =
+        conversationId === null
+          ? undefined
+          : conversations.find((item) => item.id === conversationId);
+      const nextTitle = activeConv
+        ? `${conversationLabel(activeConv)} · ${projectName} · Zhexin Cloud`
+        : `${projectName} · Zhexin Cloud`;
+      if (document.title !== nextTitle) {
+        document.title = nextTitle;
+      }
+    }
+
+    #openConversation(conversationId: number) {
+      if (!this.#session) return;
+      const currentTarget =
+        this.#session.state.pendingConversationId ?? this.#session.state.activeConversationId;
+      if (currentTarget === conversationId) return;
+      if (this.#session.state.connection !== "closed") {
+        this.#syncUrl(conversationId, "push");
+      }
+      this.#session.openConversation(conversationId);
+    }
+
+    #startDraft() {
+      if (!this.#session) return;
+      this.#draftModel = undefined;
+      this.#syncUrl(null, "push");
+      this.#session.startDraft();
+    }
+
+    #onPopState() {
+      const params = new URLSearchParams(location.search);
+      const nextProjectId = params.get("id")?.trim() ?? "";
+      if (nextProjectId !== this.#projectId) {
+        location.reload();
+        return;
+      }
+
+      const rawConversation = params.get("conversation");
+      const nextConversationId = parseConversationIdParam(rawConversation);
+      if (rawConversation !== null && nextConversationId === null) {
+        this.#syncUrl(null, "replace");
+      }
+
+      if (!this.#session) {
+        this.#initialConversationId = nextConversationId;
+        this.#updateSettingsLinks(nextConversationId);
+        return;
+      }
+
+      const currentTarget =
+        this.#session.state.pendingConversationId ?? this.#session.state.activeConversationId;
+      if (nextConversationId === currentTarget) return;
+
+      if (nextConversationId === null) {
+        this.#draftModel = undefined;
+        this.#session.startDraft();
+      } else {
+        this.#session.openConversation(nextConversationId);
+      }
+    }
+
     async #init(signal: AbortSignal) {
       try {
         const [detail, providersRes] = await Promise.all([
@@ -584,7 +699,7 @@ import "@/client/markdown/prose.css";
         this.#populateModelSelect();
         this.hidden = false;
 
-        const session = new PiSessionClient(this.#projectId);
+        const session = new PiSessionClient(this.#projectId, this.#initialConversationId);
         this.#session = session;
         session.addEventListener("change", () => this.#renderSession(), { signal });
         session.connect();
@@ -684,11 +799,19 @@ import "@/client/markdown/prose.css";
         this.#connPill.dataset.state = state.connection;
       }
 
-      this.#renderConversations(state.conversations, state.activeConversationId);
+      const effectiveConversationId = state.pendingConversationId ?? state.activeConversationId;
+      const isLoadingConversation =
+        state.pendingConversationId !== null &&
+        state.activeConversationId !== state.pendingConversationId;
+
+      this.#syncUrl(effectiveConversationId, "replace");
+      this.#updateSettingsLinks(effectiveConversationId);
+      this.#updateDocumentTitle(state.conversations, effectiveConversationId);
+      this.#renderConversations(state.conversations, effectiveConversationId);
 
       const fallbackModel = this.#resolveFallbackModel();
       const activeModel =
-        state.activeConversationId === null
+        effectiveConversationId === null
           ? (this.#draftModel ?? fallbackModel)
           : (getConversationModel(state.view) ?? fallbackModel);
       if (this.#modelSelect) {
@@ -750,6 +873,7 @@ import "@/client/markdown/prose.css";
 
       const busy = isConversationBusy(state.view);
       if (this.#stopBtn) this.#stopBtn.hidden = !busy;
+      if (this.#sendBtn) this.#sendBtn.disabled = isLoadingConversation;
 
       if (this.#loadOlderWrap) {
         this.#loadOlderWrap.hidden = !state.hasOlder;
@@ -760,7 +884,7 @@ import "@/client/markdown/prose.css";
         }
       }
 
-      this.#renderMessages(items, switched);
+      this.#renderMessages(items, switched, isLoadingConversation);
     }
 
     #renderConversations(conversations: readonly ConversationSummary[], activeId: number | null) {
@@ -774,12 +898,12 @@ import "@/client/markdown/prose.css";
       const template = this.#convTemplate;
       if (!list || !template) return;
 
-      const ordered = [...conversations].reverse();
+      const ordered = conversations.toReversed();
       const nodes = ordered.map((conv) => {
         const fragment = template.content.cloneNode(true) as DocumentFragment;
         const row = fragment.querySelector<HTMLLIElement>(".conv-row");
-        const openBtn = fragment.querySelector<HTMLButtonElement>(
-          'button[data-action="open-conversation"]',
+        const openLink = fragment.querySelector<HTMLAnchorElement>(
+          'a[data-action="open-conversation"]',
         );
         const moreBtn = fragment.querySelector<HTMLButtonElement>(
           'button[data-action="open-conv-menu"]',
@@ -792,11 +916,12 @@ import "@/client/markdown/prose.css";
         if (row && conv.id === activeId) {
           row.classList.add("active");
         }
-        if (openBtn) {
-          openBtn.dataset.conversationId = String(conv.id);
-          openBtn.title = text;
+        if (openLink) {
+          openLink.href = buildProjectUrl(this.#projectId, conv.id);
+          openLink.dataset.conversationId = String(conv.id);
+          openLink.title = text;
           if (conv.id === activeId) {
-            openBtn.setAttribute("aria-current", "true");
+            openLink.setAttribute("aria-current", "page");
           }
         }
         if (moreBtn) {
@@ -809,14 +934,18 @@ import "@/client/markdown/prose.css";
       list.replaceChildren(...nodes);
     }
 
-    #renderMessages(items: readonly ChatMessageItem[], forceScrollBottom: boolean) {
+    #renderMessages(
+      items: readonly ChatMessageItem[],
+      forceScrollBottom: boolean,
+      isLoadingConversation: boolean,
+    ) {
       const list = this.#messageList;
       const template = this.#messageTemplate;
       const viewport = this.#viewport;
       if (!list || !template || !viewport) return;
 
       if (this.#emptyState) {
-        this.#emptyState.hidden = items.length > 0;
+        this.#emptyState.hidden = items.length > 0 || isLoadingConversation;
       }
 
       const nearBottom =
@@ -1143,7 +1272,12 @@ import "@/client/markdown/prose.css";
       const content = input.value.trim();
       if (!content) return;
 
-      const isDraft = this.#session.state.activeConversationId === null;
+      const { activeConversationId, pendingConversationId } = this.#session.state;
+      if (pendingConversationId !== null && activeConversationId !== pendingConversationId) {
+        return;
+      }
+
+      const isDraft = activeConversationId === null;
       const draftModel = isDraft ? (this.#draftModel ?? this.#resolveFallbackModel()) : undefined;
 
       if (isDraft && draftModel === undefined) {
@@ -1160,8 +1294,12 @@ import "@/client/markdown/prose.css";
     async #onModelChange() {
       const select = this.#modelSelect;
       if (!select || !this.#session) return;
+      const { activeConversationId, pendingConversationId } = this.#session.state;
+      if (pendingConversationId !== null && activeConversationId !== pendingConversationId) {
+        return;
+      }
       const parsed = decodeModelValue(select.value);
-      const conversationId = this.#session.state.activeConversationId;
+      const conversationId = activeConversationId;
 
       if (conversationId === null) {
         this.#draftModel = parsed ?? undefined;
@@ -1229,35 +1367,45 @@ import "@/client/markdown/prose.css";
 
     #onClick(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
-      const button = event.target.closest<HTMLButtonElement>("button[data-action]");
-      if (!button) return;
+      const actionEl = event.target.closest<HTMLElement>("[data-action]");
+      if (!actionEl) return;
 
-      if (button.dataset.action === "copy-code") {
-        void copyCodeFromButton(button);
+      if (actionEl.dataset.action === "copy-code" && actionEl instanceof HTMLButtonElement) {
+        void copyCodeFromButton(actionEl);
         return;
       }
 
       if (!this.#session) return;
 
-      switch (button.dataset.action) {
+      switch (actionEl.dataset.action) {
         case "new-conversation":
-          this.#draftModel = undefined;
-          this.#session.startDraft();
+          this.#startDraft();
           this.#setSidebarOpen(false);
           this.#chatInput?.focus();
           break;
         case "open-conversation": {
-          const id = Number(button.dataset.conversationId);
+          if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          ) {
+            return;
+          }
+          event.preventDefault();
+          const id = Number(actionEl.dataset.conversationId);
           if (Number.isSafeInteger(id) && id > 0) {
-            this.#session.openConversation(id);
+            this.#openConversation(id);
             this.#setSidebarOpen(false);
           }
           break;
         }
         case "open-conv-menu": {
-          const id = Number(button.dataset.conversationId);
-          if (Number.isSafeInteger(id) && id > 0) {
-            this.#openConvMenu(button, id);
+          const id = Number(actionEl.dataset.conversationId);
+          if (actionEl instanceof HTMLButtonElement && Number.isSafeInteger(id) && id > 0) {
+            this.#openConvMenu(actionEl, id);
           }
           break;
         }
@@ -1584,7 +1732,12 @@ import "@/client/markdown/prose.css";
     font: inherit;
     font-size: 0.86rem;
     text-align: start;
+    text-decoration: none;
     cursor: pointer;
+  }
+  .conv-item:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
   }
   .conv-label {
     overflow: hidden;
