@@ -1,46 +1,49 @@
 ---
 import EllipsisIcon from "@/assets/icons/ellipsis.svg";
+import Icon from "@/assets/icons/favicon.svg";
 import MenuIcon from "@/assets/icons/menu.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SendIcon from "@/assets/icons/send.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
 import SquareIcon from "@/assets/icons/square.svg";
-import SiteHeader from "@/components/SiteHeader.astro";
+import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
 ---
 
 <Layout title="对话 · Zhexin Cloud">
   <div class="chat-page">
-    <SiteHeader compact>
-      <div slot="start" class="header-context">
-        <button
-          type="button"
-          class="icon-btn sidebar-toggle"
-          data-sidebar-toggle
-          aria-label="切换会话列表"
-          aria-expanded="false"
-        >
-          <MenuIcon width={16} height={16} aria-hidden="true" />
-        </button>
-        <span class="sep" aria-hidden="true">
-          /
-        </span>
-        <strong class="project-title" data-header-project-name>
-          加载中…
-        </strong>
-      </div>
-
-      <div class="header-controls">
-        <span class="conn-pill" data-conn-pill data-state="connecting">
-          连接中
-        </span>
-      </div>
-    </SiteHeader>
+    <div class="top-controls">
+      <span class="conn-pill" data-conn-pill data-state="connecting">
+        连接中
+      </span>
+      <ThemeSwitch />
+    </div>
 
     <p class="page-error" data-page-error role="alert" hidden></p>
 
     <project-chat class="chat-shell" hidden>
+      <button
+        type="button"
+        class="icon-btn sidebar-toggle"
+        data-sidebar-toggle
+        aria-label="切换会话列表"
+        aria-expanded="false"
+      >
+        <MenuIcon width={16} height={16} aria-hidden="true" />
+      </button>
+
       <aside class="sidebar" data-sidebar aria-label="会话列表">
+        <div class="sidebar-brand">
+          <a class="brand-link" href="/" aria-label="返回工作台">
+            <Icon width={32} height={28} aria-hidden="true" />
+          </a>
+          <span class="sep" aria-hidden="true">
+            /
+          </span>
+          <strong class="project-title" data-header-project-name>
+            加载中…
+          </strong>
+        </div>
         <div class="sidebar-head">
           <button type="button" class="new-conv-btn" data-action="new-conversation">
             <PlusIcon width={15} height={15} aria-hidden="true" />
@@ -560,7 +563,10 @@ import Layout from "@/layouts/Layout.astro";
         this.#providers = providersRes.providers;
 
         document.title = `${detail.project.name} · Zhexin Cloud`;
-        if (this.#headerProjectName) this.#headerProjectName.textContent = detail.project.name;
+        if (this.#headerProjectName) {
+          this.#headerProjectName.textContent = detail.project.name;
+          this.#headerProjectName.title = detail.project.name;
+        }
 
         this.#populateModelSelect();
         this.hidden = false;
@@ -1245,8 +1251,9 @@ import Layout from "@/layouts/Layout.astro";
 
 <style>
   .chat-page {
+    position: relative;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     block-size: 100dvh;
     overflow: hidden;
     font:
@@ -1254,22 +1261,57 @@ import Layout from "@/layouts/Layout.astro";
       sans-serif;
   }
 
-  .header-context,
-  .header-controls {
+  .top-controls {
+    position: fixed;
+    inset-block-start: 0.75rem;
+    inset-inline-end: clamp(0.75rem, 2vw, 1.25rem);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+  }
+  .top-controls :global(.theme-switch) {
+    background: var(--bg);
+  }
+  .top-controls :global(.theme-switch:hover) {
+    background: var(--surface-subtle);
+  }
+
+  .sidebar-brand {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 0.45rem;
+    block-size: 3.5rem;
+    padding-inline: 0.75rem;
+    box-sizing: border-box;
     min-inline-size: 0;
   }
+  .brand-link {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    color: inherit;
+    text-decoration: none;
+    border-radius: 0.35rem;
+  }
+  .brand-link svg {
+    display: block;
+  }
+  .brand-link:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
   .sep {
+    flex: none;
     color: var(--fg-subtle);
   }
   .project-title {
+    min-inline-size: 0;
     font-size: 0.92rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-inline-size: 16rem;
   }
 
   .conn-pill {
@@ -1278,19 +1320,23 @@ import Layout from "@/layouts/Layout.astro";
     font-size: 0.72rem;
     font-weight: 550;
     white-space: nowrap;
-    background: var(--surface-subtle);
+    background-color: var(--bg);
+    background-image: linear-gradient(var(--surface-subtle), var(--surface-subtle));
     color: var(--fg-muted);
+    transition:
+      background-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s);
   }
   .conn-pill[data-state="connected"] {
-    background: var(--success-bg);
+    background-image: linear-gradient(var(--success-bg), var(--success-bg));
     color: var(--success-fg);
   }
   .conn-pill[data-state="reconnecting"] {
-    background: var(--warning-bg);
+    background-image: linear-gradient(var(--warning-bg), var(--warning-bg));
     color: var(--warning-fg);
   }
   .conn-pill[data-state="closed"] {
-    background: var(--danger-bg);
+    background-image: linear-gradient(var(--danger-bg), var(--danger-bg));
     color: var(--danger-fg);
   }
 
@@ -1351,6 +1397,7 @@ import Layout from "@/layouts/Layout.astro";
   }
 
   .page-error {
+    align-self: start;
     margin: 2rem auto;
     padding: 1rem 1.25rem;
     max-inline-size: 32rem;
@@ -1385,7 +1432,7 @@ import Layout from "@/layouts/Layout.astro";
       border-color var(--theme-transition, 0s);
   }
   .sidebar-head {
-    padding: 0.75rem 0.75rem 0.35rem;
+    padding: 0 0.75rem 0.35rem;
   }
   .new-conv-btn {
     display: flex;
@@ -1416,6 +1463,7 @@ import Layout from "@/layouts/Layout.astro";
     margin: 0;
     padding: 0.5rem;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: grid;
     gap: 0.2rem;
     align-content: start;
@@ -1661,6 +1709,7 @@ import Layout from "@/layouts/Layout.astro";
   }
 
   .chat-main {
+    container: chat-main / inline-size;
     display: flex;
     flex-direction: column;
     block-size: 100%;
@@ -1675,8 +1724,10 @@ import Layout from "@/layouts/Layout.astro";
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
+    min-block-size: 3.5rem;
     max-block-size: 12dvh;
-    padding: 0.55rem 1rem;
+    box-sizing: border-box;
+    padding: 0.55rem 9rem 0.55rem 1rem;
     border-block-end: 1px solid var(--border);
     font-size: 0.84rem;
     line-height: 1.45;
@@ -1711,7 +1762,14 @@ import Layout from "@/layouts/Layout.astro";
     flex: 1 1 0;
     min-block-size: 0;
     overflow-y: auto;
-    padding: 1.25rem clamp(0.85rem, 3vw, 2rem);
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    padding: 1.5rem clamp(0.85rem, 3vw, 2rem);
+  }
+  @container chat-main (inline-size < 65rem) {
+    .messages-viewport {
+      padding-block-start: 3.5rem;
+    }
   }
   .messages-inner {
     max-inline-size: 48rem;
@@ -1770,21 +1828,17 @@ import Layout from "@/layouts/Layout.astro";
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 0.9rem;
+    gap: 0;
   }
   .message {
-    padding: 0.85rem 1.05rem;
-    border: 1px solid var(--border);
-    border-radius: 0.7rem;
-    background: var(--surface);
-    box-shadow: 0 2px 6px oklch(0.15 0.01 65 / 0.04);
+    padding: 1.15rem 0;
   }
-  .message[data-role="user"] {
-    background: var(--surface-subtle);
+  .message:first-child {
+    padding-block-start: 0.25rem;
   }
-  .message.is-error {
-    border-color: var(--danger-border);
-    background: var(--danger-bg);
+  .message + .message {
+    border-block-start: 1px solid var(--border);
+    transition: border-color var(--theme-transition, 0s);
   }
   .message.is-error .message-tag {
     background: color-mix(in oklch, var(--danger-fg) 14%, transparent);
@@ -1874,8 +1928,7 @@ import Layout from "@/layouts/Layout.astro";
     tab-size: 2;
   }
   .message.is-queued {
-    opacity: 0.78;
-    border-style: dashed;
+    opacity: 0.72;
   }
   .message-head {
     display: flex;
@@ -1918,7 +1971,7 @@ import Layout from "@/layouts/Layout.astro";
 
   .message-tools {
     display: grid;
-    gap: 0.45rem;
+    gap: 0.35rem;
     margin-block-start: 0.5rem;
   }
   .message-body[hidden] + .message-tools {
@@ -1927,27 +1980,17 @@ import Layout from "@/layouts/Layout.astro";
   .message-tools[hidden] {
     display: none;
   }
-  .tool-call {
-    border: 1px solid var(--border);
-    border-radius: 0.55rem;
-    background: var(--surface-subtle);
-  }
-  .tool-call.is-error {
-    border-color: var(--danger-border);
-    background: var(--danger-bg);
-  }
   .tool-call-summary {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 0.45rem;
-    padding: 0.45rem 0.65rem;
+    padding: 0.25rem 0;
     color: var(--fg);
     font-size: 0.8rem;
     cursor: pointer;
     user-select: none;
     list-style: none;
-    border-radius: 0.5rem;
   }
   .tool-call-summary::-webkit-details-marker {
     display: none;
@@ -1983,9 +2026,13 @@ import Layout from "@/layouts/Layout.astro";
       transition-behavior: allow-discrete;
     }
   }
+  .tool-call-summary:hover::before {
+    border-color: var(--fg);
+  }
   .tool-call-summary:focus-visible {
     outline: 2px solid var(--ring);
-    outline-offset: -2px;
+    outline-offset: 2px;
+    border-radius: 0.25rem;
   }
   .tool-call-name {
     font:
@@ -2021,8 +2068,8 @@ import Layout from "@/layouts/Layout.astro";
   }
   .tool-call-body {
     display: grid;
-    gap: 0.6rem;
-    padding: 0 0.65rem 0.65rem;
+    gap: 0.65rem;
+    padding: 0.4rem 0 0.3rem 1rem;
   }
   .tool-section {
     display: grid;
@@ -2038,12 +2085,11 @@ import Layout from "@/layouts/Layout.astro";
   }
   .tool-code {
     margin: 0;
-    padding: 0.55rem 0.7rem;
+    padding: 0.55rem 0.75rem;
     max-block-size: 18rem;
     overflow: auto;
-    border: 1px solid var(--border);
     border-radius: 0.45rem;
-    background: var(--surface);
+    background: var(--surface-subtle);
     color: var(--fg);
     font:
       0.78rem/1.5 ui-monospace,
@@ -2064,16 +2110,19 @@ import Layout from "@/layouts/Layout.astro";
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 0.35rem;
+    gap: 0;
   }
   .tool-nested-item {
     display: grid;
     gap: 0.2rem;
-    padding: 0.4rem 0.55rem;
-    border-radius: 0.4rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
+    padding: 0.35rem 0;
     font-size: 0.76rem;
+  }
+  .tool-nested-item:first-child {
+    padding-block-start: 0.1rem;
+  }
+  .tool-nested-item + .tool-nested-item {
+    border-block-start: 1px solid var(--border);
   }
   .tool-nested-head {
     display: flex;
@@ -2212,13 +2261,18 @@ import Layout from "@/layouts/Layout.astro";
   @media (max-width: 48rem) {
     .sidebar-toggle {
       display: grid;
+      position: fixed;
+      inset-block-start: 0.75rem;
+      inset-inline-start: clamp(0.75rem, 2vw, 1.25rem);
+      z-index: 2;
+      background: var(--bg);
     }
     .chat-shell {
       grid-template-columns: minmax(0, 1fr);
     }
     .sidebar {
       position: fixed;
-      inset-block: var(--topbar-height) 0;
+      inset-block: 0;
       inset-inline-start: 0;
       z-index: 4;
       inline-size: min(16.5rem, 82vw);
@@ -2231,12 +2285,15 @@ import Layout from "@/layouts/Layout.astro";
     }
     .sidebar-backdrop {
       position: fixed;
-      inset: var(--topbar-height) 0 0;
+      inset: 0;
       z-index: 3;
       background: oklch(0.15 0.01 65 / 0.35);
     }
     .sidebar-backdrop[hidden] {
       display: none;
+    }
+    .banner {
+      padding-inline: 3.5rem;
     }
     .model-select {
       max-inline-size: 10.5rem;
