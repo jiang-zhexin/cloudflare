@@ -1,16 +1,20 @@
 ---
 interface Props {
   title: string;
+  interactiveWidget?: "resizes-visual" | "resizes-content" | "overlays-content";
 }
 
-const { title } = Astro.props;
+const { title, interactiveWidget } = Astro.props;
+const viewportContent = interactiveWidget
+  ? `width=device-width, initial-scale=1, interactive-widget=${interactiveWidget}`
+  : "width=device-width, initial-scale=1";
 ---
 
 <!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content={viewportContent} />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script is:inline>

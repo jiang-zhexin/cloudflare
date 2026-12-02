@@ -12,7 +12,7 @@ import Layout from "@/layouts/Layout.astro";
 import "@/client/markdown/prose.css";
 ---
 
-<Layout title="对话 · Zhexin Cloud">
+<Layout title="对话 · Zhexin Cloud" interactiveWidget="resizes-content">
   <div class="chat-page">
     <div class="top-controls">
       <span class="conn-pill" data-conn-pill data-state="connecting">
@@ -446,6 +446,8 @@ import "@/client/markdown/prose.css";
     #messageNodes = new Map<string, HTMLLIElement>();
     #markdownRenderers = new Map<string, MarkdownStreamRenderer>();
     #thinkingRenderers = new Map<string, MarkdownStreamRenderer>();
+    #viewportResizeObserver: ResizeObserver | null = null;
+    #lastViewportHeight = 0;
     #stickToBottom = false;
     #lastConversationId: number | null = null;
     #lastConversationsRef: readonly ConversationSummary[] | null = null;
@@ -574,8 +576,48 @@ import "@/client/markdown/prose.css";
     connectedCallback() {
       this.#controller?.abort();
       this.#session?.disconnect();
+      this.#viewportResizeObserver?.disconnect();
+      this.#viewportResizeObserver = null;
       this.#controller = new AbortController();
       const { signal } = this.#controller;
+
+      const viewport = this.#viewport;
+      if (viewport) {
+        this.#lastViewportHeight = viewport.clientHeight;
+        viewport.addEventListener(
+          "scroll",
+          () => {
+            if (viewport.clientHeight === 0) return;
+            if (Math.abs(viewport.clientHeight - this.#lastViewportHeight) > 1) return;
+            this.#stickToBottom =
+              viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96;
+          },
+          { signal, passive: true },
+        );
+        if (typeof ResizeObserver !== "undefined") {
+          const observer = new ResizeObserver(() => {
+            const nextHeight = viewport.clientHeight;
+            const prevHeight = this.#lastViewportHeight;
+            this.#lastViewportHeight = nextHeight;
+            if (
+              nextHeight > 0 &&
+              prevHeight > 0 &&
+              nextHeight !== prevHeight &&
+              this.#stickToBottom
+            ) {
+              viewport.scrollTop = viewport.scrollHeight;
+            }
+          });
+          observer.observe(viewport);
+          this.#viewportResizeObserver = observer;
+        }
+      }
+
+      const syncVisualViewport = () => this.#syncVisualViewport();
+      window.visualViewport?.addEventListener("resize", syncVisualViewport, { signal });
+      window.visualViewport?.addEventListener("scroll", syncVisualViewport, { signal });
+      window.addEventListener("resize", syncVisualViewport, { signal });
+      syncVisualViewport();
 
       const params = new URLSearchParams(location.search);
       const projectId = params.get("id")?.trim() ?? "";
@@ -673,6 +715,11 @@ import "@/client/markdown/prose.css";
       this.#controller?.abort();
       this.#session?.disconnect();
       this.#session = null;
+      this.#viewportResizeObserver?.disconnect();
+      this.#viewportResizeObserver = null;
+      const page = this.closest<HTMLElement>(".chat-page");
+      page?.style.removeProperty("--vv-height");
+      page?.style.removeProperty("--vv-offset-top");
       for (const renderer of this.#markdownRenderers.values()) {
         renderer.destroy();
       }
@@ -681,6 +728,32 @@ import "@/client/markdown/prose.css";
         renderer.destroy();
       }
       this.#thinkingRenderers.clear();
+    }
+
+    #syncVisualViewport() {
+      const vv = window.visualViewport;
+      const page = this.closest<HTMLElement>(".chat-page");
+      if (!vv || !page) return;
+
+      if (Math.abs(vv.scale - 1) > 0.05) {
+        page.style.removeProperty("--vv-height");
+        page.style.removeProperty("--vv-offset-top");
+        return;
+      }
+
+      const heightDiff = window.innerHeight - vv.height;
+      const offsetTop = Math.max(0, vv.offsetTop);
+
+      // When `interactive-widget=resizes-content` resizes the layout viewport natively,
+      // `innerHeight` matches `visualViewport.height` and `offsetTop` stays 0.
+      if (heightDiff <= 2 && offsetTop <= 1) {
+        page.style.removeProperty("--vv-height");
+        page.style.removeProperty("--vv-offset-top");
+        return;
+      }
+
+      page.style.setProperty("--vv-height", `${vv.height}px`);
+      page.style.setProperty("--vv-offset-top", `${offsetTop}px`);
     }
 
     #showPageError(message: string) {
@@ -1955,11 +2028,18 @@ import "@/client/markdown/prose.css";
 </script>
 
 <style>
+  :global(html:has(.chat-page)) {
+    overscroll-behavior: none;
+  }
+
   .chat-page {
-    position: relative;
+    position: fixed;
+    inset-inline: 0;
+    inset-block-start: var(--vv-offset-top, 0px);
     display: grid;
     grid-template-rows: minmax(0, 1fr);
-    block-size: 100dvh;
+    block-size: 100%;
+    block-size: var(--vv-height, 100dvh);
     overflow: hidden;
     font:
       0.9375rem/1.6 system-ui,
@@ -1967,7 +2047,7 @@ import "@/client/markdown/prose.css";
   }
 
   .top-controls {
-    position: fixed;
+    position: absolute;
     inset-block-start: 0.75rem;
     inset-inline-end: clamp(0.75rem, 2vw, 1.25rem);
     z-index: 2;
@@ -2479,6 +2559,7 @@ import "@/client/markdown/prose.css";
   @container chat-main (inline-size < 65rem) {
     .messages-viewport {
       padding-block-start: 3.5rem;
+      scroll-padding-block-start: 3.5rem;
     }
   }
   .messages-inner {
@@ -3067,7 +3148,7 @@ import "@/client/markdown/prose.css";
 
   .composer {
     flex: none;
-    padding: 0.5rem clamp(0.85rem, 3vw, 2rem) 1.25rem;
+    padding: 0.5rem clamp(0.85rem, 3vw, 2rem) max(1.25rem, env(safe-area-inset-bottom, 0px));
     background: var(--bg);
   }
   .composer-box {
@@ -3348,7 +3429,7 @@ import "@/client/markdown/prose.css";
   @media (max-width: 48rem) {
     .sidebar-toggle {
       display: grid;
-      position: fixed;
+      position: absolute;
       inset-block-start: 0.75rem;
       inset-inline-start: clamp(0.75rem, 2vw, 1.25rem);
       z-index: 2;
@@ -3358,7 +3439,7 @@ import "@/client/markdown/prose.css";
       grid-template-columns: minmax(0, 1fr);
     }
     .sidebar {
-      position: fixed;
+      position: absolute;
       inset-block: 0;
       inset-inline-start: 0;
       z-index: 4;
@@ -3371,7 +3452,7 @@ import "@/client/markdown/prose.css";
       transform: translateX(0);
     }
     .sidebar-backdrop {
-      position: fixed;
+      position: absolute;
       inset: 0;
       z-index: 3;
       background: oklch(0.15 0.01 65 / 0.35);
@@ -3381,6 +3462,12 @@ import "@/client/markdown/prose.css";
     }
     .banner {
       padding-inline: 3.5rem;
+    }
+    .composer {
+      padding-block-end: max(0.75rem, env(safe-area-inset-bottom, 0px));
+    }
+    .composer-box textarea {
+      font-size: 1rem;
     }
     .model-select {
       max-inline-size: 10.5rem;
