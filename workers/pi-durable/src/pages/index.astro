@@ -184,6 +184,25 @@ import Layout from "@/layouts/Layout.astro";
               <label for="cred-provider">模型提供商</label>
               <select id="cred-provider" name="provider" required></select>
             </div>
+            <fieldset class="auth-mode-fieldset" data-create-auth-mode-field hidden>
+              <legend>认证方式</legend>
+              <div class="auth-mode-options">
+                <span class="auth-mode-option">
+                  <input
+                    id="cred-auth-api-key"
+                    type="radio"
+                    name="authType"
+                    value="api_key"
+                    checked
+                  />
+                  <label for="cred-auth-api-key">API Key</label>
+                </span>
+                <span class="auth-mode-option">
+                  <input id="cred-auth-oauth" type="radio" name="authType" value="oauth" />
+                  <label for="cred-auth-oauth">Sign in with ChatGPT</label>
+                </span>
+              </div>
+            </fieldset>
             <div class="field" data-create-api-key-field>
               <label for="cred-key">API Key</label>
               <input
@@ -196,33 +215,41 @@ import Layout from "@/layouts/Layout.astro";
                 required
               />
             </div>
-            <div class="device-section" data-create-device-section hidden>
-              <p class="field-hint">使用 ChatGPT Plus / Pro 订阅账号通过设备码完成独立授权。</p>
-              <div class="device-panel" data-create-device-panel hidden>
-                <div class="device-code-row">
-                  <code id="create-device-code" class="device-code" data-create-device-code></code>
-                  <span class="copy-control">
-                    <button
-                      type="button"
-                      class="copy-btn"
-                      command="--copy"
-                      commandfor="create-device-code"
-                    >
-                      复制授权码
-                    </button>
-                    <span class="copy-tip" role="status"></span>
-                  </span>
-                </div>
+            <div class="oauth-section" data-create-oauth-section hidden>
+              <p class="field-hint">使用 ChatGPT Plus / Pro 订阅账号授权。</p>
+              <div class="oauth-panel" data-create-oauth-panel>
                 <a
                   class="button-link primary"
-                  data-create-device-link
-                  href="https://auth.openai.com/codex/device"
+                  data-create-oauth-link
+                  href="#"
                   target="_blank"
                   rel="noopener noreferrer"
+                  hidden
                 >
-                  前往 OpenAI 输入授权码 ↗
+                  Continue with ChatGPT ↗
                 </a>
-                <p class="device-status" data-create-device-status role="status"></p>
+                <p
+                  id="create-oauth-callback-hint"
+                  class="oauth-status"
+                  data-create-oauth-status
+                  role="status"
+                >
+                  正在生成授权链接…
+                </p>
+                <div class="field">
+                  <label for="create-oauth-callback">回调 URL</label>
+                  <input
+                    id="create-oauth-callback"
+                    name="callbackUrl"
+                    type="url"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    placeholder="http://127.0.0.1:1455/auth/callback?code=..."
+                    aria-describedby="create-oauth-callback-hint"
+                  />
+                </div>
               </div>
             </div>
             <p class="dialog-error" data-create-cred-error role="alert" hidden></p>
@@ -255,7 +282,7 @@ import Layout from "@/layouts/Layout.astro";
               <label for="edit-cred-name">备注名称</label>
               <input id="edit-cred-name" name="name" type="text" maxlength="100" required />
             </div>
-            <div class="field" data-edit-api-key-field>
+            <div class="field">
               <label for="edit-cred-key">新的 API Key（留空则保持不变）</label>
               <input
                 id="edit-cred-key"
@@ -265,42 +292,6 @@ import Layout from "@/layouts/Layout.astro";
                 placeholder="输入新 Key 以轮换"
                 maxlength="512"
               />
-            </div>
-            <div class="device-section" data-edit-oauth-section hidden>
-              <div class="device-reauth-head">
-                <p class="field-hint">
-                  若 ChatGPT 授权已过期或失效，可通过设备码重新授权并保留已有项目绑定。
-                </p>
-                <button type="button" data-action="reauth-openai-codex">
-                  重新授权
-                </button>
-              </div>
-              <div class="device-panel" data-edit-device-panel hidden>
-                <div class="device-code-row">
-                  <code id="edit-device-code" class="device-code" data-edit-device-code></code>
-                  <span class="copy-control">
-                    <button
-                      type="button"
-                      class="copy-btn"
-                      command="--copy"
-                      commandfor="edit-device-code"
-                    >
-                      复制授权码
-                    </button>
-                    <span class="copy-tip" role="status"></span>
-                  </span>
-                </div>
-                <a
-                  class="button-link primary"
-                  data-edit-device-link
-                  href="https://auth.openai.com/codex/device"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  前往 OpenAI 输入授权码 ↗
-                </a>
-                <p class="device-status" data-edit-device-status role="status"></p>
-              </div>
             </div>
             <p class="dialog-error" data-edit-error role="alert" hidden></p>
             <div class="dialog-actions">
@@ -360,90 +351,15 @@ import Layout from "@/layouts/Layout.astro";
   } from "@/client/api.ts";
   import { AUTH_ORIGIN, formatDateTime, parseAvatarUrl } from "@/client/config.ts";
 
-  interface CopyCommandEvent extends Event {
-    readonly command: string;
-    readonly source: Element | null;
-  }
-
-  const copyTimers = new WeakMap<HTMLButtonElement, number>();
-  let lastCopyAnnouncement = "";
-
-  function reportCopyResult(button: HTMLButtonElement, ok: boolean) {
-    const tip = button.nextElementSibling;
-    const prevTimer = copyTimers.get(button);
-    if (prevTimer !== undefined) window.clearTimeout(prevTimer);
-
-    button.removeAttribute("data-copied");
-    button.removeAttribute("data-failed");
-
-    let message = ok ? "已复制" : "复制失败";
-    if (message === lastCopyAnnouncement) message += "\u00A0";
-    lastCopyAnnouncement = message;
-
-    if (tip instanceof HTMLElement) tip.textContent = "";
-    void button.offsetWidth;
-    button.setAttribute(ok ? "data-copied" : "data-failed", "");
-    requestAnimationFrame(() => {
-      if (tip instanceof HTMLElement) tip.textContent = message;
-    });
-    copyTimers.set(
-      button,
-      window.setTimeout(() => {
-        button.removeAttribute("data-copied");
-        button.removeAttribute("data-failed");
-        if (tip instanceof HTMLElement) tip.textContent = "";
-      }, 2000),
-    );
-  }
-
-  async function copyTargetText(button: HTMLButtonElement, target: HTMLElement) {
-    const text = target.matches("input, textarea")
-      ? (target as HTMLInputElement | HTMLTextAreaElement).value
-      : target.innerText.trim();
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      reportCopyResult(button, true);
-    } catch {
-      reportCopyResult(button, false);
-    }
-  }
-
-  function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new DOMException("Aborted", "AbortError"));
-        return;
-      }
-      const timer = window.setTimeout(() => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      }, ms);
-      const onAbort = () => {
-        window.clearTimeout(timer);
-        reject(new DOMException("Aborted", "AbortError"));
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-
-  interface DeviceFlowElements {
-    readonly panel: HTMLElement | null;
-    readonly code: HTMLElement | null;
-    readonly link: HTMLAnchorElement | null;
-    readonly status: HTMLElement | null;
-    readonly error: HTMLElement | null;
-    readonly triggerButton: HTMLButtonElement | null;
-  }
-
   class WorkspaceHome extends HTMLElement {
     #controller?: AbortController;
-    #deviceAbort: AbortController | undefined;
+    #oauthAbort: AbortController | undefined;
     #providers: readonly ProviderCatalogItem[] = [];
     #credentials: UserCredential[] = [];
     #projects: ProjectListItem[] = [];
     #editingCredentialId: string | null = null;
     #deletingCredentialId: string | null = null;
+    #createOAuthReady = false;
 
     get #globalStatus() {
       return document.querySelector<HTMLElement>("[data-global-status]");
@@ -469,14 +385,23 @@ import Layout from "@/layouts/Layout.astro";
     get #providerSelect() {
       return this.querySelector("#cred-provider") as HTMLSelectElement | null;
     }
+    get #createAuthModeField() {
+      return this.querySelector<HTMLFieldSetElement>("[data-create-auth-mode-field]");
+    }
+    get #createApiKeyRadio() {
+      return this.querySelector<HTMLInputElement>("#cred-auth-api-key");
+    }
+    get #createOAuthRadio() {
+      return this.querySelector<HTMLInputElement>("#cred-auth-oauth");
+    }
     get #createApiKeyField() {
       return this.querySelector<HTMLElement>("[data-create-api-key-field]");
     }
     get #createApiKeyInput() {
       return this.querySelector<HTMLInputElement>("#cred-key");
     }
-    get #createDeviceSection() {
-      return this.querySelector<HTMLElement>("[data-create-device-section]");
+    get #createOAuthSection() {
+      return this.querySelector<HTMLElement>("[data-create-oauth-section]");
     }
     get #createCredSubmit() {
       return this.querySelector<HTMLButtonElement>("[data-create-cred-submit]");
@@ -499,17 +424,20 @@ import Layout from "@/layouts/Layout.astro";
     get #createCredentialError() {
       return this.querySelector<HTMLElement>("[data-create-cred-error]");
     }
+    get #createOAuthLink() {
+      return this.querySelector<HTMLAnchorElement>("[data-create-oauth-link]");
+    }
+    get #createOAuthStatus() {
+      return this.querySelector<HTMLElement>("[data-create-oauth-status]");
+    }
+    get #createOAuthCallbackInput() {
+      return this.querySelector<HTMLInputElement>("#create-oauth-callback");
+    }
     get #editDialog() {
       return this.querySelector<HTMLDialogElement>("[data-edit-credential-dialog]");
     }
     get #editForm() {
       return this.querySelector<HTMLFormElement>("[data-edit-credential-form]");
-    }
-    get #editApiKeyField() {
-      return this.querySelector<HTMLElement>("[data-edit-api-key-field]");
-    }
-    get #editOAuthSection() {
-      return this.querySelector<HTMLElement>("[data-edit-oauth-section]");
     }
     get #editError() {
       return this.querySelector<HTMLElement>("[data-edit-error]");
@@ -521,65 +449,10 @@ import Layout from "@/layouts/Layout.astro";
       return this.querySelector<HTMLElement>("[data-delete-cred-copy]");
     }
 
-    #createDeviceElements(): DeviceFlowElements {
-      return {
-        panel: this.querySelector<HTMLElement>("[data-create-device-panel]"),
-        code: this.querySelector<HTMLElement>("[data-create-device-code]"),
-        link: this.querySelector<HTMLAnchorElement>("[data-create-device-link]"),
-        status: this.querySelector<HTMLElement>("[data-create-device-status]"),
-        error: this.#createCredentialError,
-        triggerButton: this.#createCredSubmit,
-      };
-    }
-
-    #editDeviceElements(): DeviceFlowElements {
-      return {
-        panel: this.querySelector<HTMLElement>("[data-edit-device-panel]"),
-        code: this.querySelector<HTMLElement>("[data-edit-device-code]"),
-        link: this.querySelector<HTMLAnchorElement>("[data-edit-device-link]"),
-        status: this.querySelector<HTMLElement>("[data-edit-device-status]"),
-        error: this.#editError,
-        triggerButton: this.querySelector<HTMLButtonElement>(
-          'button[data-action="reauth-openai-codex"]',
-        ),
-      };
-    }
-
     connectedCallback() {
       this.#controller?.abort();
       this.#controller = new AbortController();
       const { signal } = this.#controller;
-
-      if ("CommandEvent" in window) {
-        document.addEventListener(
-          "command",
-          (event) => {
-            const cmdEvent = event as CopyCommandEvent;
-            if (
-              cmdEvent.command === "--copy" &&
-              cmdEvent.source instanceof HTMLButtonElement &&
-              cmdEvent.target instanceof HTMLElement &&
-              this.contains(cmdEvent.source)
-            ) {
-              void copyTargetText(cmdEvent.source, cmdEvent.target);
-            }
-          },
-          { capture: true, signal },
-        );
-      } else {
-        this.addEventListener(
-          "click",
-          (event) => {
-            if (event.defaultPrevented || !(event.target instanceof Element)) return;
-            const button = event.target.closest<HTMLButtonElement>('button[command="--copy"]');
-            if (!button) return;
-            const targetId = button.getAttribute("commandfor");
-            const target = targetId ? document.getElementById(targetId) : null;
-            if (target) void copyTargetText(button, target);
-          },
-          { signal },
-        );
-      }
 
       this.#createProjectForm?.addEventListener(
         "submit",
@@ -594,7 +467,15 @@ import Layout from "@/layouts/Layout.astro";
       this.#providerSelect?.addEventListener(
         "change",
         () => {
-          this.#abortDeviceFlow();
+          this.#abortOAuthFlow();
+          this.#syncCreateCredentialMode();
+        },
+        { signal },
+      );
+      this.#createAuthModeField?.addEventListener(
+        "change",
+        () => {
+          this.#abortOAuthFlow();
           this.#syncCreateCredentialMode();
         },
         { signal },
@@ -616,8 +497,10 @@ import Layout from "@/layouts/Layout.astro";
         "toggle",
         (event) => {
           if ((event as ToggleEvent).newState === "closed") {
-            this.#abortDeviceFlow();
-            this.#resetDevicePanel(this.#createDeviceElements());
+            this.#abortOAuthFlow();
+            this.#createOAuthReady = false;
+            this.#resetCreateOAuthPanel();
+            if (this.#createApiKeyRadio) this.#createApiKeyRadio.checked = true;
             this.#syncCreateCredentialMode();
             return;
           }
@@ -625,7 +508,8 @@ import Layout from "@/layouts/Layout.astro";
             this.#createCredentialError.hidden = true;
             this.#createCredentialError.textContent = "";
           }
-          this.#resetDevicePanel(this.#createDeviceElements());
+          this.#createOAuthReady = false;
+          this.#resetCreateOAuthPanel();
           this.#syncCreateCredentialMode();
           this.#createCredentialForm?.querySelector<HTMLInputElement>("#cred-name")?.focus();
         },
@@ -638,8 +522,6 @@ import Layout from "@/layouts/Layout.astro";
         "toggle",
         (event) => {
           if ((event as ToggleEvent).newState === "closed") {
-            this.#abortDeviceFlow();
-            this.#resetDevicePanel(this.#editDeviceElements());
             this.#editingCredentialId = null;
           }
         },
@@ -660,20 +542,25 @@ import Layout from "@/layouts/Layout.astro";
     }
 
     disconnectedCallback() {
-      this.#abortDeviceFlow();
+      this.#abortOAuthFlow();
       this.#controller?.abort();
     }
 
-    #abortDeviceFlow() {
-      this.#deviceAbort?.abort();
-      this.#deviceAbort = undefined;
+    #abortOAuthFlow() {
+      this.#oauthAbort?.abort();
+      this.#oauthAbort = undefined;
     }
 
-    #resetDevicePanel(elements: DeviceFlowElements) {
-      if (elements.panel) elements.panel.hidden = true;
-      if (elements.code) elements.code.textContent = "";
-      if (elements.status) elements.status.textContent = "";
-      if (elements.triggerButton) elements.triggerButton.disabled = false;
+    #resetCreateOAuthPanel() {
+      if (this.#createOAuthLink) {
+        this.#createOAuthLink.href = "#";
+        this.#createOAuthLink.hidden = true;
+      }
+      if (this.#createOAuthStatus) this.#createOAuthStatus.textContent = "";
+      if (this.#createOAuthCallbackInput) {
+        this.#createOAuthCallbackInput.value = "";
+        this.#createOAuthCallbackInput.required = false;
+      }
     }
 
     #selectedProvider(): ProviderCatalogItem | undefined {
@@ -681,24 +568,99 @@ import Layout from "@/layouts/Layout.astro";
       return this.#providers.find((provider) => provider.id === id);
     }
 
+    #isCreateOAuthSelected(): boolean {
+      const authTypes = this.#selectedProvider()?.authTypes ?? [];
+      if (!authTypes.includes("oauth")) return false;
+      if (!authTypes.includes("api_key")) return true;
+      return this.#createOAuthRadio?.checked ?? false;
+    }
+
     #syncCreateCredentialMode() {
-      const isOAuth = this.#selectedProvider()?.authType === "oauth";
+      const authTypes = this.#selectedProvider()?.authTypes ?? [];
+      const supportsBoth = authTypes.includes("api_key") && authTypes.includes("oauth");
+      if (this.#createAuthModeField) {
+        this.#createAuthModeField.hidden = !supportsBoth;
+      }
+      if (!supportsBoth && this.#createApiKeyRadio) {
+        this.#createApiKeyRadio.checked = authTypes.includes("api_key");
+      }
+
+      const isOAuth = this.#isCreateOAuthSelected();
+
       if (this.#createApiKeyField) this.#createApiKeyField.hidden = isOAuth;
       if (this.#createApiKeyInput) {
         this.#createApiKeyInput.required = !isOAuth;
         if (isOAuth) this.#createApiKeyInput.value = "";
       }
-      if (this.#createDeviceSection) this.#createDeviceSection.hidden = !isOAuth;
+      if (this.#createOAuthSection) this.#createOAuthSection.hidden = !isOAuth;
+      if (this.#createOAuthCallbackInput) {
+        this.#createOAuthCallbackInput.required = isOAuth;
+      }
       if (!isOAuth) {
-        this.#resetDevicePanel(this.#createDeviceElements());
+        this.#createOAuthReady = false;
+        this.#resetCreateOAuthPanel();
+      } else if (
+        this.#createCredentialDialog?.matches(":popover-open") &&
+        !this.#createOAuthReady
+      ) {
+        void this.#startChatGPTOAuthFlow();
       }
       if (this.#createCredSubmit) {
         this.#createCredSubmit.disabled = false;
-        this.#createCredSubmit.textContent = isOAuth ? "获取授权码" : "保存凭证";
+        this.#createCredSubmit.textContent = isOAuth ? "完成授权并保存" : "保存凭证";
       }
       if (this.#createCredentialError) {
         this.#createCredentialError.hidden = true;
         this.#createCredentialError.textContent = "";
+      }
+    }
+
+    async #startChatGPTOAuthFlow() {
+      this.#abortOAuthFlow();
+      const flowController = new AbortController();
+      this.#oauthAbort = flowController;
+      const { signal } = flowController;
+
+      if (this.#createCredentialError) {
+        this.#createCredentialError.hidden = true;
+        this.#createCredentialError.textContent = "";
+      }
+      if (this.#createOAuthLink) {
+        this.#createOAuthLink.href = "#";
+        this.#createOAuthLink.hidden = true;
+      }
+      if (this.#createOAuthStatus) {
+        this.#createOAuthStatus.textContent = "正在生成授权链接…";
+      }
+
+      try {
+        const started = await apiClient.startOpenAIChatGPTAuth(signal);
+        if (signal.aborted) return;
+
+        if (this.#createOAuthLink) {
+          this.#createOAuthLink.href = started.authorizationUrl;
+          this.#createOAuthLink.hidden = false;
+        }
+        if (this.#createOAuthStatus) {
+          this.#createOAuthStatus.textContent = `点击上方按钮完成 ChatGPT 授权后，请复制地址栏中的完整 URL 粘贴到下方。`;
+        }
+        this.#createOAuthReady = true;
+      } catch (error) {
+        if (
+          signal.aborted ||
+          error instanceof UnauthorizedError ||
+          (error instanceof DOMException && error.name === "AbortError")
+        ) {
+          return;
+        }
+        if (this.#createOAuthStatus) this.#createOAuthStatus.textContent = "";
+        if (this.#createCredentialError) {
+          this.#createCredentialError.textContent =
+            error instanceof ApiError || error instanceof Error
+              ? error.message
+              : "生成 ChatGPT 授权链接失败，请重试。";
+          this.#createCredentialError.hidden = false;
+        }
       }
     }
 
@@ -791,8 +753,7 @@ import Layout from "@/layouts/Layout.astro";
       const options = this.#providers.map((provider) => {
         const option = document.createElement("option");
         option.value = provider.id;
-        option.textContent =
-          provider.authType === "oauth" ? `${provider.name} (ChatGPT 订阅)` : provider.name;
+        option.textContent = provider.name;
         return option;
       });
       select.replaceChildren(...options);
@@ -862,7 +823,13 @@ import Layout from "@/layouts/Layout.astro";
         if (metaEl) {
           metaEl.textContent = `${cred.hint} · 更新于 ${formatDateTime(cred.updatedAt)}`;
         }
-        if (editBtn) editBtn.dataset.credentialId = cred.id;
+        if (editBtn) {
+          if (cred.authType === "oauth") {
+            editBtn.remove();
+          } else {
+            editBtn.dataset.credentialId = cred.id;
+          }
+        }
         if (deleteBtn) deleteBtn.dataset.credentialId = cred.id;
         return fragment;
       });
@@ -917,28 +884,49 @@ import Layout from "@/layouts/Layout.astro";
       const provider = String(formData.get("provider") ?? "");
       if (!name || !provider) return;
 
-      if (this.#selectedProvider()?.authType === "oauth") {
-        await this.#runOpenAICodexDeviceFlow({
-          elements: this.#createDeviceElements(),
-          idleLabel: "重新获取授权码",
-          busyLabel: "等待授权中…",
-          name,
-          onComplete: (credential) => {
-            this.#credentials = [credential, ...this.#credentials];
-            form.reset();
-            this.#renderCredentials();
-            this.#createCredentialDialog?.hidePopover();
-          },
-        });
+      const button = this.#createCredSubmit;
+      if (this.#createCredentialError) {
+        this.#createCredentialError.hidden = true;
+        this.#createCredentialError.textContent = "";
+      }
+
+      if (this.#isCreateOAuthSelected()) {
+        const callbackUrl = String(formData.get("callbackUrl") ?? "").trim();
+        if (!callbackUrl) return;
+        if (button) {
+          button.disabled = true;
+          button.textContent = "正在验证授权…";
+        }
+        try {
+          const { credential } = await apiClient.completeOpenAIChatGPTAuth({
+            callbackUrl,
+            name,
+          });
+          this.#credentials = [credential, ...this.#credentials];
+          this.#createOAuthReady = false;
+          form.reset();
+          this.#renderCredentials();
+          this.#createCredentialDialog?.hidePopover();
+        } catch (error) {
+          if (error instanceof UnauthorizedError) return;
+          if (this.#createCredentialError) {
+            this.#createCredentialError.textContent =
+              error instanceof ApiError ? error.message : "完成 ChatGPT 授权失败，请重试。";
+            this.#createCredentialError.hidden = false;
+          }
+        } finally {
+          if (button) {
+            button.disabled = false;
+            button.textContent = "完成授权并保存";
+          }
+        }
         return;
       }
 
       const apiKey = String(formData.get("apiKey") ?? "").trim();
       if (!apiKey) return;
 
-      const button = this.#createCredSubmit;
       if (button) button.disabled = true;
-      if (this.#createCredentialError) this.#createCredentialError.hidden = true;
 
       try {
         const { credential } = await apiClient.createCredential({
@@ -962,99 +950,6 @@ import Layout from "@/layouts/Layout.astro";
       }
     }
 
-    async #runOpenAICodexDeviceFlow(options: {
-      readonly elements: DeviceFlowElements;
-      readonly idleLabel: string;
-      readonly busyLabel: string;
-      readonly name?: string;
-      readonly credentialId?: string;
-      readonly onComplete: (credential: UserCredential) => void;
-    }) {
-      this.#abortDeviceFlow();
-      const flowController = new AbortController();
-      this.#deviceAbort = flowController;
-      const { signal } = flowController;
-      const { elements, idleLabel, busyLabel } = options;
-
-      if (elements.error) {
-        elements.error.hidden = true;
-        elements.error.textContent = "";
-      }
-      if (elements.triggerButton) {
-        elements.triggerButton.disabled = true;
-        elements.triggerButton.textContent = "正在获取授权码…";
-      }
-
-      try {
-        const started = await apiClient.startOpenAICodexDeviceAuth(signal);
-        if (signal.aborted) return;
-
-        if (elements.code) elements.code.textContent = started.userCode;
-        if (elements.link) elements.link.href = started.verificationUri;
-        if (elements.panel) elements.panel.hidden = false;
-        if (elements.status) {
-          elements.status.textContent = "请打开 OpenAI 页面输入上方授权码，完成后将自动保存…";
-        }
-        if (elements.triggerButton) {
-          elements.triggerButton.textContent = busyLabel;
-        }
-
-        const deadline = Date.now() + started.expiresInSeconds * 1000;
-        let intervalMs = Math.max(3, started.intervalSeconds) * 1000;
-
-        while (!signal.aborted && Date.now() < deadline) {
-          await sleepWithSignal(intervalMs, signal);
-          const result = await apiClient.pollOpenAICodexDeviceAuth(
-            {
-              deviceAuthId: started.deviceAuthId,
-              userCode: started.userCode,
-              ...(options.name === undefined ? {} : { name: options.name }),
-              ...(options.credentialId === undefined ? {} : { credentialId: options.credentialId }),
-            },
-            signal,
-          );
-          if (signal.aborted) return;
-
-          if (result.status === "complete") {
-            this.#abortDeviceFlow();
-            options.onComplete(result.credential);
-            return;
-          }
-          if (result.status === "slow_down") {
-            intervalMs = Math.min(intervalMs + 5_000, 30_000);
-            continue;
-          }
-          if (result.status === "failed") {
-            throw new Error(result.message);
-          }
-        }
-
-        if (!signal.aborted) {
-          throw new Error("授权码已过期，请重新获取。");
-        }
-      } catch (error) {
-        if (
-          signal.aborted ||
-          error instanceof UnauthorizedError ||
-          (error instanceof DOMException && error.name === "AbortError")
-        ) {
-          return;
-        }
-        if (elements.status) elements.status.textContent = "";
-        if (elements.error) {
-          elements.error.textContent =
-            error instanceof ApiError || error instanceof Error
-              ? error.message
-              : "设备码授权失败，请重试。";
-          elements.error.hidden = false;
-        }
-        if (elements.triggerButton) {
-          elements.triggerButton.disabled = false;
-          elements.triggerButton.textContent = idleLabel;
-        }
-      }
-    }
-
     async #onClick(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLButtonElement>("button[data-action]");
@@ -1064,48 +959,18 @@ import Layout from "@/layouts/Layout.astro";
         case "edit-credential": {
           const id = button.dataset.credentialId;
           const cred = this.#credentials.find((item) => item.id === id);
-          if (!cred || !this.#editDialog || !this.#editForm) return;
-          this.#abortDeviceFlow();
-          this.#resetDevicePanel(this.#editDeviceElements());
+          if (!cred || cred.authType === "oauth" || !this.#editDialog || !this.#editForm) return;
           this.#editingCredentialId = cred.id;
-          const isOAuth = cred.authType === "oauth";
           const nameInput = this.#editForm.querySelector<HTMLInputElement>("#edit-cred-name");
           const keyInput = this.#editForm.querySelector<HTMLInputElement>("#edit-cred-key");
           if (nameInput) nameInput.value = cred.name;
           if (keyInput) keyInput.value = "";
-          if (this.#editApiKeyField) this.#editApiKeyField.hidden = isOAuth;
-          if (this.#editOAuthSection) this.#editOAuthSection.hidden = !isOAuth;
-          const reauthBtn = this.#editDeviceElements().triggerButton;
-          if (reauthBtn) {
-            reauthBtn.disabled = false;
-            reauthBtn.textContent = "重新授权";
-          }
           if (this.#editError) {
             this.#editError.hidden = true;
             this.#editError.textContent = "";
           }
           this.#editDialog.showPopover();
           nameInput?.focus();
-          break;
-        }
-        case "reauth-openai-codex": {
-          const id = this.#editingCredentialId;
-          if (!id || !this.#editForm) return;
-          const rawName = String(new FormData(this.#editForm).get("name") ?? "").trim();
-          await this.#runOpenAICodexDeviceFlow({
-            elements: this.#editDeviceElements(),
-            idleLabel: "重新授权",
-            busyLabel: "等待授权中…",
-            ...(rawName.length > 0 ? { name: rawName } : {}),
-            credentialId: id,
-            onComplete: (credential) => {
-              this.#credentials = this.#credentials.map((item) =>
-                item.id === id ? credential : item,
-              );
-              this.#renderCredentials();
-              this.#editDialog?.hidePopover();
-            },
-          });
           break;
         }
         case "delete-credential": {
@@ -1149,16 +1014,17 @@ import Layout from "@/layouts/Layout.astro";
       const form = this.#editForm;
       if (!id || !form) return;
 
-      const cred = this.#credentials.find((item) => item.id === id);
-      const isOAuth = cred?.authType === "oauth";
       const formData = new FormData(form);
       const name = String(formData.get("name") ?? "").trim();
-      const apiKey = isOAuth ? "" : String(formData.get("apiKey") ?? "").trim();
+      const apiKey = String(formData.get("apiKey") ?? "").trim();
       if (!name) return;
 
       const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
       if (submitBtn) submitBtn.disabled = true;
-      if (this.#editError) this.#editError.hidden = true;
+      if (this.#editError) {
+        this.#editError.hidden = true;
+        this.#editError.textContent = "";
+      }
 
       try {
         const payload = apiKey.length > 0 ? { name, apiKey } : { name };
@@ -1368,8 +1234,10 @@ import Layout from "@/layouts/Layout.astro";
     gap: 0.3rem;
   }
   .field[hidden],
-  .device-section[hidden],
-  .device-panel[hidden] {
+  .auth-mode-fieldset[hidden],
+  .oauth-section[hidden],
+  .oauth-panel[hidden],
+  .button-link[hidden] {
     display: none;
   }
   .field label {
@@ -1381,20 +1249,84 @@ import Layout from "@/layouts/Layout.astro";
     font-size: 0.82rem;
     color: var(--fg-muted);
   }
-  .device-section {
+  .auth-mode-fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
     display: grid;
-    gap: 0.7rem;
+    gap: 0.3rem;
   }
-  .device-reauth-head {
-    display: flex;
+  .auth-mode-fieldset legend {
+    padding: 0;
+    font-size: 0.82rem;
+    font-weight: 550;
+    color: var(--fg-muted);
+  }
+  .auth-mode-options {
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    block-size: 2.3rem;
+    gap: 0.18rem;
+    padding: 0.18rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-input);
+    transition:
+      border-color var(--theme-transition, 0s),
+      background-color var(--theme-transition, 0s);
+  }
+  .auth-mode-option {
+    position: relative;
+    display: grid;
+    min-block-size: 0;
+  }
+  .auth-mode-option input[type="radio"] {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    white-space: nowrap;
+  }
+  .auth-mode-option label {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
+    justify-content: center;
+    block-size: 100%;
+    padding: 0 0.65rem;
+    border-radius: 0.3rem;
+    color: var(--fg-muted);
+    font-size: 0.84rem;
+    font-weight: 500;
+    line-height: 1;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background-color var(--theme-transition, 0s),
+      color var(--theme-transition, 0s);
   }
-  .device-reauth-head > button {
-    flex: none;
+  .auth-mode-option label:hover {
+    color: var(--fg);
   }
-  .device-panel {
+  .auth-mode-option input[type="radio"]:checked + label {
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .auth-mode-option input[type="radio"]:focus-visible + label {
+    outline: 2px solid var(--ring);
+    outline-offset: -1px;
+  }
+  .oauth-section {
+    display: grid;
+    gap: 0.65rem;
+  }
+  .oauth-panel {
     display: grid;
     gap: 0.7rem;
     padding: 0.85rem;
@@ -1402,77 +1334,18 @@ import Layout from "@/layouts/Layout.astro";
     border-radius: 0.55rem;
     background: var(--surface-subtle);
   }
-  .device-code-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.65rem;
-    flex-wrap: wrap;
-  }
-  .device-code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 1.25rem;
-    font-weight: 650;
-    letter-spacing: 0.14em;
-    color: var(--fg);
-  }
-  .copy-control {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .copy-btn {
-    min-inline-size: 1.5rem;
-    min-block-size: 2.05rem;
-  }
-  .copy-btn[data-copied] {
-    border-color: var(--success-fg);
-    color: var(--success-fg);
-  }
-  .copy-btn[data-failed] {
-    border-color: var(--danger-fg);
-    color: var(--danger-fg);
-  }
-  .copy-tip {
-    position: absolute;
-    inset-block-end: calc(100% + 0.35rem);
-    inset-inline-end: 0;
-    padding: 0.15rem 0.45rem;
-    border-radius: 0.35rem;
-    background: var(--fg);
-    color: var(--bg);
-    font-size: 0.74rem;
-    white-space: nowrap;
-    pointer-events: none;
-    opacity: 0;
-    transform: translateY(2px);
-    transition:
-      opacity 0.15s ease,
-      transform 0.15s ease;
-  }
-  .copy-btn[data-copied] + .copy-tip,
-  .copy-btn[data-failed] + .copy-tip {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .copy-tip {
-      transform: none;
-      transition: opacity 0.15s ease;
-    }
-  }
   .button-link {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.35rem;
-    min-block-size: 2.15rem;
-    padding: 0.35rem 0.8rem;
+    min-block-size: 2rem;
+    padding: 0.3rem 0.78rem;
     border: 1px solid transparent;
     border-radius: 0.42rem;
     background: var(--accent);
     color: var(--accent-on);
-    font-size: 0.84rem;
+    font-size: 0.83rem;
     font-weight: 550;
     text-decoration: none;
     transition: background-color var(--theme-transition, 0s);
@@ -1484,11 +1357,11 @@ import Layout from "@/layouts/Layout.astro";
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
-  .device-status {
+  .oauth-status {
     font-size: 0.8rem;
     color: var(--fg-muted);
   }
-  input,
+  input:not([type="radio"]),
   select {
     box-sizing: border-box;
     inline-size: 100%;
@@ -1504,7 +1377,7 @@ import Layout from "@/layouts/Layout.astro";
       border-color var(--theme-transition, 0s),
       background-color var(--theme-transition, 0s);
   }
-  input:focus-visible,
+  input:not([type="radio"]):focus-visible,
   select:focus-visible {
     border-color: var(--ring);
     outline: 1px solid var(--ring);

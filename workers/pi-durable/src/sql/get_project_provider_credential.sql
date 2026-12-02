@@ -5,6 +5,7 @@ select
   uc."oauth_access",
   uc."oauth_refresh",
   uc."oauth_expires",
+  uc."oauth_client_id",
   uc."oauth_account_id"
 from "project_credential" pc
 join "user_credential" uc on uc."id" = pc."credential_id"

@@ -40,16 +40,16 @@ export type CreateCredentialInput = InferRequestType<typeof rpc.api.credentials.
 export type UpdateCredentialInput = InferRequestType<
   (typeof rpc.api.credentials)[":credentialId"]["$patch"]
 >["json"];
-export type OpenAICodexDeviceStart = InferResponseType<
-  (typeof rpc.api.credentials)["openai-codex"]["device"]["start"]["$post"],
+export type OpenAIChatGPTAuthStart = InferResponseType<
+  (typeof rpc.api.credentials)["openai"]["chatgpt"]["start"]["$post"],
   200
 >;
-export type OpenAICodexDevicePollInput = InferRequestType<
-  (typeof rpc.api.credentials)["openai-codex"]["device"]["poll"]["$post"]
+export type OpenAIChatGPTAuthCompleteInput = InferRequestType<
+  (typeof rpc.api.credentials)["openai"]["chatgpt"]["complete"]["$post"]
 >["json"];
-export type OpenAICodexDevicePollResult = InferResponseType<
-  (typeof rpc.api.credentials)["openai-codex"]["device"]["poll"]["$post"],
-  200
+export type OpenAIChatGPTAuthCompleteResult = InferResponseType<
+  (typeof rpc.api.credentials)["openai"]["chatgpt"]["complete"]["$post"],
+  201
 >;
 export type ProjectListItem = InferResponseType<
   typeof rpc.api.projects.$get,
@@ -122,21 +122,21 @@ export const apiClient = {
     return unwrap(rpc.api.credentials.$post({ json }));
   },
 
-  startOpenAICodexDeviceAuth(signal?: AbortSignal): Promise<OpenAICodexDeviceStart> {
+  startOpenAIChatGPTAuth(signal?: AbortSignal): Promise<OpenAIChatGPTAuthStart> {
     return unwrap(
-      rpc.api.credentials["openai-codex"].device.start.$post(
+      rpc.api.credentials.openai.chatgpt.start.$post(
         undefined,
         signal ? { init: { signal } } : undefined,
       ),
     );
   },
 
-  pollOpenAICodexDeviceAuth(
-    json: OpenAICodexDevicePollInput,
+  completeOpenAIChatGPTAuth(
+    json: OpenAIChatGPTAuthCompleteInput,
     signal?: AbortSignal,
-  ): Promise<OpenAICodexDevicePollResult> {
+  ): Promise<OpenAIChatGPTAuthCompleteResult> {
     return unwrap(
-      rpc.api.credentials["openai-codex"].device.poll.$post(
+      rpc.api.credentials.openai.chatgpt.complete.$post(
         { json },
         signal ? { init: { signal } } : undefined,
       ),

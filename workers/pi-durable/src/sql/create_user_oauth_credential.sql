@@ -8,6 +8,8 @@ insert into "user_credential" (
   "oauth_access",
   "oauth_refresh",
   "oauth_expires",
+  "oauth_client_id",
+  "oauth_host_id",
   "oauth_account_id",
   "created_at",
   "updated_at"
@@ -22,6 +24,8 @@ values (
   :oauth_access,
   :oauth_refresh,
   :oauth_expires,
+  :oauth_client_id,
+  :oauth_host_id,
   :oauth_account_id,
   :created_at,
   :updated_at

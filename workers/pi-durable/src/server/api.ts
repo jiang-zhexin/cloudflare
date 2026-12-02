@@ -6,13 +6,17 @@ import * as v from "valibot";
 
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
+import consumeOAuthPendingFlow from "../sql/consume_oauth_pending_flow.sql";
+import createOAuthPendingFlow from "../sql/create_oauth_pending_flow.sql";
 import createProject from "../sql/create_project.sql";
 import createUserCredential from "../sql/create_user_credential.sql";
 import createUserOAuthCredential from "../sql/create_user_oauth_credential.sql";
+import deleteExpiredOAuthPendingFlows from "../sql/delete_expired_oauth_pending_flows.sql";
 import deleteProject from "../sql/delete_project.sql";
 import deleteUserCredential from "../sql/delete_user_credential.sql";
 import getProjectMembership from "../sql/get_project_membership.sql";
 import getUserCredential from "../sql/get_user_credential.sql";
+import getUserOAuthHostId from "../sql/get_user_oauth_host_id.sql";
 import listProjectCredentials from "../sql/list_project_credentials.sql";
 import listProjectMembers from "../sql/list_project_members.sql";
 import listUserCredentials from "../sql/list_user_credentials.sql";
@@ -21,13 +25,15 @@ import removeProjectMember from "../sql/remove_project_member.sql";
 import unbindProjectCredential from "../sql/unbind_project_credential.sql";
 import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
-import updateUserCredentialOAuth from "../sql/update_user_credential_oauth.sql";
 import { formatCredentialHint } from "./credentials.ts";
 import {
-  OPENAI_CODEX_PROVIDER_ID,
-  pollOpenAICodexDeviceAuthOnce,
-  startOpenAICodexDeviceAuth,
-} from "./openai-codex-oauth.ts";
+  buildOpenAIChatGPTAuthorizationStart,
+  createAgentHostId,
+  exchangeOpenAIChatGPTAuthorizationCode,
+  OPENAI_PROVIDER_ID,
+  OpenAIChatGPTCallbackError,
+  parseOpenAIChatGPTCallbackUrl,
+} from "./openai-chatgpt-oauth.ts";
 import { isTrustedOrigin } from "./origins.ts";
 import {
   API_KEY_PROVIDER_IDS,
@@ -66,11 +72,9 @@ const updateCredentialBody = v.object({
   apiKey: v.optional(apiKeySchema),
 });
 
-const pollOpenAICodexDeviceBody = v.object({
-  deviceAuthId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
-  userCode: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64)),
-  name: v.optional(nameSchema),
-  credentialId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
+const completeOpenAIChatGPTBody = v.object({
+  callbackUrl: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4096)),
+  name: nameSchema,
 });
 
 const createProjectBody = v.object({
@@ -186,112 +190,115 @@ const api = baseApp
     });
     return c.json({ credential: formatUserCredential(created) }, 201);
   })
-  .post("/credentials/openai-codex/device/start", async (c) => {
-    try {
-      const device = await startOpenAICodexDeviceAuth(AbortSignal.timeout(15_000));
-      return c.json(device, 200);
-    } catch (error) {
-      return c.json(
-        {
-          error:
-            error instanceof Error ? error.message : "Failed to start OpenAI Codex device login",
-        },
-        502,
-      );
-    }
+  .post("/credentials/openai/chatgpt/start", async (c) => {
+    const { user } = c.get("auth");
+
+    const existingHost = await getUserOAuthHostId.run(c.env.DB, {
+      user_id: user.id,
+      provider: OPENAI_PROVIDER_ID,
+    });
+    const hostId = existingHost?.oauth_host_id ?? createAgentHostId();
+
+    const now = Date.now();
+    await deleteExpiredOAuthPendingFlows.run(c.env.DB, {
+      user_id: user.id,
+      now,
+    });
+
+    const started = await buildOpenAIChatGPTAuthorizationStart(hostId);
+    await createOAuthPendingFlow.run(c.env.DB, {
+      state: started.state,
+      user_id: user.id,
+      provider: OPENAI_PROVIDER_ID,
+      credential_id: null,
+      host_id: started.hostId,
+      code_verifier: started.codeVerifier,
+      nonce: started.nonce,
+      redirect_uri: started.redirectUri,
+      expires_at: started.expiresAt,
+      created_at: now,
+    });
+
+    return c.json(
+      {
+        authorizationUrl: started.authorizationUrl,
+        redirectUri: started.redirectUri,
+        expiresAt: started.expiresAt,
+      },
+      200,
+    );
   })
   .post(
-    "/credentials/openai-codex/device/poll",
-    sValidator("json", pollOpenAICodexDeviceBody),
+    "/credentials/openai/chatgpt/complete",
+    sValidator("json", completeOpenAIChatGPTBody),
     async (c) => {
       const { user } = c.get("auth");
-      const { deviceAuthId, userCode, name, credentialId } = c.req.valid("json");
+      const { callbackUrl, name } = c.req.valid("json");
 
-      if (credentialId !== undefined) {
-        const existing = await getUserCredential.run(c.env.DB, {
-          id: credentialId,
-          user_id: user.id,
-        });
-        if (existing === null) {
-          return c.json({ error: "Credential not found" }, 404);
-        }
-        if (existing.provider !== OPENAI_CODEX_PROVIDER_ID || existing.auth_type !== "oauth") {
-          return c.json({ error: "Only OpenAI Codex OAuth credentials can be re-authorized" }, 400);
-        }
-      } else if (name === undefined) {
-        return c.json({ error: "Provide a name for the new credential" }, 400);
-      }
-
-      let result;
+      let parsed;
       try {
-        result = await pollOpenAICodexDeviceAuthOnce(
-          deviceAuthId,
-          userCode,
-          AbortSignal.timeout(15_000),
-        );
+        parsed = parseOpenAIChatGPTCallbackUrl(callbackUrl);
       } catch (error) {
-        return c.json(
-          {
-            error:
-              error instanceof Error ? error.message : "Failed to poll OpenAI Codex device login",
-          },
-          502,
-        );
+        if (error instanceof OpenAIChatGPTCallbackError) {
+          return c.json({ error: error.message }, 400);
+        }
+        throw error;
       }
 
-      if (result.status === "pending") {
-        return c.json({ status: "pending" as const }, 200);
-      }
-      if (result.status === "slow_down") {
-        return c.json({ status: "slow_down" as const }, 200);
-      }
-      if (result.status === "failed") {
-        return c.json({ status: "failed" as const, message: result.message }, 200);
+      const pending = await consumeOAuthPendingFlow.run(c.env.DB, {
+        state: parsed.state,
+        user_id: user.id,
+        provider: OPENAI_PROVIDER_ID,
+      });
+      if (pending === null) {
+        return c.json({ error: "授权状态无效或已被使用，请重新打开弹窗发起授权。" }, 400);
       }
 
       const now = Date.now();
-      if (credentialId !== undefined) {
-        const updated = await updateUserCredentialOAuth.run(c.env.DB, {
-          id: credentialId,
-          user_id: user.id,
-          name: name ?? null,
-          oauth_access: result.credential.access,
-          oauth_refresh: result.credential.refresh,
-          oauth_expires: result.credential.expires,
-          oauth_account_id: result.credential.accountId,
-          updated_at: now,
+      if (pending.expires_at <= now) {
+        return c.json({ error: "授权链接已过期，请重新打开弹窗发起授权。" }, 400);
+      }
+
+      let oauthCredential;
+      try {
+        oauthCredential = await exchangeOpenAIChatGPTAuthorizationCode({
+          code: parsed.code,
+          codeVerifier: pending.code_verifier,
+          clientId: parsed.clientId,
+          redirectUri: pending.redirect_uri,
+          expectedNonce: pending.nonce,
+          signal: AbortSignal.timeout(15_000),
         });
-        if (updated === null) {
-          return c.json({ error: "Credential not found" }, 404);
+      } catch (error) {
+        if (error instanceof OpenAIChatGPTCallbackError) {
+          return c.json({ error: error.message }, 400);
         }
         return c.json(
           {
-            status: "complete" as const,
-            credential: formatUserCredential(updated),
+            error:
+              error instanceof Error
+                ? error.message
+                : "Failed to complete Sign in with ChatGPT token exchange",
           },
-          200,
+          502,
         );
       }
 
       const created = await createUserOAuthCredential.run(c.env.DB, {
         id: crypto.randomUUID(),
         user_id: user.id,
-        name: name!,
-        provider: OPENAI_CODEX_PROVIDER_ID,
-        oauth_access: result.credential.access,
-        oauth_refresh: result.credential.refresh,
-        oauth_expires: result.credential.expires,
-        oauth_account_id: result.credential.accountId,
+        name,
+        provider: OPENAI_PROVIDER_ID,
+        oauth_access: oauthCredential.access,
+        oauth_refresh: oauthCredential.refresh,
+        oauth_expires: oauthCredential.expires,
+        oauth_client_id: oauthCredential.clientId,
+        oauth_host_id: pending.host_id,
+        oauth_account_id: oauthCredential.accountId ?? null,
         created_at: now,
         updated_at: now,
       });
-      return c.json(
-        {
-          status: "complete" as const,
-          credential: formatUserCredential(created),
-        },
-        200,
-      );
+      return c.json({ credential: formatUserCredential(created) }, 201);
     },
   )
   .patch("/credentials/:credentialId", sValidator("json", updateCredentialBody), async (c) => {
@@ -309,11 +316,8 @@ const api = baseApp
     if (existing === null) {
       return c.json({ error: "Credential not found" }, 404);
     }
-    if (existing.auth_type === "oauth" && apiKey !== undefined) {
-      return c.json(
-        { error: "OAuth credentials do not accept an API key; re-authorize via Device Code" },
-        400,
-      );
+    if (existing.auth_type === "oauth") {
+      return c.json({ error: "OAuth credentials cannot be edited" }, 400);
     }
 
     const updated = await updateUserCredential.run(c.env.DB, {

@@ -19,6 +19,7 @@ export function maskApiKey(apiKey: string): string {
 
 export function maskAccountId(accountId: string): string {
   const trimmed = accountId.trim();
+  if (trimmed.includes("@")) return trimmed;
   if (trimmed.length <= 10) return trimmed;
   return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
 }
@@ -31,7 +32,7 @@ export function formatCredentialHint(input: {
   if (input.authType === "oauth") {
     return input.oauthAccountId
       ? `ChatGPT · ${maskAccountId(input.oauthAccountId)}`
-      : "ChatGPT OAuth";
+      : "Sign in with ChatGPT";
   }
   return maskApiKey(input.apiKey);
 }
@@ -42,10 +43,16 @@ function toCredential(row: {
   readonly oauth_access: string | null;
   readonly oauth_refresh: string | null;
   readonly oauth_expires: number | null;
+  readonly oauth_client_id: string | null;
   readonly oauth_account_id: string | null;
 }): Credential | undefined {
   if (row.auth_type === "oauth") {
-    if (row.oauth_access === null || row.oauth_refresh === null || row.oauth_expires === null) {
+    if (
+      row.oauth_access === null ||
+      row.oauth_refresh === null ||
+      row.oauth_expires === null ||
+      row.oauth_client_id === null
+    ) {
       return undefined;
     }
     return {
@@ -53,6 +60,7 @@ function toCredential(row: {
       access: row.oauth_access,
       refresh: row.oauth_refresh,
       expires: row.oauth_expires,
+      clientId: row.oauth_client_id,
       ...(row.oauth_account_id === null ? {} : { accountId: row.oauth_account_id }),
     };
   }
@@ -148,6 +156,7 @@ export class D1ProjectCredentialStore implements CredentialStore {
         oauth_access: oauthNext.access,
         oauth_refresh: oauthNext.refresh,
         oauth_expires: oauthNext.expires,
+        oauth_client_id: typeof oauthNext.clientId === "string" ? oauthNext.clientId : null,
         oauth_account_id: typeof oauthNext.accountId === "string" ? oauthNext.accountId : null,
         updated_at: Date.now(),
       });

@@ -4,24 +4,23 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 
-import { OPENAI_CODEX_PROVIDER_ID, workersOpenAICodexOAuth } from "./openai-codex-oauth.ts";
+import { OPENAI_PROVIDER_ID, workersOpenAIChatGPTOAuth } from "./openai-chatgpt-oauth.ts";
 
-function workersOpenAICodexProvider(): Provider {
-  const base = openaiCodexProvider();
+function workersOpenAIProvider(): Provider {
+  const base = openaiProvider();
   return {
     ...base,
     auth: {
-      oauth: workersOpenAICodexOAuth,
+      ...base.auth,
+      oauth: workersOpenAIChatGPTOAuth,
     },
   };
 }
 
 const providerFactories = [
-  openaiProvider,
-  workersOpenAICodexProvider,
+  workersOpenAIProvider,
   anthropicProvider,
   googleProvider,
   deepseekProvider,
@@ -29,18 +28,17 @@ const providerFactories = [
 ] as const;
 
 export const API_KEY_PROVIDER_IDS = [
-  "openai",
+  OPENAI_PROVIDER_ID,
   "anthropic",
   "google",
   "deepseek",
   "openrouter",
 ] as const;
 
-export const OAUTH_PROVIDER_IDS = [OPENAI_CODEX_PROVIDER_ID] as const;
+export const OAUTH_PROVIDER_IDS = [OPENAI_PROVIDER_ID] as const;
 
 export const SUPPORTED_PROVIDER_IDS = [
-  "openai",
-  OPENAI_CODEX_PROVIDER_ID,
+  OPENAI_PROVIDER_ID,
   "anthropic",
   "google",
   "deepseek",
@@ -54,8 +52,15 @@ export function isSupportedProviderId(value: string): value is SupportedProvider
   return (SUPPORTED_PROVIDER_IDS as readonly string[]).includes(value);
 }
 
-export function getProviderAuthType(providerId: string): ProviderAuthType {
-  return (OAUTH_PROVIDER_IDS as readonly string[]).includes(providerId) ? "oauth" : "api_key";
+export function getProviderAuthTypes(providerId: string): readonly ProviderAuthType[] {
+  const types: ProviderAuthType[] = [];
+  if ((API_KEY_PROVIDER_IDS as readonly string[]).includes(providerId)) {
+    types.push("api_key");
+  }
+  if ((OAUTH_PROVIDER_IDS as readonly string[]).includes(providerId)) {
+    types.push("oauth");
+  }
+  return types;
 }
 
 export function createProjectModels(credentials: CredentialStore): MutableModels {
@@ -69,7 +74,7 @@ export function createProjectModels(credentials: CredentialStore): MutableModels
 export interface ProviderCatalogEntry {
   readonly id: string;
   readonly name: string;
-  readonly authType: ProviderAuthType;
+  readonly authTypes: readonly ProviderAuthType[];
   readonly models: readonly {
     readonly id: string;
     readonly name: string;
@@ -87,7 +92,7 @@ export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
   cachedCatalog = models.getProviders().map((provider) => ({
     id: provider.id,
     name: provider.name,
-    authType: getProviderAuthType(provider.id),
+    authTypes: getProviderAuthTypes(provider.id),
     models: provider.getModels().map((model) => ({
       id: model.id,
       name: model.name,

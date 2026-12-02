@@ -174,7 +174,17 @@ export class Session extends DurableObject<Env> {
       this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
     ]);
     this.#projectId = projectId;
-    this.#settings = settings ?? {};
+    if (
+      settings?.defaultModel !== undefined &&
+      !isSupportedProviderId(settings.defaultModel.provider)
+    ) {
+      const cleanedSettings: ProjectAgentSettings =
+        settings.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt };
+      await this.ctx.storage.put(SETTINGS_STORAGE_KEY, cleanedSettings);
+      this.#settings = cleanedSettings;
+    } else {
+      this.#settings = settings ?? {};
+    }
     this.#conversationMeta = conversationMeta ?? {};
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
