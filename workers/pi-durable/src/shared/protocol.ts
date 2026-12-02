@@ -10,6 +10,10 @@ export const MAX_ENTRY_PAGE = 100;
 export const MAX_CLIENT_FRAME_CHARACTERS =
   MAX_PROMPT_CHARACTERS * 6 + MAX_REQUEST_ID_CHARACTERS + 1024;
 
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
 const positiveInt = v.pipe(
   v.number(),
   v.integer(),
@@ -26,6 +30,7 @@ const modelRefSchema = v.object({
   provider: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
   modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
 });
+const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 
 const clientCommandSchema = v.variant("type", [
   v.object({
@@ -67,7 +72,14 @@ const clientCommandSchema = v.variant("type", [
     requestId: requestIdSchema,
     conversationId: v.optional(positiveInt),
     model: v.optional(modelRefSchema),
+    thinkingLevel: v.optional(thinkingLevelSchema),
     content: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(MAX_PROMPT_CHARACTERS)),
+  }),
+  v.object({
+    type: v.literal("conversation.thinking"),
+    requestId: requestIdSchema,
+    conversationId: positiveInt,
+    thinkingLevel: thinkingLevelSchema,
   }),
   v.object({
     type: v.literal("conversation.abort"),

@@ -1,4 +1,4 @@
-import type { Models } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Models } from "@earendil-works/pi-ai";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   configure,
@@ -73,9 +73,15 @@ export function createChatHarnessOptions(options: {
           ))
           ? rawDefaultModel
           : undefined;
+      const resolvedDefault =
+        defaultModel === undefined
+          ? undefined
+          : options.models.getModel(defaultModel.provider, defaultModel.modelId);
+      const thinkingLevel =
+        resolvedDefault === undefined ? "off" : clampThinkingLevel(resolvedDefault, "off");
       return configure(tx, conversation.id, {
         ...(defaultModel === undefined ? {} : { model: defaultModel }),
-        thinkingLevel: "off",
+        thinkingLevel,
       });
     },
   };

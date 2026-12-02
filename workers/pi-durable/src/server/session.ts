@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { MutableModels } from "@earendil-works/pi-ai/models";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
   AgentDoc,
@@ -473,8 +474,16 @@ export class Session extends DurableObject<Env> {
   ): Promise<void> {
     await this.#ensureProjectId(projectId);
     this.#assertAllowedModel(model);
-    const conversation = await this.#requireConversation(conversationId as ConversationId);
-    await conversation.configure({ model }, BACKGROUND_CONTEXT);
+    const id = conversationId as ConversationId;
+    await this.#requireConversation(id);
+    await this.#harness.commit(async (tx) => {
+      const agent = await tx.doc(AgentDoc, id);
+      const nextThinkingLevel = this.#clampThinkingLevelForModel(
+        model,
+        agent.thinkingLevel ?? "off",
+      );
+      await configure(tx, id, { model, thinkingLevel: nextThinkingLevel });
+    }, BACKGROUND_CONTEXT);
   }
 
   async kickUser(userId: string): Promise<number> {
@@ -611,6 +620,16 @@ export class Session extends DurableObject<Env> {
     if (!isModelIncluded(model, this.#settings.enabledModels)) {
       throw new Error("该模型已在项目设置中禁用，请选择其他已启用的模型。");
     }
+  }
+
+  #clampThinkingLevelForModel(
+    model: ModelRef | undefined,
+    level: ModelThinkingLevel,
+  ): ModelThinkingLevel {
+    if (model === undefined) return level;
+    const resolved = this.#models.getModel(model.provider, model.modelId);
+    if (resolved === undefined) return level;
+    return clampThinkingLevel(resolved, level);
   }
 
   async #connect(server: WebSocket): Promise<void> {
@@ -793,8 +812,16 @@ export class Session extends DurableObject<Env> {
               return { conversationId: existing.conversationId, created: false };
             }
             const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
-            if (command.model !== undefined) {
-              await configure(tx, conv.id, { model: command.model });
+            if (command.model !== undefined || command.thinkingLevel !== undefined) {
+              const effectiveModel = command.model ?? this.#settings.defaultModel;
+              const clampedThinking = this.#clampThinkingLevelForModel(
+                effectiveModel,
+                command.thinkingLevel ?? "off",
+              );
+              await configure(tx, conv.id, {
+                ...(command.model === undefined ? {} : { model: command.model }),
+                thinkingLevel: clampedThinking,
+              });
             }
             doc.receipt = {
               command: command.type,
@@ -834,6 +861,25 @@ export class Session extends DurableObject<Env> {
           ok: true,
           conversationId: conversation.id,
           submissionId: submission.id,
+        });
+        return;
+      }
+
+      case "conversation.thinking": {
+        const id = command.conversationId as ConversationId;
+        await this.#requireConversation(id);
+        await this.#harness.commit(async (tx) => {
+          const agent = await tx.doc(AgentDoc, id);
+          const effectiveModel = agent.model ?? this.#settings.defaultModel;
+          const clamped = this.#clampThinkingLevelForModel(effectiveModel, command.thinkingLevel);
+          await configure(tx, id, { thinkingLevel: clamped });
+        }, BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: id,
         });
         return;
       }

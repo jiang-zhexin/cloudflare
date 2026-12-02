@@ -1,3 +1,5 @@
+import { THINKING_LEVELS, type ThinkingLevel } from "@/shared/protocol.ts";
+
 import type { ModelRef, ProjectDetail, ProviderCatalogItem } from "./api.ts";
 
 export const MODEL_VALUE_SEP = "::";
@@ -140,6 +142,39 @@ export function findCatalogModel(
   const model = provider.models.find((item) => item.id === modelId);
   if (!model) return null;
   return { provider, model };
+}
+
+export function getModelThinkingLevels(
+  providers: readonly ProviderCatalogItem[],
+  modelRef: { readonly provider: string; readonly modelId: string } | undefined,
+): readonly ThinkingLevel[] {
+  if (modelRef === undefined) return ["off"];
+  const found = findCatalogModel(providers, modelRef.provider, modelRef.modelId);
+  const levels = found?.model.thinkingLevels;
+  if (!levels || levels.length === 0) return ["off"];
+  return levels;
+}
+
+export function clampThinkingLevelForLevels(
+  availableLevels: readonly ThinkingLevel[],
+  requested: ThinkingLevel,
+): ThinkingLevel {
+  if (availableLevels.includes(requested)) return requested;
+  const requestedIndex = THINKING_LEVELS.indexOf(requested);
+  if (requestedIndex === -1) return availableLevels[0] ?? "off";
+  for (let i = requestedIndex; i < THINKING_LEVELS.length; i += 1) {
+    const candidate = THINKING_LEVELS[i];
+    if (candidate !== undefined && availableLevels.includes(candidate)) {
+      return candidate;
+    }
+  }
+  for (let i = requestedIndex - 1; i >= 0; i -= 1) {
+    const candidate = THINKING_LEVELS[i];
+    if (candidate !== undefined && availableLevels.includes(candidate)) {
+      return candidate;
+    }
+  }
+  return availableLevels[0] ?? "off";
 }
 
 export function formatContextWindow(tokens: number): string {

@@ -1,6 +1,6 @@
 import type { ModelRef } from "@earendil-works/pi-durable";
 
-import type { ClientCommand, ServerEvent } from "@/shared/protocol.ts";
+import type { ClientCommand, ServerEvent, ThinkingLevel } from "@/shared/protocol.ts";
 
 import {
   applyServerEvent,
@@ -111,7 +111,7 @@ export class PiSessionClient extends EventTarget {
     }
   }
 
-  submitPrompt(content: string, model?: ModelRef): boolean {
+  submitPrompt(content: string, model?: ModelRef, thinkingLevel?: ThinkingLevel): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
       this.#state.activeConversationId !== this.#pendingOpenConversationId
@@ -127,6 +127,7 @@ export class PiSessionClient extends EventTarget {
         type: "prompt.submit",
         requestId: crypto.randomUUID(),
         ...(model === undefined ? {} : { model }),
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         content: trimmed,
       });
     }
@@ -161,6 +162,23 @@ export class PiSessionClient extends EventTarget {
       type: "conversation.delete",
       requestId: crypto.randomUUID(),
       conversationId,
+    });
+  }
+
+  setThinkingLevel(thinkingLevel: ThinkingLevel): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null) return false;
+    return this.#send({
+      type: "conversation.thinking",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      thinkingLevel,
     });
   }
 

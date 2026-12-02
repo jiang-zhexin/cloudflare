@@ -2,6 +2,7 @@ import { applyImmutable, type Op } from "@earendil-works/chord/delta";
 import type {
   AssistantMessage,
   Message,
+  ModelThinkingLevel,
   ToolCall,
   ToolResultMessage,
   UserMessage,
@@ -53,11 +54,20 @@ export interface ToolCallView {
   readonly nestedCalls?: readonly NestedToolCallView[];
 }
 
+export interface ThinkingView {
+  readonly text: string;
+  readonly redacted?: boolean;
+  readonly active?: boolean;
+  readonly tokens?: number;
+  readonly level?: ModelThinkingLevel;
+}
+
 export interface ChatMessageItem {
   readonly key: string;
   readonly role: "user" | "assistant" | "system";
   readonly speaker: string;
   readonly text: string;
+  readonly thinking?: ThinkingView;
   readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
   readonly timestamp?: number;
@@ -124,34 +134,90 @@ function parseAttributedUserText(raw: string): { speaker: string; text: string }
   return { speaker: match[1] ?? "用户", text: match[2] ?? "" };
 }
 
-function extractAssistantContent(message: AssistantMessage): {
+function extractAssistantContent(
+  message: AssistantMessage,
+  isStreaming: boolean,
+): {
   readonly text: string;
+  readonly thinking?: ThinkingView;
   readonly errorDetail?: string;
   readonly toolCalls: readonly ToolCall[];
 } {
   const parts: string[] = [];
+  const thinkingParts: string[] = [];
   const toolCalls: ToolCall[] = [];
+  let hasRedactedThinking = false;
+  let lastBlockType: AssistantMessage["content"][number]["type"] | undefined;
+
   for (const block of message.content) {
+    lastBlockType = block.type;
     if (block.type === "text" && block.text.length > 0) {
       parts.push(block.text);
+    } else if (block.type === "thinking") {
+      if (block.redacted) {
+        hasRedactedThinking = true;
+      } else if (block.thinking.length > 0) {
+        thinkingParts.push(block.thinking);
+      }
     } else if (block.type === "toolCall") {
       toolCalls.push(block);
     }
   }
+
+  const thinkingText = thinkingParts.join("\n\n").trim();
+  const isThinkingActive = isStreaming && lastBlockType === "thinking";
+  const reasoningTokens =
+    typeof message.usage?.reasoning === "number" && message.usage.reasoning > 0
+      ? message.usage.reasoning
+      : undefined;
+  const recordedLevel =
+    message.thinkingLevel !== undefined && message.thinkingLevel !== "off"
+      ? message.thinkingLevel
+      : undefined;
+
+  const thinking: ThinkingView | undefined =
+    thinkingText.length > 0 ||
+    hasRedactedThinking ||
+    isThinkingActive ||
+    reasoningTokens !== undefined
+      ? {
+          text: thinkingText,
+          ...(hasRedactedThinking ? { redacted: true } : {}),
+          ...(isThinkingActive ? { active: true } : {}),
+          ...(reasoningTokens === undefined ? {} : { tokens: reasoningTokens }),
+          ...(recordedLevel === undefined ? {} : { level: recordedLevel }),
+        }
+      : undefined;
+
   const text = parts.join("");
   if (message.errorMessage) {
     const formatted = formatErrorMessage(message.errorMessage);
     return {
       text: text.length > 0 ? `${text}\n\n[错误] ${formatted.summary}` : formatted.summary,
+      ...(thinking === undefined ? {} : { thinking }),
       ...(formatted.detail === undefined ? {} : { errorDetail: formatted.detail }),
       toolCalls,
     };
   }
-  if (text.length > 0) return { text, toolCalls };
-  if (message.stopReason === "aborted" && toolCalls.length === 0) {
-    return { text: "（已停止生成）", toolCalls };
+  if (text.length > 0) {
+    return {
+      text,
+      ...(thinking === undefined ? {} : { thinking }),
+      toolCalls,
+    };
   }
-  return { text: "", toolCalls };
+  if (message.stopReason === "aborted" && toolCalls.length === 0) {
+    return {
+      text: "（已停止生成）",
+      ...(thinking === undefined ? {} : { thinking }),
+      toolCalls,
+    };
+  }
+  return {
+    text: "",
+    ...(thinking === undefined ? {} : { thinking }),
+    toolCalls,
+  };
 }
 
 function isUserMessage(message: Message | undefined): message is UserMessage {
@@ -313,7 +379,10 @@ function entryToChatMessage(
   }
 
   if (entry.kind === "pi.assistant" && isAssistantMessage(firstModelMessage)) {
-    const { text, errorDetail, toolCalls } = extractAssistantContent(firstModelMessage);
+    const { text, thinking, errorDetail, toolCalls } = extractAssistantContent(
+      firstModelMessage,
+      false,
+    );
     const isError =
       firstModelMessage.stopReason === "error" || Boolean(firstModelMessage.errorMessage);
     const meta =
@@ -338,7 +407,8 @@ function entryToChatMessage(
       key: `entry-${entry.id}`,
       role: "assistant",
       speaker: "Assistant",
-      text: text || (toolCallViews.length > 0 ? "" : "（空回复）"),
+      text: text || (toolCallViews.length > 0 || thinking !== undefined ? "" : "（空回复）"),
+      ...(thinking === undefined ? {} : { thinking }),
       ...(toolCallViews.length > 0 ? { toolCalls: toolCallViews } : {}),
       ...(errorDetail === undefined ? {} : { errorDetail }),
       ...(typeof firstModelMessage.timestamp === "number"
@@ -366,6 +436,10 @@ export function getInboxState(view: ConversationView | null): InboxState | undef
 
 export function getConversationModel(view: ConversationView | null): ModelRef | undefined {
   return getAgentState(view)?.model;
+}
+
+export function getConversationThinkingLevel(view: ConversationView | null): ModelThinkingLevel {
+  return getAgentState(view)?.thinkingLevel ?? "off";
 }
 
 export function isConversationBusy(view: ConversationView | null): boolean {
@@ -459,24 +533,28 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
   const partial = live?.generation?.message as AssistantMessage | undefined;
   const hasRunningTools = (live?.tools?.length ?? 0) > 0;
   if (live?.run !== undefined && (live.generation !== undefined || !hasRunningTools)) {
-    const extracted = partial ? extractAssistantContent(partial) : undefined;
+    const extracted = partial ? extractAssistantContent(partial, true) : undefined;
     const partialText = extracted?.text ?? "";
+    const partialThinking = extracted?.thinking;
     const partialToolCalls = extracted?.toolCalls.map((call) =>
       buildToolCallView(call, undefined, liveToolsByCallId.get(call.id), undefined),
     );
+    const hasVisibleLiveContent =
+      partialText.length > 0 ||
+      partialThinking !== undefined ||
+      (partialToolCalls !== undefined && partialToolCalls.length > 0);
     const meta =
       partial?.provider && partial?.model ? `${partial.provider} / ${partial.model}` : undefined;
     items.push({
       key: "live-stream",
       role: "assistant",
       speaker: "Assistant",
-      text:
-        partialText ||
-        (partialToolCalls && partialToolCalls.length > 0
-          ? ""
-          : live.generation?.retry
-            ? "正在重试模型请求…"
-            : "正在思考…"),
+      text: hasVisibleLiveContent
+        ? partialText
+        : live.generation?.retry
+          ? "正在重试模型请求…"
+          : "正在思考…",
+      ...(partialThinking === undefined ? {} : { thinking: partialThinking }),
       ...(partialToolCalls && partialToolCalls.length > 0 ? { toolCalls: partialToolCalls } : {}),
       streaming: true,
       ...(meta === undefined ? {} : { meta }),

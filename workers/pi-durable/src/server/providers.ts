@@ -1,5 +1,10 @@
-import type { CredentialStore } from "@earendil-works/pi-ai";
-import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
+import type { CredentialStore, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  getSupportedThinkingLevels,
+  type MutableModels,
+  type Provider,
+} from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
@@ -75,6 +80,7 @@ export interface ProviderModelCatalogEntry {
   readonly id: string;
   readonly name: string;
   readonly reasoning: boolean;
+  readonly thinkingLevels: readonly ModelThinkingLevel[];
   readonly supportsImages: boolean;
   readonly contextWindow: number;
 }
@@ -102,6 +108,7 @@ export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
       id: model.id,
       name: model.name,
       reasoning: model.reasoning,
+      thinkingLevels: getSupportedThinkingLevels(model),
       supportsImages: model.input.includes("image"),
       contextWindow: model.contextWindow,
     })),
