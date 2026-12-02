@@ -2,7 +2,9 @@ select
   pc."provider",
   pc."credential_id",
   uc."name" as "credential_name",
+  uc."auth_type",
   uc."api_key",
+  uc."oauth_account_id",
   pc."granted_by",
   pc."created_at"
 from "project_credential" pc

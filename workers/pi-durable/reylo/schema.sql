@@ -19,7 +19,12 @@ create table "user_credential" (
   "user_id" text not null,
   "name" text not null,
   "provider" text not null,
+  "auth_type" text not null default 'api_key' check ("auth_type" in ('api_key', 'oauth')),
   "api_key" text not null,
+  "oauth_access" text,
+  "oauth_refresh" text,
+  "oauth_expires" integer,
+  "oauth_account_id" text,
   "created_at" integer not null,
   "updated_at" integer not null
 );

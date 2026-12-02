@@ -1,4 +1,11 @@
-select uc."api_key"
+select
+  uc."id" as "credential_id",
+  uc."auth_type",
+  uc."api_key",
+  uc."oauth_access",
+  uc."oauth_refresh",
+  uc."oauth_expires",
+  uc."oauth_account_id"
 from "project_credential" pc
 join "user_credential" uc on uc."id" = pc."credential_id"
 where pc."project_id" = :project_id

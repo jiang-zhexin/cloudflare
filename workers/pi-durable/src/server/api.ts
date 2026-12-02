@@ -8,6 +8,7 @@ import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
 import createProject from "../sql/create_project.sql";
 import createUserCredential from "../sql/create_user_credential.sql";
+import createUserOAuthCredential from "../sql/create_user_oauth_credential.sql";
 import deleteProject from "../sql/delete_project.sql";
 import deleteUserCredential from "../sql/delete_user_credential.sql";
 import getProjectMembership from "../sql/get_project_membership.sql";
@@ -20,9 +21,20 @@ import removeProjectMember from "../sql/remove_project_member.sql";
 import unbindProjectCredential from "../sql/unbind_project_credential.sql";
 import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
-import { maskApiKey } from "./credentials.ts";
+import updateUserCredentialOAuth from "../sql/update_user_credential_oauth.sql";
+import { formatCredentialHint } from "./credentials.ts";
+import {
+  OPENAI_CODEX_PROVIDER_ID,
+  pollOpenAICodexDeviceAuthOnce,
+  startOpenAICodexDeviceAuth,
+} from "./openai-codex-oauth.ts";
 import { isTrustedOrigin } from "./origins.ts";
-import { isSupportedProviderId, listProviderCatalog, SUPPORTED_PROVIDER_IDS } from "./providers.ts";
+import {
+  API_KEY_PROVIDER_IDS,
+  isSupportedProviderId,
+  listProviderCatalog,
+  SUPPORTED_PROVIDER_IDS,
+} from "./providers.ts";
 import {
   INTERNAL_PROJECT_ID_HEADER,
   INTERNAL_USER_ID_HEADER,
@@ -41,16 +53,24 @@ type AppEnv = {
 const nameSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(100));
 const apiKeySchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(512));
 const providerSchema = v.picklist(SUPPORTED_PROVIDER_IDS);
+const apiKeyProviderSchema = v.picklist(API_KEY_PROVIDER_IDS);
 
 const createCredentialBody = v.object({
   name: nameSchema,
-  provider: providerSchema,
+  provider: apiKeyProviderSchema,
   apiKey: apiKeySchema,
 });
 
 const updateCredentialBody = v.object({
   name: v.optional(nameSchema),
   apiKey: v.optional(apiKeySchema),
+});
+
+const pollOpenAICodexDeviceBody = v.object({
+  deviceAuthId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+  userCode: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64)),
+  name: v.optional(nameSchema),
+  credentialId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
 });
 
 const createProjectBody = v.object({
@@ -83,19 +103,29 @@ const configureConversationModelBody = v.object({
   model: modelRefSchema,
 });
 
+const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
+
 function formatUserCredential(row: {
   id: string;
   name: string;
   provider: string;
+  auth_type: string;
   api_key: string;
+  oauth_account_id: string | null;
   created_at: number;
   updated_at: number;
 }) {
+  const authType = row.auth_type === "oauth" ? ("oauth" as const) : ("api_key" as const);
   return {
     id: row.id,
     name: row.name,
     provider: row.provider,
-    hint: maskApiKey(row.api_key),
+    authType,
+    hint: formatCredentialHint({
+      authType,
+      apiKey: row.api_key,
+      oauthAccountId: row.oauth_account_id,
+    }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -156,12 +186,134 @@ const api = baseApp
     });
     return c.json({ credential: formatUserCredential(created) }, 201);
   })
+  .post("/credentials/openai-codex/device/start", async (c) => {
+    try {
+      const device = await startOpenAICodexDeviceAuth(AbortSignal.timeout(15_000));
+      return c.json(device, 200);
+    } catch (error) {
+      return c.json(
+        {
+          error:
+            error instanceof Error ? error.message : "Failed to start OpenAI Codex device login",
+        },
+        502,
+      );
+    }
+  })
+  .post(
+    "/credentials/openai-codex/device/poll",
+    sValidator("json", pollOpenAICodexDeviceBody),
+    async (c) => {
+      const { user } = c.get("auth");
+      const { deviceAuthId, userCode, name, credentialId } = c.req.valid("json");
+
+      if (credentialId !== undefined) {
+        const existing = await getUserCredential.run(c.env.DB, {
+          id: credentialId,
+          user_id: user.id,
+        });
+        if (existing === null) {
+          return c.json({ error: "Credential not found" }, 404);
+        }
+        if (existing.provider !== OPENAI_CODEX_PROVIDER_ID || existing.auth_type !== "oauth") {
+          return c.json({ error: "Only OpenAI Codex OAuth credentials can be re-authorized" }, 400);
+        }
+      } else if (name === undefined) {
+        return c.json({ error: "Provide a name for the new credential" }, 400);
+      }
+
+      let result;
+      try {
+        result = await pollOpenAICodexDeviceAuthOnce(
+          deviceAuthId,
+          userCode,
+          AbortSignal.timeout(15_000),
+        );
+      } catch (error) {
+        return c.json(
+          {
+            error:
+              error instanceof Error ? error.message : "Failed to poll OpenAI Codex device login",
+          },
+          502,
+        );
+      }
+
+      if (result.status === "pending") {
+        return c.json({ status: "pending" as const }, 200);
+      }
+      if (result.status === "slow_down") {
+        return c.json({ status: "slow_down" as const }, 200);
+      }
+      if (result.status === "failed") {
+        return c.json({ status: "failed" as const, message: result.message }, 200);
+      }
+
+      const now = Date.now();
+      if (credentialId !== undefined) {
+        const updated = await updateUserCredentialOAuth.run(c.env.DB, {
+          id: credentialId,
+          user_id: user.id,
+          name: name ?? null,
+          oauth_access: result.credential.access,
+          oauth_refresh: result.credential.refresh,
+          oauth_expires: result.credential.expires,
+          oauth_account_id: result.credential.accountId,
+          updated_at: now,
+        });
+        if (updated === null) {
+          return c.json({ error: "Credential not found" }, 404);
+        }
+        return c.json(
+          {
+            status: "complete" as const,
+            credential: formatUserCredential(updated),
+          },
+          200,
+        );
+      }
+
+      const created = await createUserOAuthCredential.run(c.env.DB, {
+        id: crypto.randomUUID(),
+        user_id: user.id,
+        name: name!,
+        provider: OPENAI_CODEX_PROVIDER_ID,
+        oauth_access: result.credential.access,
+        oauth_refresh: result.credential.refresh,
+        oauth_expires: result.credential.expires,
+        oauth_account_id: result.credential.accountId,
+        created_at: now,
+        updated_at: now,
+      });
+      return c.json(
+        {
+          status: "complete" as const,
+          credential: formatUserCredential(created),
+        },
+        200,
+      );
+    },
+  )
   .patch("/credentials/:credentialId", sValidator("json", updateCredentialBody), async (c) => {
     const { user } = c.get("auth");
     const credentialId = c.req.param("credentialId");
     const { name, apiKey } = c.req.valid("json");
     if (name === undefined && apiKey === undefined) {
       return c.json({ error: "Provide at least one of name or apiKey" }, 400);
+    }
+
+    const existing = await getUserCredential.run(c.env.DB, {
+      id: credentialId,
+      user_id: user.id,
+    });
+    if (existing === null) {
+      return c.json({ error: "Credential not found" }, 404);
+    }
+    if (existing.auth_type === "oauth" && apiKey !== undefined) {
+      return c.json(
+        { error: "OAuth credentials do not accept an API key; re-authorize via Device Code" },
+        400,
+      );
     }
 
     const updated = await updateUserCredential.run(c.env.DB, {
@@ -215,7 +367,7 @@ const api = baseApp
       joined_at: now,
     });
 
-    await c.env.SESSIONS.getByName(id).initProject(id);
+    await c.env.SESSIONS.getByName(id, { locationHint: SESSION_LOCATION_HINT }).initProject(id);
 
     return c.json({ project: { ...project, role: "owner", joined_at: now } }, 201);
   })
@@ -233,7 +385,9 @@ const api = baseApp
     const [rawMembers, rawCredentials, settings] = await Promise.all([
       listProjectMembers.run(c.env.DB, { project_id: projectId }),
       listProjectCredentials.run(c.env.DB, { project_id: projectId }),
-      c.env.SESSIONS.getByName(projectId).getSettings(projectId),
+      c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).getSettings(
+        projectId,
+      ),
     ]);
 
     const profiles = await c.env.AUTH.getUsersByIds(rawMembers.map((member) => member.user_id));
@@ -255,7 +409,12 @@ const api = baseApp
       provider: row.provider,
       credentialId: row.credential_id,
       name: row.credential_name,
-      hint: maskApiKey(row.api_key),
+      authType: row.auth_type === "oauth" ? ("oauth" as const) : ("api_key" as const),
+      hint: formatCredentialHint({
+        authType: row.auth_type,
+        apiKey: row.api_key,
+        oauthAccountId: row.oauth_account_id,
+      }),
       grantedBy: row.granted_by,
       createdAt: row.created_at,
     }));
@@ -310,7 +469,7 @@ const api = baseApp
     }
 
     await deleteProject.run(c.env.DB, { id: projectId });
-    await c.env.SESSIONS.getByName(projectId).destroy();
+    await c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).destroy();
     return c.json({ ok: true as const }, 200);
   })
   .put("/projects/:projectId/settings", sValidator("json", updateSettingsBody), async (c) => {
@@ -329,7 +488,9 @@ const api = baseApp
 
     const body = c.req.valid("json");
     try {
-      const settings = await c.env.SESSIONS.getByName(projectId).updateSettings(projectId, body);
+      const settings = await c.env.SESSIONS.getByName(projectId, {
+        locationHint: SESSION_LOCATION_HINT,
+      }).updateSettings(projectId, body);
       return c.json({ settings }, 200);
     } catch (error) {
       return c.json(
@@ -383,7 +544,9 @@ const api = baseApp
         granted_by: user.id,
         created_at: now,
       });
-      await c.env.SESSIONS.getByName(projectId).initProject(projectId);
+      await c.env.SESSIONS.getByName(projectId, {
+        locationHint: SESSION_LOCATION_HINT,
+      }).initProject(projectId);
 
       return c.json(
         {
@@ -391,7 +554,12 @@ const api = baseApp
             provider: providerId,
             credentialId: credential.id,
             name: credential.name,
-            hint: maskApiKey(credential.api_key),
+            authType: credential.auth_type === "oauth" ? ("oauth" as const) : ("api_key" as const),
+            hint: formatCredentialHint({
+              authType: credential.auth_type,
+              apiKey: credential.api_key,
+              oauthAccountId: credential.oauth_account_id,
+            }),
             grantedBy: user.id,
             createdAt: now,
           },
@@ -446,11 +614,9 @@ const api = baseApp
 
       const { model } = c.req.valid("json");
       try {
-        await c.env.SESSIONS.getByName(projectId).configureConversationModel(
-          projectId,
-          conversationId,
-          model,
-        );
+        await c.env.SESSIONS.getByName(projectId, {
+          locationHint: SESSION_LOCATION_HINT,
+        }).configureConversationModel(projectId, conversationId, model);
         return c.json({ ok: true as const }, 200);
       } catch (error) {
         return c.json(
@@ -512,7 +678,9 @@ const api = baseApp
       project_id: projectId,
       user_id: targetUserId,
     });
-    await c.env.SESSIONS.getByName(projectId).kickUser(targetUserId);
+    await c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).kickUser(
+      targetUserId,
+    );
     return c.json({ ok: true as const }, 200);
   })
   .get("/projects/:projectId/ws", async (c) => {
@@ -544,7 +712,9 @@ const api = baseApp
       headers,
     });
 
-    return c.env.SESSIONS.getByName(projectId).fetch(forwarded);
+    return c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).fetch(
+      forwarded,
+    );
   });
 
 export type ApiType = typeof api;

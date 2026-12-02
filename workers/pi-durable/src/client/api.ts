@@ -40,6 +40,17 @@ export type CreateCredentialInput = InferRequestType<typeof rpc.api.credentials.
 export type UpdateCredentialInput = InferRequestType<
   (typeof rpc.api.credentials)[":credentialId"]["$patch"]
 >["json"];
+export type OpenAICodexDeviceStart = InferResponseType<
+  (typeof rpc.api.credentials)["openai-codex"]["device"]["start"]["$post"],
+  200
+>;
+export type OpenAICodexDevicePollInput = InferRequestType<
+  (typeof rpc.api.credentials)["openai-codex"]["device"]["poll"]["$post"]
+>["json"];
+export type OpenAICodexDevicePollResult = InferResponseType<
+  (typeof rpc.api.credentials)["openai-codex"]["device"]["poll"]["$post"],
+  200
+>;
 export type ProjectListItem = InferResponseType<
   typeof rpc.api.projects.$get,
   200
@@ -109,6 +120,27 @@ export const apiClient = {
     json: CreateCredentialInput,
   ): Promise<InferResponseType<typeof rpc.api.credentials.$post, 201>> {
     return unwrap(rpc.api.credentials.$post({ json }));
+  },
+
+  startOpenAICodexDeviceAuth(signal?: AbortSignal): Promise<OpenAICodexDeviceStart> {
+    return unwrap(
+      rpc.api.credentials["openai-codex"].device.start.$post(
+        undefined,
+        signal ? { init: { signal } } : undefined,
+      ),
+    );
+  },
+
+  pollOpenAICodexDeviceAuth(
+    json: OpenAICodexDevicePollInput,
+    signal?: AbortSignal,
+  ): Promise<OpenAICodexDevicePollResult> {
+    return unwrap(
+      rpc.api.credentials["openai-codex"].device.poll.$post(
+        { json },
+        signal ? { init: { signal } } : undefined,
+      ),
+    );
   },
 
   updateCredential(
