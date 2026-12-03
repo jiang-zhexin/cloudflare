@@ -40,6 +40,7 @@ import unbindProjectCredential from "../sql/unbind_project_credential.sql";
 import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
+import { BUILTIN_TOOLS_CATALOG, isBuiltinToolId } from "./builtin-tools.ts";
 import { formatCredentialHint } from "./credentials.ts";
 import {
   buildCimdDocument,
@@ -126,10 +127,24 @@ const modelRefSchema = v.object({
   modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
 });
 
+const builtinToolConfigSchema = v.object({
+  enabled: v.boolean(),
+  exposure: v.picklist(["direct", "codemode"] as const),
+});
+
+const builtinToolsPatchSchema = v.pipe(
+  v.record(v.string(), builtinToolConfigSchema),
+  v.check(
+    (record) => Object.keys(record).every((id) => isBuiltinToolId(id)),
+    "包含未知的内置工具。",
+  ),
+);
+
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
   systemPrompt: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(20_000)))),
   enabledModels: v.optional(v.nullable(v.pipe(v.array(modelRefSchema), v.maxLength(2000)))),
+  builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),
 });
 
 const bindCredentialBody = v.object({
@@ -1019,6 +1034,7 @@ const api = baseApp
         members,
         credentials,
         mcpGrants,
+        builtinTools: BUILTIN_TOOLS_CATALOG,
         settings,
       },
       200,

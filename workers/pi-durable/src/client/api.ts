@@ -59,7 +59,10 @@ export type ProjectDetail = InferResponseType<(typeof rpc.api.projects)[":projec
 export type ProjectMember = ProjectDetail["members"][number];
 export type ProjectBoundCredential = ProjectDetail["credentials"][number];
 export type ProjectMcpGrant = ProjectDetail["mcpGrants"][number];
+export type BuiltinToolCatalogItem = ProjectDetail["builtinTools"][number];
 export type ProjectSettings = ProjectDetail["settings"];
+export type BuiltinToolConfig = ProjectSettings["builtinTools"][BuiltinToolCatalogItem["id"]];
+export type BuiltinToolExposure = BuiltinToolConfig["exposure"];
 export type UserMcpServer = InferResponseType<
   (typeof rpc.api)["mcp-servers"]["$get"],
   200

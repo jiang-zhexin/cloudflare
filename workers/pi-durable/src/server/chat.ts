@@ -11,11 +11,15 @@ import {
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 
+import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
+
 export interface ProjectAgentSettings {
   readonly defaultModel?: ModelRef;
   readonly systemPrompt?: string;
   /** When omitted or empty, all models from authorized providers are enabled. When non-empty, only listed models are allowed. */
   readonly enabledModels?: readonly ModelRef[];
+  /** Per-project overrides for built-in tools; omitted tools inherit their catalog defaults. */
+  readonly builtinTools?: BuiltinToolSettingsMap;
 }
 
 const DEFAULT_SYSTEM_PROMPT =

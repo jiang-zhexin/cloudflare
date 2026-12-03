@@ -15,7 +15,7 @@ import Layout from "@/layouts/Layout.astro";
       </p>
       <h1 data-page-title>项目设置</h1>
       <p class="intro">
-        配置项目的默认模型、可用模型范围、System Prompt、模型凭证、MCP 授权与协作成员。
+        配置项目的默认模型、可用模型范围、System Prompt、模型凭证、内置工具、MCP 授权与协作成员。
       </p>
       <noscript>请启用 JavaScript 以管理项目设置。</noscript>
 
@@ -33,6 +33,7 @@ import Layout from "@/layouts/Layout.astro";
           <a href="#models">可用模型</a>
           <a href="#prompt">System Prompt</a>
           <a href="#credentials">凭证授权</a>
+          <a href="#builtin-tools">内置工具</a>
           <a href="#mcp">MCP 授权</a>
           <a href="#members">协作成员</a>
           <a href="#danger">危险操作</a>
@@ -259,6 +260,79 @@ import Layout from "@/layouts/Layout.astro";
                 <button type="button" class="danger-btn" data-action="unbind-credential" hidden>
                   解绑
                 </button>
+              </li>
+            </template>
+          </section>
+
+          <section class="card" id="builtin-tools">
+            <div class="card-head">
+              <div>
+                <h2 id="builtin-tools-heading">内置工具</h2>
+                <p>配置内置工具。</p>
+              </div>
+            </div>
+
+            <form
+              class="stack-form builtin-tools-form"
+              data-builtin-tools-form
+              aria-labelledby="builtin-tools-heading"
+            >
+              <ul class="item-list builtin-tool-list" data-builtin-tools-list></ul>
+              <div class="form-footer builtin-tools-footer">
+                <span class="inline-status" data-builtin-tools-status role="status"></span>
+                <div class="form-footer-actions">
+                  <button type="button" data-action="discard-builtin-tools-changes" hidden>
+                    取消更改
+                  </button>
+                  <button type="submit" class="primary" data-builtin-tools-save disabled>
+                    保存内置工具
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <template data-builtin-tool-template>
+              <li class="row item builtin-tool-item">
+                <label class="builtin-tool-toggle" data-builtin-tool-label>
+                  <input type="checkbox" class="model-checkbox" data-builtin-tool-enabled />
+                  <span class="builtin-tool-body">
+                    <span class="builtin-tool-head">
+                      <code class="mcp-alias" data-builtin-tool-name></code>
+                      <span class="badge neutral" data-builtin-tool-state></span>
+                    </span>
+                    <span class="builtin-tool-desc" data-builtin-tool-desc></span>
+                  </span>
+                </label>
+                <fieldset class="exposure-group" data-builtin-tool-exposure-group>
+                  <legend class="visually-hidden" data-builtin-tool-exposure-legend></legend>
+                  <div class="exposure-options">
+                    <div class="exposure-option">
+                      <input
+                        type="radio"
+                        class="visually-hidden"
+                        value="direct"
+                        data-builtin-tool-exposure-direct
+                      />
+                      <label class="exposure-option-label" data-builtin-tool-exposure-direct-label>
+                        Direct
+                      </label>
+                    </div>
+                    <div class="exposure-option">
+                      <input
+                        type="radio"
+                        class="visually-hidden"
+                        value="codemode"
+                        data-builtin-tool-exposure-codemode
+                      />
+                      <label
+                        class="exposure-option-label"
+                        data-builtin-tool-exposure-codemode-label
+                      >
+                        Codemode
+                      </label>
+                    </div>
+                  </div>
+                </fieldset>
               </li>
             </template>
           </section>
@@ -523,6 +597,8 @@ import Layout from "@/layouts/Layout.astro";
     apiClient,
     ApiError,
     UnauthorizedError,
+    type BuiltinToolConfig,
+    type BuiltinToolExposure,
     type ModelRef,
     type ProjectDetail,
     type ProviderCatalogItem,
@@ -571,6 +647,9 @@ import Layout from "@/layouts/Layout.astro";
     #modelsStatusFilter: ModelStatusFilter = "all";
     #savingModels = false;
     #modelsStatusNotice = "";
+    #draftBuiltinTools = new Map<string, BuiltinToolConfig>();
+    #savingBuiltinTools = false;
+    #builtinToolsStatusNotice = "";
 
     get #isOwner() {
       return this.#detail?.project.role === "owner";
@@ -652,6 +731,26 @@ import Layout from "@/layouts/Layout.astro";
     }
     get #providerBindingTemplate() {
       return this.querySelector<HTMLTemplateElement>("[data-provider-binding-template]");
+    }
+    get #builtinToolsForm() {
+      return this.querySelector<HTMLFormElement>("[data-builtin-tools-form]");
+    }
+    get #builtinToolsList() {
+      return this.querySelector<HTMLUListElement>("[data-builtin-tools-list]");
+    }
+    get #builtinToolTemplate() {
+      return this.querySelector<HTMLTemplateElement>("[data-builtin-tool-template]");
+    }
+    get #builtinToolsStatus() {
+      return this.querySelector<HTMLElement>("[data-builtin-tools-status]");
+    }
+    get #builtinToolsSaveBtn() {
+      return this.querySelector<HTMLButtonElement>("[data-builtin-tools-save]");
+    }
+    get #builtinToolsDiscardBtn() {
+      return this.querySelector<HTMLButtonElement>(
+        'button[data-action="discard-builtin-tools-changes"]',
+      );
     }
     get #credsStatus() {
       return this.querySelector<HTMLElement>("[data-creds-status]");
@@ -839,6 +938,16 @@ import Layout from "@/layouts/Layout.astro";
       this.#modelsList?.addEventListener("change", (event) => this.#onModelsListChange(event), {
         signal,
       });
+      this.#builtinToolsList?.addEventListener(
+        "change",
+        (event) => this.#onBuiltinToolsListChange(event),
+        { signal },
+      );
+      this.#builtinToolsForm?.addEventListener(
+        "submit",
+        (event) => void this.#onSaveBuiltinTools(event),
+        { signal },
+      );
       this.addEventListener("click", (event) => void this.#onClick(event), { signal });
 
       void this.#load(signal);
@@ -872,6 +981,7 @@ import Layout from "@/layouts/Layout.astro";
         this.#userCredentials = credsRes.credentials;
         this.#userMcpServers = mcpRes.servers;
         this.#resetModelsDraftFromDetail();
+        this.#resetBuiltinToolsDraftFromDetail();
 
         this.#renderAll(signal);
         this.#setGlobalStatus("");
@@ -918,6 +1028,7 @@ import Layout from "@/layouts/Layout.astro";
       this.#renderScopedModels();
       this.#renderProviderBindings();
       this.#renderBindCredentialOptions();
+      this.#renderBuiltinTools();
       this.#renderMcpGrants();
       this.#renderGrantMcpOptions();
       this.#renderMembers(signal);
@@ -1608,6 +1719,245 @@ import Layout from "@/layouts/Layout.astro";
       }
     }
 
+    #resetBuiltinToolsDraftFromDetail() {
+      this.#draftBuiltinTools = new Map();
+      const detail = this.#detail;
+      if (!detail) return;
+      for (const tool of detail.builtinTools) {
+        const saved = detail.settings.builtinTools[tool.id];
+        this.#draftBuiltinTools.set(tool.id, {
+          enabled: saved?.enabled ?? tool.defaultEnabled,
+          exposure: saved?.exposure ?? tool.defaultExposure,
+        });
+      }
+      this.#builtinToolsStatusNotice = "";
+    }
+
+    #hasBuiltinToolsDraftChanges(): boolean {
+      const detail = this.#detail;
+      if (!detail) return false;
+      for (const tool of detail.builtinTools) {
+        const saved = detail.settings.builtinTools[tool.id];
+        const savedEnabled = saved?.enabled ?? tool.defaultEnabled;
+        const savedExposure = saved?.exposure ?? tool.defaultExposure;
+        const draft = this.#draftBuiltinTools.get(tool.id);
+        if (!draft) continue;
+        if (draft.enabled !== savedEnabled || draft.exposure !== savedExposure) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    #renderBuiltinTools() {
+      const list = this.#builtinToolsList;
+      const template = this.#builtinToolTemplate;
+      const detail = this.#detail;
+      if (!list || !template || !detail) return;
+
+      const existingById = new Map<string, HTMLLIElement>();
+      for (const child of list.children) {
+        if (child instanceof HTMLLIElement && child.dataset.toolId) {
+          existingById.set(child.dataset.toolId, child);
+        }
+      }
+
+      const activeIds = new Set<string>();
+      for (const tool of detail.builtinTools) {
+        activeIds.add(tool.id);
+        let row = existingById.get(tool.id);
+        if (!row) {
+          const fragment = template.content.cloneNode(true) as DocumentFragment;
+          const created = fragment.firstElementChild;
+          if (!(created instanceof HTMLLIElement)) continue;
+          created.dataset.toolId = tool.id;
+          list.appendChild(created);
+          row = created;
+        }
+
+        const draft = this.#draftBuiltinTools.get(tool.id) ?? {
+          enabled: tool.defaultEnabled,
+          exposure: tool.defaultExposure,
+        };
+
+        const enabledInput = row.querySelector<HTMLInputElement>("[data-builtin-tool-enabled]");
+        const labelEl = row.querySelector<HTMLLabelElement>("[data-builtin-tool-label]");
+        const nameEl = row.querySelector<HTMLElement>("[data-builtin-tool-name]");
+        const stateEl = row.querySelector<HTMLElement>("[data-builtin-tool-state]");
+        const descEl = row.querySelector<HTMLElement>("[data-builtin-tool-desc]");
+        const exposureGroup = row.querySelector<HTMLFieldSetElement>(
+          "[data-builtin-tool-exposure-group]",
+        );
+        const exposureLegend = row.querySelector<HTMLLegendElement>(
+          "[data-builtin-tool-exposure-legend]",
+        );
+        const directInput = row.querySelector<HTMLInputElement>(
+          "[data-builtin-tool-exposure-direct]",
+        );
+        const directLabel = row.querySelector<HTMLLabelElement>(
+          "[data-builtin-tool-exposure-direct-label]",
+        );
+        const codemodeInput = row.querySelector<HTMLInputElement>(
+          "[data-builtin-tool-exposure-codemode]",
+        );
+        const codemodeLabel = row.querySelector<HTMLLabelElement>(
+          "[data-builtin-tool-exposure-codemode-label]",
+        );
+
+        const enabledId = `builtin-tool-enabled-${tool.id}`;
+        const exposureName = `builtin-tool-exposure-${tool.id}`;
+        const directId = `builtin-tool-exposure-${tool.id}-direct`;
+        const codemodeId = `builtin-tool-exposure-${tool.id}-codemode`;
+
+        if (enabledInput) {
+          enabledInput.id = enabledId;
+          enabledInput.name = enabledId;
+          enabledInput.checked = draft.enabled;
+          enabledInput.disabled = !this.#isOwner || this.#savingBuiltinTools;
+          enabledInput.dataset.toolId = tool.id;
+        }
+        if (labelEl) {
+          labelEl.htmlFor = enabledId;
+        }
+        if (nameEl) {
+          nameEl.textContent = tool.name;
+        }
+        if (stateEl) {
+          stateEl.textContent = draft.enabled
+            ? draft.exposure === "direct"
+              ? "Direct"
+              : "仅 Codemode"
+            : "已禁用";
+          stateEl.classList.toggle("neutral", !draft.enabled);
+        }
+        if (descEl) {
+          descEl.textContent = tool.description;
+        }
+        if (exposureLegend) {
+          exposureLegend.textContent = `${tool.name} 的可见形式`;
+        }
+        if (exposureGroup) {
+          exposureGroup.disabled = !this.#isOwner || !draft.enabled || this.#savingBuiltinTools;
+        }
+        if (directInput) {
+          directInput.id = directId;
+          directInput.name = exposureName;
+          directInput.checked = draft.exposure === "direct";
+          directInput.dataset.toolId = tool.id;
+        }
+        if (directLabel) {
+          directLabel.htmlFor = directId;
+        }
+        if (codemodeInput) {
+          codemodeInput.id = codemodeId;
+          codemodeInput.name = exposureName;
+          codemodeInput.checked = draft.exposure === "codemode";
+          codemodeInput.dataset.toolId = tool.id;
+        }
+        if (codemodeLabel) {
+          codemodeLabel.htmlFor = codemodeId;
+        }
+      }
+
+      for (const [id, row] of existingById) {
+        if (!activeIds.has(id)) {
+          row.remove();
+        }
+      }
+
+      this.#renderBuiltinToolsFooter();
+    }
+
+    #renderBuiltinToolsFooter() {
+      const dirty = this.#hasBuiltinToolsDraftChanges();
+      if (this.#builtinToolsSaveBtn) {
+        this.#builtinToolsSaveBtn.hidden = !this.#isOwner;
+        this.#builtinToolsSaveBtn.disabled = !this.#isOwner || this.#savingBuiltinTools || !dirty;
+      }
+      if (this.#builtinToolsDiscardBtn) {
+        this.#builtinToolsDiscardBtn.hidden = !this.#isOwner || !dirty;
+        this.#builtinToolsDiscardBtn.disabled = this.#savingBuiltinTools;
+      }
+      if (this.#builtinToolsStatus) {
+        if (this.#builtinToolsStatusNotice) {
+          this.#builtinToolsStatus.textContent = this.#builtinToolsStatusNotice;
+        } else if (dirty) {
+          this.#builtinToolsStatus.textContent = "有未保存的更改。";
+        } else {
+          this.#builtinToolsStatus.textContent = "";
+        }
+      }
+    }
+
+    #onBuiltinToolsListChange(event: Event) {
+      if (!this.#isOwner || !(event.target instanceof HTMLInputElement)) return;
+      const input = event.target;
+      const toolId = input.dataset.toolId;
+      if (!toolId) return;
+
+      const current = this.#draftBuiltinTools.get(toolId);
+      if (!current) return;
+
+      if (input.hasAttribute("data-builtin-tool-enabled")) {
+        this.#draftBuiltinTools.set(toolId, {
+          ...current,
+          enabled: input.checked,
+        });
+      } else if (input.type === "radio" && input.checked) {
+        const exposure = input.value as BuiltinToolExposure;
+        if (exposure === "direct" || exposure === "codemode") {
+          this.#draftBuiltinTools.set(toolId, {
+            ...current,
+            exposure,
+          });
+        }
+      }
+
+      this.#builtinToolsStatusNotice = "";
+      this.#renderBuiltinTools();
+    }
+
+    async #onSaveBuiltinTools(event: SubmitEvent) {
+      event.preventDefault();
+      if (!this.#isOwner || !this.#detail || this.#savingBuiltinTools) return;
+      if (!this.#hasBuiltinToolsDraftChanges()) return;
+
+      const payload: Record<string, BuiltinToolConfig> = {};
+      for (const tool of this.#detail.builtinTools) {
+        const draft = this.#draftBuiltinTools.get(tool.id);
+        if (draft) {
+          payload[tool.id] = {
+            enabled: draft.enabled,
+            exposure: draft.exposure,
+          };
+        }
+      }
+
+      this.#savingBuiltinTools = true;
+      this.#builtinToolsStatusNotice = "正在保存内置工具配置…";
+      this.#renderBuiltinTools();
+
+      try {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          builtinTools: payload,
+        });
+        if (this.#detail) {
+          this.#detail = { ...this.#detail, settings };
+        }
+        this.#resetBuiltinToolsDraftFromDetail();
+        this.#builtinToolsStatusNotice = "内置工具配置已保存。";
+        this.#renderBuiltinTools();
+      } catch (error) {
+        if (error instanceof UnauthorizedError) return;
+        this.#builtinToolsStatusNotice =
+          error instanceof ApiError ? error.message : "保存内置工具配置失败，请重试。";
+        this.#renderBuiltinTools();
+      } finally {
+        this.#savingBuiltinTools = false;
+        this.#renderBuiltinTools();
+      }
+    }
+
     #renderGrantMcpOptions() {
       const select = this.#grantMcpSelect;
       const selectField = this.#grantMcpSelectField;
@@ -1986,6 +2336,11 @@ import Layout from "@/layouts/Layout.astro";
           await this.#onSaveModels();
           break;
         }
+        case "discard-builtin-tools-changes": {
+          this.#resetBuiltinToolsDraftFromDetail();
+          this.#renderBuiltinTools();
+          break;
+        }
         case "unbind-credential": {
           const providerId = button.dataset.providerId;
           if (!providerId) return;
@@ -2289,7 +2644,7 @@ import Layout from "@/layouts/Layout.astro";
     font-weight: 550;
     color: var(--fg-muted);
   }
-  input:not([type="checkbox"]),
+  input:not([type="checkbox"], [type="radio"]),
   select,
   textarea {
     box-sizing: border-box;
@@ -2305,7 +2660,7 @@ import Layout from "@/layouts/Layout.astro";
   textarea {
     resize: vertical;
   }
-  input:not([type="checkbox"]):focus-visible,
+  input:not([type="checkbox"], [type="radio"]):focus-visible,
   select:focus-visible,
   textarea:focus-visible {
     border-color: var(--ring);
@@ -2712,6 +3067,99 @@ import Layout from "@/layouts/Layout.astro";
   }
   .mcp-detail {
     overflow-wrap: anywhere;
+  }
+
+  .builtin-tools-form {
+    margin-block-start: 0.25rem;
+  }
+  .builtin-tool-item {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .builtin-tool-toggle {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    cursor: pointer;
+  }
+  .builtin-tool-toggle:has(input:disabled) {
+    cursor: default;
+  }
+  .builtin-tool-body {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    display: grid;
+    gap: 0.18rem;
+  }
+  .builtin-tool-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .builtin-tool-desc {
+    font-size: 0.84rem;
+    color: var(--fg-muted);
+    line-height: 1.45;
+  }
+  .exposure-group {
+    position: relative;
+    flex: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
+  }
+  .exposure-options {
+    display: inline-flex;
+    padding: 0.16rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+    gap: 0.12rem;
+  }
+  .exposure-option {
+    position: relative;
+    display: inline-flex;
+  }
+  .exposure-option-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.24rem 0.6rem;
+    border-radius: 0.34rem;
+    font-size: 0.8rem;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
+  }
+  .exposure-option input:checked + .exposure-option-label {
+    background: var(--surface);
+    color: var(--fg);
+    font-weight: 550;
+    box-shadow: 0 1px 2px oklch(0.15 0.01 65 / 0.08);
+  }
+  .exposure-option input:focus-visible + .exposure-option-label {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .exposure-group:disabled .exposure-options {
+    opacity: 0.55;
+  }
+  .exposure-group:disabled .exposure-option-label {
+    cursor: not-allowed;
+  }
+  .builtin-tools-footer {
+    margin-block-start: 0.35rem;
   }
 
   button {

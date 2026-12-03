@@ -31,6 +31,15 @@ import {
   type ConversationSummary,
   type ServerEvent,
 } from "../shared/protocol.ts";
+import {
+  buildProjectBuiltinExtensions,
+  isBuiltinToolExposure,
+  isBuiltinToolId,
+  normalizeBuiltinToolOverrides,
+  resolveAllBuiltinToolSettings,
+  type BuiltinToolConfig,
+  type BuiltinToolId,
+} from "./builtin-tools.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore } from "./credentials.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
@@ -92,12 +101,14 @@ export interface ProjectSettingsSnapshot {
   readonly defaultModel?: ModelRef;
   readonly systemPrompt?: string;
   readonly enabledModels?: readonly ModelRef[];
+  readonly builtinTools: Readonly<Record<BuiltinToolId, BuiltinToolConfig>>;
 }
 
 export interface ProjectSettingsPatch {
   readonly defaultModel?: ModelRef | null | undefined;
   readonly systemPrompt?: string | null | undefined;
   readonly enabledModels?: readonly ModelRef[] | null | undefined;
+  readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
 }
 
 const modelRefKey = (model: ModelRef): string => `${model.provider}\0${model.modelId}`;
@@ -179,6 +190,7 @@ export class Session extends DurableObject<Env> {
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
   #mcpClients!: McpClientManager;
+  readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
@@ -252,10 +264,18 @@ export class Session extends DurableObject<Env> {
       settingsChanged = true;
     }
 
+    const cleanedBuiltinTools = normalizeBuiltinToolOverrides(settings?.builtinTools);
+    if (
+      JSON.stringify(cleanedBuiltinTools ?? null) !== JSON.stringify(settings?.builtinTools ?? null)
+    ) {
+      settingsChanged = true;
+    }
+
     const normalizedSettings: ProjectAgentSettings = {
       ...(cleanedDefaultModel === undefined ? {} : { defaultModel: cleanedDefaultModel }),
       ...(settings?.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt }),
       ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
+      ...(cleanedBuiltinTools === undefined ? {} : { builtinTools: cleanedBuiltinTools }),
     };
     if (settingsChanged) {
       await this.ctx.storage.put(SETTINGS_STORAGE_KEY, normalizedSettings);
@@ -278,6 +298,7 @@ export class Session extends DurableObject<Env> {
         registry: this.#registry,
         getSettings: () => this.#settings,
       });
+      this.#syncBuiltinExtensions();
       await this.#syncMcpExtensions();
       harness = await Harness.open(
         storage,
@@ -343,6 +364,26 @@ export class Session extends DurableObject<Env> {
     await this.#syncMcpExtensions();
   }
 
+  #syncBuiltinExtensions(): void {
+    const nextExtensions = buildProjectBuiltinExtensions(this.#settings.builtinTools);
+    const nextNames = new Set(nextExtensions.map((extension) => extension.name));
+
+    for (const existingName of this.#installedBuiltinExtensions) {
+      if (!nextNames.has(existingName)) {
+        const installed = this.#registry.snapshot().extension(existingName);
+        if (installed !== undefined) {
+          this.#registry.uninstall(installed);
+        }
+        this.#installedBuiltinExtensions.delete(existingName);
+      }
+    }
+
+    for (const extension of nextExtensions) {
+      this.#registry.install(extension);
+      this.#installedBuiltinExtensions.add(extension.name);
+    }
+  }
+
   #syncMcpExtensions(resetConnections = false): Promise<void> {
     const run = this.#mcpSyncChain.then(async () => {
       if (resetConnections) {
@@ -400,6 +441,7 @@ export class Session extends DurableObject<Env> {
       ...(this.#settings.enabledModels === undefined
         ? {}
         : { enabledModels: this.#settings.enabledModels }),
+      builtinTools: resolveAllBuiltinToolSettings(this.#settings.builtinTools),
     };
   }
 
@@ -461,14 +503,47 @@ export class Session extends DurableObject<Env> {
       }
     }
 
+    let nextBuiltinTools = this.#settings.builtinTools;
+    let builtinToolsChanged = false;
+    if (patch.builtinTools !== undefined) {
+      if (patch.builtinTools === null) {
+        nextBuiltinTools = undefined;
+      } else {
+        const merged: Record<string, BuiltinToolConfig> = {
+          ...resolveAllBuiltinToolSettings(this.#settings.builtinTools),
+        };
+        for (const [toolId, rawConfig] of Object.entries(patch.builtinTools)) {
+          if (!isBuiltinToolId(toolId)) {
+            throw new Error(`未知的内置工具：${toolId}`);
+          }
+          if (
+            typeof rawConfig.enabled !== "boolean" ||
+            !isBuiltinToolExposure(rawConfig.exposure)
+          ) {
+            throw new Error(`内置工具 ${toolId} 配置无效。`);
+          }
+          merged[toolId] = {
+            enabled: rawConfig.enabled,
+            exposure: rawConfig.exposure,
+          };
+        }
+        nextBuiltinTools = normalizeBuiltinToolOverrides(merged);
+      }
+      builtinToolsChanged = true;
+    }
+
     const nextSettings: ProjectAgentSettings = {
       ...(nextDefaultModel === undefined ? {} : { defaultModel: nextDefaultModel }),
       ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
       ...(nextEnabledModels === undefined ? {} : { enabledModels: nextEnabledModels }),
+      ...(nextBuiltinTools === undefined ? {} : { builtinTools: nextBuiltinTools }),
     };
 
     await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
     this.#settings = nextSettings;
+    if (builtinToolsChanged) {
+      this.#syncBuiltinExtensions();
+    }
 
     // If root conversation already exists with no model configured yet, apply the newly set default model.
     if (nextDefaultModel !== undefined) {
