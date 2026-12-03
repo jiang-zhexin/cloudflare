@@ -23,6 +23,7 @@ export class PiSessionClient extends EventTarget {
   #state: SessionSnapshotState;
   #socket: WebSocket | null = null;
   #closed = false;
+  #lifecycleController: AbortController | null = null;
   #reconnectTimer: number | null = null;
   #reconnectAttempt = 0;
   #pendingOpenConversationId: number | null = null;
@@ -43,11 +44,14 @@ export class PiSessionClient extends EventTarget {
 
   connect(): void {
     this.#closed = false;
+    this.#bindLifecycleEvents();
     this.#openSocket();
   }
 
   disconnect(): void {
     this.#closed = true;
+    this.#lifecycleController?.abort();
+    this.#lifecycleController = null;
     if (this.#reconnectTimer !== null) {
       window.clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
@@ -61,6 +65,51 @@ export class PiSessionClient extends EventTarget {
       this.#socket = null;
     }
     this.#setState({ ...this.#state, connection: "closed" });
+  }
+
+  #bindLifecycleEvents(): void {
+    this.#lifecycleController?.abort();
+    const controller = new AbortController();
+    this.#lifecycleController = controller;
+    const { signal } = controller;
+
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.visibilityState === "visible") {
+          this.#reconnectNowIfNeeded();
+        }
+      },
+      { signal },
+    );
+    window.addEventListener("online", () => this.#reconnectNowIfNeeded(), { signal });
+    window.addEventListener(
+      "pageshow",
+      (event) => {
+        if (event.persisted) {
+          this.#reconnectNowIfNeeded();
+        }
+      },
+      { signal },
+    );
+  }
+
+  #reconnectNowIfNeeded(): void {
+    if (this.#closed || this.#state.connection === "closed") return;
+    if (
+      this.#socket !== null &&
+      (this.#socket.readyState === WebSocket.OPEN ||
+        this.#socket.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    if (this.#reconnectTimer !== null) {
+      window.clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    this.#socket = null;
+    this.#reconnectAttempt = Math.max(this.#reconnectAttempt, 1);
+    this.#openSocket();
   }
 
   openConversation(conversationId: number): boolean {

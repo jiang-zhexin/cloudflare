@@ -1964,7 +1964,10 @@ import Layout from "@/layouts/Layout.astro";
   main {
     max-inline-size: 55rem;
     margin-inline: auto;
-    padding: clamp(2rem, 5vw, 4rem) 1.25rem;
+    padding-block: clamp(2rem, 5vw, 4rem)
+      max(clamp(2rem, 5vw, 4rem), env(safe-area-inset-bottom, 0px));
+    padding-inline: max(1.25rem, env(safe-area-inset-left, 0px))
+      max(1.25rem, env(safe-area-inset-right, 0px));
   }
   h1,
   h2,

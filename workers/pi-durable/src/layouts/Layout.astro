@@ -6,8 +6,8 @@ interface Props {
 
 const { title, interactiveWidget } = Astro.props;
 const viewportContent = interactiveWidget
-  ? `width=device-width, initial-scale=1, interactive-widget=${interactiveWidget}`
-  : "width=device-width, initial-scale=1";
+  ? `width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=${interactiveWidget}`
+  : "width=device-width, initial-scale=1, viewport-fit=cover";
 ---
 
 <!doctype html>
@@ -16,7 +16,13 @@ const viewportContent = interactiveWidget
     <meta charset="utf-8" />
     <meta name="viewport" content={viewportContent} />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#faf8f4" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Zhexin" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <script is:inline>
       let status = localStorage.getItem("theme");
       if (status !== "light" && status !== "dark") {
@@ -24,6 +30,10 @@ const viewportContent = interactiveWidget
         localStorage.setItem("theme", status);
       }
       document.documentElement.dataset.theme = status;
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) {
+        themeMeta.setAttribute("content", status === "dark" ? "#1b1916" : "#faf8f4");
+      }
     </script>
     <title>{title}</title>
   </head>

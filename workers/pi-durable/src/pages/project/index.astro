@@ -52,7 +52,7 @@ import "@/client/markdown/prose.css";
       <aside class="sidebar" data-sidebar aria-label="会话列表">
         <div class="sidebar-brand">
           <a class="brand-link" href="/" aria-label="返回工作台">
-            <Icon width={32} height={28} aria-hidden="true" />
+            <Icon width={28} height={28} aria-hidden="true" />
           </a>
           <span class="sep" aria-hidden="true">
             /
@@ -3344,8 +3344,8 @@ import "@/client/markdown/prose.css";
 
   .top-controls {
     position: absolute;
-    inset-block-start: 0.75rem;
-    inset-inline-end: clamp(0.75rem, 2vw, 1.25rem);
+    inset-block-start: calc(0.75rem + env(safe-area-inset-top, 0px));
+    inset-inline-end: max(clamp(0.75rem, 2vw, 1.25rem), env(safe-area-inset-right, 0px));
     z-index: 2;
     display: flex;
     align-items: center;
@@ -3363,8 +3363,9 @@ import "@/client/markdown/prose.css";
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    block-size: 3.5rem;
-    padding-inline: 0.75rem;
+    block-size: calc(3.5rem + env(safe-area-inset-top, 0px));
+    padding-block-start: env(safe-area-inset-top, 0px);
+    padding-inline: max(0.75rem, env(safe-area-inset-left, 0px)) 0.75rem;
     box-sizing: border-box;
     min-inline-size: 0;
   }
@@ -3555,7 +3556,8 @@ import "@/client/markdown/prose.css";
   }
   .sidebar-foot {
     flex: none;
-    padding: 0.35rem 0.75rem 0.75rem;
+    padding-block: 0.35rem max(0.75rem, env(safe-area-inset-bottom, 0px));
+    padding-inline: max(0.75rem, env(safe-area-inset-left, 0px)) 0.75rem;
   }
   .sidebar-settings-btn {
     display: flex;
@@ -3854,12 +3856,14 @@ import "@/client/markdown/prose.css";
     overflow-y: auto;
     scrollbar-gutter: stable;
     overscroll-behavior: contain;
-    padding: 1.5rem clamp(0.85rem, 3vw, 2rem);
+    padding-block: calc(1.5rem + env(safe-area-inset-top, 0px)) 1.5rem;
+    padding-inline: max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-left, 0px))
+      max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
   }
   @container chat-main (inline-size < 65rem) {
     .messages-viewport {
-      padding-block-start: 3.5rem;
-      scroll-padding-block-start: 3.5rem;
+      padding-block-start: calc(3.5rem + env(safe-area-inset-top, 0px));
+      scroll-padding-block-start: calc(3.5rem + env(safe-area-inset-top, 0px));
     }
   }
   .messages-inner {
@@ -4460,7 +4464,9 @@ import "@/client/markdown/prose.css";
 
   .composer {
     flex: none;
-    padding: 0.5rem clamp(0.85rem, 3vw, 2rem) max(1.25rem, env(safe-area-inset-bottom, 0px));
+    padding-block: 0.5rem max(1.25rem, env(safe-area-inset-bottom, 0px));
+    padding-inline: max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-left, 0px))
+      max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
     background: var(--bg);
   }
   .composer-box {
@@ -4818,8 +4824,8 @@ import "@/client/markdown/prose.css";
     .sidebar-toggle {
       display: grid;
       position: absolute;
-      inset-block-start: 0.75rem;
-      inset-inline-start: clamp(0.75rem, 2vw, 1.25rem);
+      inset-block-start: calc(0.75rem + env(safe-area-inset-top, 0px));
+      inset-inline-start: max(clamp(0.75rem, 2vw, 1.25rem), env(safe-area-inset-left, 0px));
       z-index: 2;
       background: var(--bg);
     }
@@ -5243,8 +5249,10 @@ import "@/client/markdown/prose.css";
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    block-size: 3.5rem;
-    padding-inline: 0.9rem 0.65rem;
+    block-size: calc(3.5rem + env(safe-area-inset-top, 0px));
+    padding-block-start: env(safe-area-inset-top, 0px);
+    padding-inline: 0.9rem max(0.65rem, env(safe-area-inset-right, 0px));
+    box-sizing: border-box;
   }
   .tree-panel-title-group {
     display: flex;
@@ -5304,7 +5312,8 @@ import "@/client/markdown/prose.css";
     overflow-y: auto;
     scrollbar-gutter: stable;
     overscroll-behavior: contain;
-    padding: 0.15rem 0.8rem 1.25rem;
+    padding-block: 0.15rem max(1.25rem, env(safe-area-inset-bottom, 0px));
+    padding-inline: 0.8rem max(0.8rem, env(safe-area-inset-right, 0px));
   }
   .tree-loading {
     margin: 1rem 0;

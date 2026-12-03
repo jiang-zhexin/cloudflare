@@ -12,7 +12,7 @@ const { compact = false } = Astro.props;
 <header class:list={["topbar", { compact }]}>
   <div class="topbar-start">
     <a class="brand" href="/" aria-label="Zhexin Cloud">
-      <Icon width={32} height={28} aria-hidden="true" />
+      <Icon width={28} height={28} aria-hidden="true" />
       <span class="brand-name">Zhexin Cloud</span>
     </a>
     <slot name="start" />
@@ -25,7 +25,7 @@ const { compact = false } = Astro.props;
 
 <style>
   :global(html) {
-    --topbar-height: 3.5rem;
+    --topbar-height: calc(3.5rem + env(safe-area-inset-top, 0px));
   }
   .topbar,
   .topbar-start,
@@ -41,12 +41,15 @@ const { compact = false } = Astro.props;
     inset-block-start: 0;
     z-index: 2;
     block-size: var(--topbar-height);
-    padding: 0.5rem clamp(1rem, 3vw, 2.5rem);
+    padding-block: calc(0.5rem + env(safe-area-inset-top, 0px)) 0.5rem;
+    padding-inline: max(clamp(1rem, 3vw, 2.5rem), env(safe-area-inset-left, 0px))
+      max(clamp(1rem, 3vw, 2.5rem), env(safe-area-inset-right, 0px));
     box-sizing: border-box;
     background-color: var(--bg);
   }
   .topbar.compact {
-    padding-inline: clamp(0.75rem, 2vw, 1.25rem);
+    padding-inline: max(clamp(0.75rem, 2vw, 1.25rem), env(safe-area-inset-left, 0px))
+      max(clamp(0.75rem, 2vw, 1.25rem), env(safe-area-inset-right, 0px));
   }
   .topbar-start,
   .topbar-end {

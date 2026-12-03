@@ -11,6 +11,11 @@ import SunIcon from "@/assets/icons/sun.svg";
 </theme-switch>
 
 <script>
+  const THEME_COLORS = {
+    light: "#faf8f4",
+    dark: "#1b1916",
+  } as const;
+
   class ThemeSwitch extends HTMLElement {
     #controller?: AbortController;
     #observer?: MutationObserver;
@@ -27,6 +32,16 @@ import SunIcon from "@/assets/icons/sun.svg";
       this.addEventListener("click", (event) => this.#onClick(event), {
         signal: this.#controller.signal,
       });
+      window.addEventListener(
+        "storage",
+        (event) => {
+          if (event.key !== "theme") return;
+          if (event.newValue === "light" || event.newValue === "dark") {
+            document.documentElement.dataset.theme = event.newValue;
+          }
+        },
+        { signal: this.#controller.signal },
+      );
 
       this.#observer = new MutationObserver(() => this.#sync());
       this.#observer.observe(document.documentElement, {
@@ -45,6 +60,10 @@ import SunIcon from "@/assets/icons/sun.svg";
     #sync() {
       const isDark = document.documentElement.dataset.theme === "dark";
       this.#button?.setAttribute("aria-pressed", String(isDark));
+      const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+      if (themeMeta) {
+        themeMeta.content = isDark ? THEME_COLORS.dark : THEME_COLORS.light;
+      }
     }
 
     #onClick(event: MouseEvent) {
