@@ -26,7 +26,15 @@ const mdParser = new Marked({
   gfm: true,
   breaks: true,
 });
-mdParser.use({ extensions: mathExtensions });
+mdParser.use({
+  extensions: mathExtensions,
+  tokenizer: {
+    // Disable GFM extended bare-URL autolinks; explicit [text](url) and <url> still work.
+    url() {
+      return undefined;
+    },
+  },
+});
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: "&",
