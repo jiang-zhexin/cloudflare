@@ -57,6 +57,26 @@ const clientCommandSchema = v.variant("type", [
     type: v.literal("conversation.delete"),
     requestId: requestIdSchema,
     conversationId: positiveInt,
+    cascade: v.optional(v.boolean()),
+  }),
+  v.object({
+    type: v.literal("conversation.fork"),
+    requestId: requestIdSchema,
+    conversationId: positiveInt,
+    atEntryId: v.optional(positiveInt),
+    beforeEntryId: v.optional(positiveInt),
+    mode: v.picklist(["branch", "fork"]),
+    title: v.optional(
+      v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS)),
+    ),
+    initialPrompt: v.optional(
+      v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(MAX_PROMPT_CHARACTERS)),
+    ),
+  }),
+  v.object({
+    type: v.literal("conversation.tree"),
+    requestId: requestIdSchema,
+    conversationId: positiveInt,
   }),
   v.object({
     type: v.literal("conversation.entries"),
@@ -111,9 +131,49 @@ export function parseClientCommand(raw: string): ClientCommand {
   return result.output;
 }
 
+export interface ConversationParentRef {
+  readonly conversationId: number;
+  readonly at: number;
+}
+
 export interface ConversationSummary {
   readonly id: number;
   readonly title?: string;
+  readonly parent?: ConversationParentRef;
+  readonly rootId: number;
+  readonly standalone?: boolean;
+}
+
+export interface ConversationTreeNode {
+  readonly id: string;
+  readonly entryId: number;
+  readonly forkAtEntryId: number;
+  readonly conversationId: number;
+  readonly role: "user" | "assistant" | "system";
+  readonly speaker: string;
+  readonly preview: string;
+  readonly replyPreview?: string;
+  readonly replyEntryId?: number;
+  readonly toolCount?: number;
+  readonly model?: string;
+  readonly timestamp?: number;
+  readonly isForkPoint?: boolean;
+}
+
+export interface ConversationTreeBranch {
+  readonly id: number;
+  readonly title?: string;
+  readonly parent?: ConversationParentRef;
+  readonly isRunning: boolean;
+  readonly viewers: readonly string[];
+  readonly ownEntryCount: number;
+  readonly nodes: readonly ConversationTreeNode[];
+}
+
+export interface ConversationTreeSnapshot {
+  readonly rootId: number;
+  readonly rootTitle?: string;
+  readonly branches: readonly ConversationTreeBranch[];
 }
 
 export interface ProtocolError {
@@ -135,6 +195,7 @@ export type CommandResult =
       readonly conversationId?: number;
       readonly submissionId?: number;
       readonly page?: EntryPageResult;
+      readonly tree?: ConversationTreeSnapshot;
     }
   | {
       readonly type: "command.result";

@@ -19,7 +19,11 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
-import type { ConversationSummary, ServerEvent } from "@/shared/protocol.ts";
+import type {
+  ConversationSummary,
+  ConversationTreeSnapshot,
+  ServerEvent,
+} from "@/shared/protocol.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
 
@@ -62,8 +66,35 @@ export interface ThinkingView {
   readonly level?: ModelThinkingLevel;
 }
 
+export interface InlineBranchGroup {
+  readonly forkAtEntryId: number;
+  readonly parentConversationId: number;
+  readonly branches: readonly ConversationSummary[];
+  readonly activeIndex: number;
+}
+
+export interface ForkBoundaryInfo {
+  readonly fromConversationId: number;
+  readonly fromLabel: string;
+}
+
+export interface SidebarTreeItem {
+  readonly root: ConversationSummary;
+  readonly branchCount: number;
+  readonly latestBranchId: number;
+  readonly isActive: boolean;
+  readonly parentLabel?: string;
+}
+
 export interface ChatMessageItem {
   readonly key: string;
+  readonly entryId?: number;
+  readonly turnEndEntryId?: number;
+  readonly sourceConversationId?: number;
+  readonly canForkAfter?: boolean;
+  readonly canEditBranch?: boolean;
+  readonly forkBoundary?: ForkBoundaryInfo;
+  readonly branchGroup?: InlineBranchGroup;
   readonly role: "user" | "assistant" | "system";
   readonly speaker: string;
   readonly text: string;
@@ -87,6 +118,8 @@ export interface SessionSnapshotState {
   readonly oldestLoadedId: number | null;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
+  readonly tree: ConversationTreeSnapshot | null;
+  readonly treeLoading: boolean;
   readonly error: string | null;
 }
 
@@ -103,8 +136,58 @@ export function createInitialSessionState(
     oldestLoadedId: null,
     hasOlder: false,
     loadingOlder: false,
+    tree: null,
+    treeLoading: false,
     error: null,
   };
+}
+
+export function formatConversationLabel(conv: ConversationSummary): string {
+  return conv.title?.trim() || `对话 #${conv.id}`;
+}
+
+export function deriveSidebarTrees(
+  conversations: readonly ConversationSummary[],
+  activeConversationId: number | null,
+): readonly SidebarTreeItem[] {
+  const byId = new Map<number, ConversationSummary>();
+  const groups = new Map<number, ConversationSummary[]>();
+
+  for (const conv of conversations) {
+    byId.set(conv.id, conv);
+    const list = groups.get(conv.rootId);
+    if (list) list.push(conv);
+    else groups.set(conv.rootId, [conv]);
+  }
+
+  const items: SidebarTreeItem[] = [];
+  for (const [rootId, members] of groups) {
+    const ordered = members.toSorted((a, b) => a.id - b.id);
+    const root = byId.get(rootId) ?? ordered[0];
+    if (root === undefined) continue;
+    const latest = ordered.at(-1) ?? root;
+    const isActive =
+      activeConversationId !== null && ordered.some((item) => item.id === activeConversationId);
+
+    let parentLabel: string | undefined;
+    if (root.standalone && root.parent !== undefined) {
+      const parentConv = byId.get(root.parent.conversationId);
+      const parentRoot = parentConv ? (byId.get(parentConv.rootId) ?? parentConv) : undefined;
+      if (parentRoot !== undefined) {
+        parentLabel = formatConversationLabel(parentRoot);
+      }
+    }
+
+    items.push({
+      root,
+      branchCount: ordered.length,
+      latestBranchId: latest.id,
+      isActive,
+      ...(parentLabel === undefined ? {} : { parentLabel }),
+    });
+  }
+
+  return items.toSorted((a, b) => b.latestBranchId - a.latestBranchId);
 }
 
 function extractUserText(content: UserMessage["content"]): string {
@@ -355,9 +438,14 @@ function buildToolCallView(
   };
 }
 
+interface IndexedToolResult {
+  readonly entryId: number;
+  readonly message: ToolResultMessage;
+}
+
 function entryToChatMessage(
   entry: EntryRecord,
-  toolResultsByCallId: ReadonlyMap<string, ToolResultMessage>,
+  toolResultsByCallId: ReadonlyMap<string, IndexedToolResult>,
   liveToolsByCallId: ReadonlyMap<string, ToolSlot>,
   liveNestedByParent: ReadonlyMap<string, readonly NestedToolSlot[]>,
   matchedToolResultIds: Set<string>,
@@ -369,6 +457,10 @@ function entryToChatMessage(
     const { speaker, text } = parseAttributedUserText(raw);
     return {
       key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId: entry.id,
+      sourceConversationId: entry.conversationId,
+      canEditBranch: true,
       role: "user",
       speaker,
       text,
@@ -390,21 +482,37 @@ function entryToChatMessage(
         ? `${firstModelMessage.provider} / ${firstModelMessage.model}`
         : undefined;
 
+    let turnEndEntryId: number = entry.id;
+    let hasIncompleteTools = false;
     const toolCallViews = toolCalls.map((call) => {
-      const result = toolResultsByCallId.get(call.id);
-      if (result !== undefined) {
+      const indexed = toolResultsByCallId.get(call.id);
+      if (indexed !== undefined) {
         matchedToolResultIds.add(call.id);
+        if (indexed.entryId > turnEndEntryId) turnEndEntryId = indexed.entryId;
       }
-      return buildToolCallView(
+      const view = buildToolCallView(
         call,
-        result,
+        indexed?.message,
         liveToolsByCallId.get(call.id),
         liveNestedByParent.get(call.id),
       );
+      if (
+        view.status === "pending" ||
+        view.status === "running" ||
+        view.status === "sleeping" ||
+        view.status === "waiting"
+      ) {
+        hasIncompleteTools = true;
+      }
+      return view;
     });
 
     return {
       key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId,
+      sourceConversationId: entry.conversationId,
+      canForkAfter: !hasIncompleteTools,
       role: "assistant",
       speaker: "Assistant",
       text: text || (toolCallViews.length > 0 || thinking !== undefined ? "" : "（空回复）"),
@@ -460,11 +568,11 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
 
   const orderedEntries = [...merged.values()].toSorted((a, b) => a.id - b.id);
 
-  const toolResultsByCallId = new Map<string, ToolResultMessage>();
+  const toolResultsByCallId = new Map<string, IndexedToolResult>();
   for (const entry of orderedEntries) {
     const first = entry.model?.[0];
     if (entry.kind === "pi.tool-result" && isToolResultMessage(first)) {
-      toolResultsByCallId.set(first.toolCallId, first);
+      toolResultsByCallId.set(first.toolCallId, { entryId: entry.id, message: first });
     }
   }
 
@@ -512,6 +620,9 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       const nestedCalls = extractCodemodeDetailsCalls(first.details);
       items.push({
         key: `entry-${entry.id}`,
+        entryId: entry.id,
+        turnEndEntryId: entry.id,
+        sourceConversationId: entry.conversationId,
         role: "assistant",
         speaker: "Assistant",
         text: "",
@@ -527,6 +638,116 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
         ],
         ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
       });
+    }
+  }
+
+  // Enrich committed messages with inline branch switchers and fork inheritance boundaries.
+  const activeId = state.activeConversationId;
+  if (activeId !== null && state.conversations.length > 0) {
+    const convById = new Map<number, ConversationSummary>();
+    for (const conv of state.conversations) convById.set(conv.id, conv);
+    const activeConv = convById.get(activeId);
+
+    if (activeConv !== undefined) {
+      // Map each fork point on the active ancestor path -> the branch ID chosen on the active path.
+      const activeChoiceAtFork = new Map<string, number>();
+      let walk: ConversationSummary | undefined = activeConv;
+      const visited = new Set<number>();
+      while (walk !== undefined && !visited.has(walk.id)) {
+        visited.add(walk.id);
+        if (walk.standalone || walk.parent === undefined) break;
+        activeChoiceAtFork.set(`${walk.parent.conversationId}:${walk.parent.at}`, walk.id);
+        walk = convById.get(walk.parent.conversationId);
+      }
+
+      // Group in-tree child forks by parent conversation ID.
+      const forksByParentConv = new Map<number, Map<number, ConversationSummary[]>>();
+      for (const conv of state.conversations) {
+        if (conv.standalone || conv.parent === undefined || conv.rootId !== activeConv.rootId) {
+          continue;
+        }
+        let byEntry = forksByParentConv.get(conv.parent.conversationId);
+        if (!byEntry) {
+          byEntry = new Map<number, ConversationSummary[]>();
+          forksByParentConv.set(conv.parent.conversationId, byEntry);
+        }
+        const list = byEntry.get(conv.parent.at);
+        if (list) list.push(conv);
+        else byEntry.set(conv.parent.at, [conv]);
+      }
+
+      const activeParentConv =
+        activeConv.parent === undefined
+          ? undefined
+          : convById.get(activeConv.parent.conversationId);
+      const activeParentLabel =
+        activeParentConv !== undefined
+          ? formatConversationLabel(convById.get(activeParentConv.rootId) ?? activeParentConv)
+          : activeConv.parent !== undefined
+            ? `对话 #${activeConv.parent.conversationId}`
+            : undefined;
+      let sawInherited = false;
+      let markedBoundary = false;
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item === undefined || item.entryId === undefined) continue;
+        const startId = item.entryId;
+        const endId = item.turnEndEntryId ?? startId;
+        const ownerId = item.sourceConversationId;
+
+        let branchGroup: InlineBranchGroup | undefined;
+        if (ownerId !== undefined) {
+          const byEntry = forksByParentConv.get(ownerId);
+          if (byEntry !== undefined) {
+            for (const [atEntryId, children] of byEntry) {
+              if (atEntryId >= startId && atEntryId <= endId && children.length > 0) {
+                const parentConv = convById.get(ownerId);
+                const sortedChildren = children.toSorted((a, b) => a.id - b.id);
+                const branches =
+                  parentConv !== undefined ? [parentConv, ...sortedChildren] : sortedChildren;
+                const chosenId = activeChoiceAtFork.get(`${ownerId}:${atEntryId}`) ?? ownerId;
+                const activeIndex = Math.max(
+                  0,
+                  branches.findIndex((b) => b.id === chosenId),
+                );
+                branchGroup = {
+                  forkAtEntryId: atEntryId,
+                  parentConversationId: ownerId,
+                  branches,
+                  activeIndex,
+                };
+                break;
+              }
+            }
+          }
+        }
+
+        let forkBoundary: ForkBoundaryInfo | undefined;
+        if (ownerId !== undefined && ownerId !== activeId) {
+          sawInherited = true;
+        } else if (
+          !markedBoundary &&
+          sawInherited &&
+          ownerId === activeId &&
+          activeConv.parent !== undefined &&
+          activeParentLabel !== undefined
+        ) {
+          markedBoundary = true;
+          forkBoundary = {
+            fromConversationId: activeConv.parent.conversationId,
+            fromLabel: activeParentLabel,
+          };
+        }
+
+        if (branchGroup !== undefined || forkBoundary !== undefined) {
+          items[i] = {
+            ...item,
+            ...(branchGroup === undefined ? {} : { branchGroup }),
+            ...(forkBoundary === undefined ? {} : { forkBoundary }),
+          };
+        }
+      }
     }
   }
 
@@ -595,9 +816,12 @@ export function applyServerEvent(
       const sameConversation = state.activeConversationId === event.conversationId;
       const olderEntries = sameConversation ? state.olderEntries : [];
       const firstEntryId = olderEntries[0]?.id ?? event.view.entries[0]?.id ?? null;
-      const hasOlder =
-        event.view.before !== undefined &&
-        (olderEntries.length === 0 || (firstEntryId !== null && firstEntryId > 1));
+      const hasOlder = olderEntries.length === 0 ? event.view.before !== undefined : state.hasOlder;
+      const activeSummary = state.conversations.find((item) => item.id === event.conversationId);
+      const keepTree =
+        state.tree !== null &&
+        activeSummary !== undefined &&
+        state.tree.rootId === activeSummary.rootId;
       return {
         ...state,
         activeConversationId: event.conversationId,
@@ -607,6 +831,7 @@ export function applyServerEvent(
         oldestLoadedId: firstEntryId,
         hasOlder,
         loadingOlder: false,
+        tree: keepTree ? state.tree : null,
         error: null,
       };
     }
@@ -639,6 +864,8 @@ export function applyServerEvent(
               oldestLoadedId: null,
               hasOlder: false,
               loadingOlder: false,
+              tree: null,
+              treeLoading: false,
               error: null,
             }
           : {}),
@@ -650,6 +877,7 @@ export function applyServerEvent(
         return {
           ...state,
           loadingOlder: false,
+          treeLoading: false,
           error: event.error.message,
         };
       }
@@ -668,6 +896,14 @@ export function applyServerEvent(
           oldestLoadedId: ordered[0]?.id ?? state.oldestLoadedId,
           hasOlder: event.page.next !== undefined,
           loadingOlder: false,
+          error: null,
+        };
+      }
+      if (event.command === "conversation.tree" && event.tree !== undefined) {
+        return {
+          ...state,
+          tree: event.tree,
+          treeLoading: false,
           error: null,
         };
       }

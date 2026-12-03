@@ -22,7 +22,8 @@ export class PiSessionClient extends EventTarget {
   #reconnectAttempt = 0;
   #pendingOpenConversationId: number | null = null;
   #pendingOpenRequestId: string | null = null;
-  #awaitingNewConversation = false;
+  #awaitingNewRequestId: string | null = null;
+  #awaitingNewPreviousId: number | null = null;
 
   constructor(projectId: string, initialConversationId: number | null = null) {
     super();
@@ -62,7 +63,8 @@ export class PiSessionClient extends EventTarget {
       this.#setState({ ...this.#state, error: "当前未连接到实时会话，请稍候重试。" });
       return false;
     }
-    this.#awaitingNewConversation = false;
+    this.#awaitingNewRequestId = null;
+    this.#awaitingNewPreviousId = null;
     this.#pendingOpenConversationId = conversationId;
     this.#pendingOpenRequestId = null;
 
@@ -87,7 +89,8 @@ export class PiSessionClient extends EventTarget {
   startDraft(): void {
     const wasWatching =
       this.#state.activeConversationId !== null || this.#pendingOpenConversationId !== null;
-    this.#awaitingNewConversation = false;
+    this.#awaitingNewRequestId = null;
+    this.#awaitingNewPreviousId = null;
     this.#pendingOpenConversationId = null;
     this.#pendingOpenRequestId = null;
     this.#setState({
@@ -99,6 +102,8 @@ export class PiSessionClient extends EventTarget {
       oldestLoadedId: null,
       hasOlder: false,
       loadingOlder: false,
+      tree: null,
+      treeLoading: false,
       error: null,
     });
     if (wasWatching && this.#socket?.readyState === WebSocket.OPEN) {
@@ -122,14 +127,20 @@ export class PiSessionClient extends EventTarget {
     const trimmed = content.trim();
     if (trimmed.length === 0) return false;
     if (conversationId === null) {
-      this.#awaitingNewConversation = true;
-      return this.#send({
+      const requestId = crypto.randomUUID();
+      this.#awaitingNewRequestId = requestId;
+      this.#awaitingNewPreviousId = null;
+      const sent = this.#send({
         type: "prompt.submit",
-        requestId: crypto.randomUUID(),
+        requestId,
         ...(model === undefined ? {} : { model }),
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         content: trimmed,
       });
+      if (!sent) {
+        this.#awaitingNewRequestId = null;
+      }
+      return sent;
     }
     return this.#send({
       type: "prompt.submit",
@@ -150,7 +161,7 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
-  deleteConversation(conversationId: number): boolean {
+  deleteConversation(conversationId: number, cascade = false): boolean {
     if (this.#pendingOpenConversationId === conversationId) {
       this.#pendingOpenConversationId = null;
       this.#pendingOpenRequestId = null;
@@ -160,6 +171,53 @@ export class PiSessionClient extends EventTarget {
     }
     return this.#send({
       type: "conversation.delete",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      ...(cascade ? { cascade: true } : {}),
+    });
+  }
+
+  forkConversation(options: {
+    readonly conversationId: number;
+    readonly atEntryId?: number;
+    readonly beforeEntryId?: number;
+    readonly mode: "branch" | "fork";
+    readonly title?: string;
+    readonly initialPrompt?: string;
+  }): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
+    const requestId = crypto.randomUUID();
+    this.#awaitingNewRequestId = requestId;
+    this.#awaitingNewPreviousId = this.#state.activeConversationId;
+    const sent = this.#send({
+      type: "conversation.fork",
+      requestId,
+      conversationId: options.conversationId,
+      ...(options.atEntryId === undefined ? {} : { atEntryId: options.atEntryId }),
+      ...(options.beforeEntryId === undefined ? {} : { beforeEntryId: options.beforeEntryId }),
+      mode: options.mode,
+      ...(options.title === undefined ? {} : { title: options.title }),
+      ...(options.initialPrompt === undefined ? {} : { initialPrompt: options.initialPrompt }),
+    });
+    if (!sent) {
+      this.#awaitingNewRequestId = null;
+      this.#awaitingNewPreviousId = null;
+    }
+    return sent;
+  }
+
+  requestTree(conversationId: number): boolean {
+    if (this.#socket?.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.#setState({ ...this.#state, treeLoading: true });
+    return this.#send({
+      type: "conversation.tree",
       requestId: crypto.randomUUID(),
       conversationId,
     });
@@ -256,16 +314,26 @@ export class PiSessionClient extends EventTarget {
       try {
         const parsed = JSON.parse(event.data) as ServerEvent;
         if (parsed.type === "conversation.view") {
+          const awaitingNew = this.#awaitingNewRequestId !== null;
+          const isNewConversationView =
+            awaitingNew && parsed.conversationId !== this.#awaitingNewPreviousId;
           const matchesPending = this.#pendingOpenConversationId === parsed.conversationId;
           const matchesRestoredActive =
             this.#pendingOpenConversationId === null &&
             this.#state.activeConversationId === parsed.conversationId;
-          if (!this.#awaitingNewConversation && !matchesPending && !matchesRestoredActive) {
+          if (!isNewConversationView && !matchesPending && !matchesRestoredActive) {
             return;
           }
-          this.#awaitingNewConversation = false;
-          this.#pendingOpenConversationId = null;
-          this.#pendingOpenRequestId = null;
+          // Only clear awaiting-new state once the NEW conversation's view arrives.
+          // A #restoreViews() refresh for the previous conversation after DO wake-up must NOT clear it.
+          if (isNewConversationView) {
+            this.#awaitingNewRequestId = null;
+            this.#awaitingNewPreviousId = null;
+          }
+          if (matchesPending || isNewConversationView) {
+            this.#pendingOpenConversationId = null;
+            this.#pendingOpenRequestId = null;
+          }
         } else if (parsed.type === "conversation.deleted") {
           if (this.#pendingOpenConversationId === parsed.conversationId) {
             this.#pendingOpenConversationId = null;
@@ -300,8 +368,23 @@ export class PiSessionClient extends EventTarget {
               });
               return;
             }
-          } else if (parsed.command === "prompt.submit" && !parsed.ok) {
-            this.#awaitingNewConversation = false;
+          } else if (parsed.command === "prompt.submit" || parsed.command === "conversation.fork") {
+            const matchesAwaiting = parsed.requestId === this.#awaitingNewRequestId;
+            if (matchesAwaiting) {
+              this.#awaitingNewRequestId = null;
+              this.#awaitingNewPreviousId = null;
+            }
+            if (
+              parsed.ok &&
+              parsed.conversationId !== undefined &&
+              (matchesAwaiting || parsed.command === "conversation.fork") &&
+              this.#state.activeConversationId !== parsed.conversationId &&
+              this.#pendingOpenConversationId !== parsed.conversationId
+            ) {
+              this.#setState(applyServerEvent(this.#state, parsed));
+              this.openConversation(parsed.conversationId);
+              return;
+            }
           }
         }
         this.#setState(applyServerEvent(this.#state, parsed));

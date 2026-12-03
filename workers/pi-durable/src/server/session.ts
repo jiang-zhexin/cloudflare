@@ -13,10 +13,13 @@ import {
   type Cursor,
   defineDocFamily,
   type EntryId,
+  type EntryRecord,
   Harness,
+  LiveDoc,
   type ModelRef,
   type Registry,
   ROOT_CONVERSATION_ID,
+  type Tx,
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
@@ -29,6 +32,8 @@ import {
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
+  type ConversationTreeBranch,
+  type ConversationTreeSnapshot,
   type ServerEvent,
 } from "../shared/protocol.ts";
 import {
@@ -45,6 +50,12 @@ import { D1ProjectCredentialStore } from "./credentials.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
+import {
+  collectCascadeDeleteIds,
+  resolveTreeTopology,
+  summarizeEntriesToTreeNodes,
+  type ConversationMetaEntry,
+} from "./tree.ts";
 
 export const INTERNAL_PROJECT_ID_HEADER = "x-pi-project-id";
 export const INTERNAL_USER_ID_HEADER = "x-pi-user-id";
@@ -59,11 +70,6 @@ const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 
-interface ConversationMetaEntry {
-  readonly title?: string;
-  readonly deleted?: boolean;
-}
-
 interface PendingPromptEntry {
   readonly requestId: string;
   readonly conversationId: ConversationId;
@@ -71,7 +77,7 @@ interface PendingPromptEntry {
 }
 
 type ConversationCommandReceipt = {
-  command: "prompt.submit";
+  command: "prompt.submit" | "conversation.fork";
   conversationId: ConversationId;
 };
 
@@ -176,13 +182,8 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
 
 const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
 
-const conversationSummary = (
-  conversation: ConversationRecord,
-  meta: ConversationMetaEntry | undefined,
-): ConversationSummary => ({
-  id: conversation.id,
-  ...(meta?.title === undefined ? {} : { title: meta.title }),
-});
+const TREE_ENTRY_SCAN_PAGE = 200;
+const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
 
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
@@ -838,23 +839,35 @@ export class Session extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        await this.#removePendingPromptsForConversation(conversation.id);
-        await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined);
-        const key = String(conversation.id);
-        const existing = this.#conversationMeta[key];
-        const nextMeta: Record<string, ConversationMetaEntry> = {
-          ...this.#conversationMeta,
-          [key]: { ...existing, deleted: true },
-        };
+        const idsToDelete: readonly number[] = command.cascade
+          ? await this.#harness.commit(async (tx) => {
+              const allRecords = await this.#scanAllConversations(tx);
+              return collectCascadeDeleteIds(conversation.id, allRecords, this.#conversationMeta);
+            }, BACKGROUND_CONTEXT)
+          : [conversation.id];
+
+        const deletedSet = new Set<number>(idsToDelete);
+        const nextMeta: Record<string, ConversationMetaEntry> = { ...this.#conversationMeta };
+
+        for (const targetId of idsToDelete) {
+          const cid = targetId as ConversationId;
+          await this.#removePendingPromptsForConversation(cid);
+          const conv = await this.#harness.conversation(cid, BACKGROUND_CONTEXT);
+          await conv?.abort(BACKGROUND_CONTEXT).catch(() => undefined);
+          const key = String(targetId);
+          nextMeta[key] = { ...nextMeta[key], deleted: true };
+        }
+
         await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
         this.#conversationMeta = nextMeta;
 
         for (const conn of this.#connections()) {
           const connState = connectionState(conn);
-          if (connState?.conversationId === conversation.id) {
+          if (connState?.conversationId !== undefined && deletedSet.has(connState.conversationId)) {
+            const deletedId = connState.conversationId;
             await this.#stopView(conn);
             setConnectionState(conn, { userId: connState.userId, username: connState.username });
-            this.#send(conn, { type: "conversation.deleted", conversationId: conversation.id });
+            this.#send(conn, { type: "conversation.deleted", conversationId: deletedId });
           }
         }
         await this.#broadcastSessionSnapshot();
@@ -864,6 +877,186 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: conversation.id,
+        });
+        return;
+      }
+
+      case "conversation.fork": {
+        const sourceId = command.conversationId as ConversationId;
+        await this.#requireConversation(sourceId);
+
+        const forkResult = await this.#harness.commit(async (tx) => {
+          const receiptDoc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
+          if (receiptDoc.receipt !== undefined) {
+            return {
+              conversationId: receiptDoc.receipt.conversationId,
+              created: false,
+              inheritedTitle: undefined as string | undefined,
+              isStandalone: command.mode === "fork",
+            };
+          }
+
+          const allRecords = await this.#scanAllConversations(tx);
+          const topology = resolveTreeTopology(allRecords, this.#conversationMeta);
+          const sourceSummary = topology.summaryById.get(sourceId);
+          const sourceRootId = sourceSummary?.rootId ?? sourceId;
+          const rootMetaTitle =
+            this.#conversationMeta[String(sourceRootId)]?.title ??
+            this.#conversationMeta[String(sourceId)]?.title;
+
+          let targetParentId: ConversationId = sourceId;
+          let targetAt: EntryId | undefined;
+
+          if (command.beforeEntryId !== undefined) {
+            const beforeId = command.beforeEntryId as EntryId;
+            const visibleCheck = await tx.scanEntries(
+              { conversationId: sourceId, minEntryId: beforeId, maxEntryId: beforeId },
+              1,
+            );
+            if (visibleCheck.items.length === 0) {
+              throw new Error(`Entry ${beforeId} is not visible in conversation ${sourceId}`);
+            }
+            if (beforeId > 1) {
+              const prevPage = await tx.scanEntries(
+                {
+                  conversationId: sourceId,
+                  maxEntryId: (beforeId - 1) as EntryId,
+                  order: "descending",
+                },
+                1,
+              );
+              const prevEntry = prevPage.items[0];
+              if (prevEntry !== undefined) {
+                targetAt = prevEntry.id;
+                const ownerSummary = topology.summaryById.get(prevEntry.conversationId);
+                if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
+                  targetParentId = prevEntry.conversationId;
+                }
+              }
+            }
+          } else if (command.atEntryId !== undefined) {
+            const atId = command.atEntryId as EntryId;
+            const visibleCheck = await tx.scanEntries(
+              { conversationId: sourceId, minEntryId: atId, maxEntryId: atId },
+              1,
+            );
+            const targetEntry = visibleCheck.items[0];
+            if (targetEntry === undefined) {
+              throw new Error(`Entry ${atId} is not visible in conversation ${sourceId}`);
+            }
+            targetAt = targetEntry.id;
+            const ownerSummary = topology.summaryById.get(targetEntry.conversationId);
+            if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
+              targetParentId = targetEntry.conversationId;
+            }
+          } else {
+            const latestId = await tx.latestEntryId(sourceId);
+            if (latestId !== undefined) {
+              targetAt = latestId;
+              const latestPage = await tx.scanEntries(
+                { conversationId: sourceId, minEntryId: latestId, maxEntryId: latestId },
+                1,
+              );
+              const latestEntry = latestPage.items[0];
+              if (latestEntry !== undefined) {
+                const ownerSummary = topology.summaryById.get(latestEntry.conversationId);
+                if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
+                  targetParentId = latestEntry.conversationId;
+                }
+              }
+            }
+          }
+
+          const sourceAgent = await tx.doc(AgentDoc, sourceId);
+          const copiedModel = sourceAgent.model;
+          const copiedThinking = sourceAgent.thinkingLevel;
+
+          let forkedRecord: ConversationRecord;
+          if (targetAt !== undefined) {
+            forkedRecord = await tx.forkConversation(targetParentId, targetAt, {
+              ownership: { kind: "ownerless" },
+            });
+          } else {
+            forkedRecord = await tx.createConversation({
+              ownership: { kind: "ownerless" },
+            });
+            if (copiedModel !== undefined || copiedThinking !== undefined) {
+              await configure(tx, forkedRecord.id, {
+                ...(copiedModel === undefined ? {} : { model: copiedModel }),
+                ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
+              });
+            }
+          }
+
+          receiptDoc.receipt = {
+            command: command.type,
+            conversationId: forkedRecord.id,
+          };
+
+          return {
+            conversationId: forkedRecord.id,
+            created: true,
+            inheritedTitle: rootMetaTitle,
+            isStandalone: command.mode === "fork" || targetAt === undefined,
+          };
+        }, BACKGROUND_CONTEXT);
+
+        if (forkResult.created) {
+          const key = String(forkResult.conversationId);
+          const nextEntry: ConversationMetaEntry = {
+            ...this.#conversationMeta[key],
+            ...(forkResult.isStandalone ? { standalone: true } : {}),
+            ...(command.title !== undefined
+              ? { title: command.title }
+              : forkResult.isStandalone && forkResult.inheritedTitle !== undefined
+                ? { title: `${forkResult.inheritedTitle}（分支）`.slice(0, 100) }
+                : {}),
+          };
+          if (nextEntry.title !== undefined || nextEntry.standalone) {
+            const nextMeta: Record<string, ConversationMetaEntry> = {
+              ...this.#conversationMeta,
+              [key]: nextEntry,
+            };
+            await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+            this.#conversationMeta = nextMeta;
+          }
+        }
+
+        if (forkResult.created) {
+          await this.#broadcastSessionSnapshot();
+        }
+        await this.#watchConversation(socket, forkResult.conversationId);
+
+        if (command.initialPrompt !== undefined) {
+          const state = connectionState(socket);
+          await this.#enqueuePendingPrompt({
+            requestId: command.requestId,
+            conversationId: forkResult.conversationId,
+            content: attributedPrompt(state?.username ?? "User", command.initialPrompt),
+          });
+        }
+
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: forkResult.conversationId,
+        });
+        return;
+      }
+
+      case "conversation.tree": {
+        const targetId = command.conversationId as ConversationId;
+        await this.#requireConversation(targetId);
+        const tree = await this.#buildConversationTree(targetId);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: targetId,
+          tree,
         });
         return;
       }
@@ -1021,21 +1214,109 @@ export class Session extends DurableObject<Env> {
     });
   }
 
+  async #scanAllConversations(tx: Tx): Promise<readonly ConversationRecord[]> {
+    const records: ConversationRecord[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+      records.push(...page.items);
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return records;
+  }
+
   #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
     return this.#harness.commit(async (tx) => {
-      const conversations: ConversationSummary[] = [];
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        for (const item of page.items) {
-          if (item.owner !== undefined) continue;
-          const meta = this.#conversationMeta[String(item.id)];
-          if (meta?.deleted) continue;
-          conversations.push(conversationSummary(item, meta));
-        }
-        cursor = page.next;
-      } while (cursor !== undefined);
-      return conversations;
+      const allRecords = await this.#scanAllConversations(tx);
+      return resolveTreeTopology(allRecords, this.#conversationMeta).summaries;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  #buildConversationTree(targetId: ConversationId): Promise<ConversationTreeSnapshot> {
+    const viewersByConversation = new Map<number, Set<string>>();
+    for (const conn of this.#connections()) {
+      const state = connectionState(conn);
+      if (state?.conversationId === undefined) continue;
+      const set = viewersByConversation.get(state.conversationId);
+      if (set) set.add(state.username);
+      else viewersByConversation.set(state.conversationId, new Set([state.username]));
+    }
+
+    return this.#harness.commit(async (tx) => {
+      const allRecords = await this.#scanAllConversations(tx);
+      const topology = resolveTreeTopology(allRecords, this.#conversationMeta);
+      const targetSummary = topology.summaryById.get(targetId);
+      const rootId = targetSummary?.rootId ?? targetId;
+      const rootSummary = topology.summaryById.get(rootId);
+
+      const treeSummaries = topology.summaries
+        .filter((item) => item.rootId === rootId)
+        .toSorted((a, b) => a.id - b.id);
+
+      const forkAtByParent = new Map<number, Set<number>>();
+      for (const item of treeSummaries) {
+        if (item.id === rootId || item.parent === undefined) continue;
+        const set = forkAtByParent.get(item.parent.conversationId);
+        if (set) set.add(item.parent.at);
+        else forkAtByParent.set(item.parent.conversationId, new Set([item.parent.at]));
+      }
+
+      const branches: ConversationTreeBranch[] = [];
+      for (const summary of treeSummaries) {
+        const cid = summary.id as ConversationId;
+        const rawRecord = topology.recordsById.get(summary.id);
+        const live = await tx.doc(LiveDoc, cid);
+        const isRunning = live.run !== undefined;
+
+        // For root of this tree (including standalone forks), scan all visible entries so the root shows full context.
+        // For in-tree child branches, scan only entries strictly after the raw parent fork point (zero overlap!).
+        const minEntryId =
+          summary.id === rootId || rawRecord?.parent === undefined
+            ? undefined
+            : ((rawRecord.parent.at + 1) as EntryId);
+
+        const ownEntries: EntryRecord[] = [];
+        let cursor: Cursor | undefined;
+        do {
+          const page = await tx.scanEntries(
+            {
+              conversationId: cid,
+              ...(minEntryId === undefined ? {} : { minEntryId }),
+              order: "ascending",
+            },
+            TREE_ENTRY_SCAN_PAGE,
+            cursor,
+          );
+          for (const entry of page.items) {
+            if (summary.id === rootId || entry.conversationId === summary.id) {
+              ownEntries.push(entry);
+            }
+          }
+          cursor = page.next;
+        } while (cursor !== undefined && ownEntries.length < MAX_TREE_ENTRIES_PER_BRANCH);
+
+        const forkAtSet = forkAtByParent.get(summary.id) ?? new Set<number>();
+        const nodes = summarizeEntriesToTreeNodes(summary.id, ownEntries, forkAtSet);
+        const viewers = [...(viewersByConversation.get(summary.id) ?? [])];
+
+        branches.push({
+          id: summary.id,
+          ...(summary.title === undefined ? {} : { title: summary.title }),
+          ...(summary.id !== rootId && summary.parent !== undefined
+            ? { parent: summary.parent }
+            : {}),
+          isRunning,
+          viewers,
+          ownEntryCount: ownEntries.length,
+          nodes,
+        });
+      }
+
+      return {
+        rootId,
+        ...(rootSummary?.title === undefined ? {} : { rootTitle: rootSummary.title }),
+        branches,
+      };
     }, BACKGROUND_CONTEXT);
   }
 
