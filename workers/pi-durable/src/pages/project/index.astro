@@ -2037,6 +2037,7 @@ import "@/client/markdown/prose.css";
     inset-inline: 0;
     inset-block-start: var(--vv-offset-top, 0px);
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     block-size: 100%;
     block-size: var(--vv-height, 100dvh);
@@ -2247,6 +2248,7 @@ import "@/client/markdown/prose.css";
     overflow-y: auto;
     overscroll-behavior: contain;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.2rem;
     align-content: start;
   }
@@ -2561,6 +2563,7 @@ import "@/client/markdown/prose.css";
   }
   .messages-inner {
     max-inline-size: 48rem;
+    min-inline-size: 0;
     min-block-size: 100%;
     margin-inline: auto;
     display: flex;
@@ -2615,10 +2618,13 @@ import "@/client/markdown/prose.css";
     list-style: none;
     margin: 0;
     padding: 0;
+    min-inline-size: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
   .message {
+    min-inline-size: 0;
     padding: 1.15rem 0;
   }
   .message:first-child {
@@ -2929,6 +2935,7 @@ import "@/client/markdown/prose.css";
 
   .message-tools {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.35rem;
     margin-block-start: 0.5rem;
   }
@@ -3026,11 +3033,13 @@ import "@/client/markdown/prose.css";
   }
   .tool-call-body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.65rem;
     padding: 0.4rem 0 0.3rem 1rem;
   }
   .tool-section {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.25rem;
   }
   .tool-section[hidden] {
@@ -3072,10 +3081,12 @@ import "@/client/markdown/prose.css";
     margin: 0;
     padding: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
   .tool-nested-item {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.2rem;
     padding: 0.35rem 0;
     font-size: 0.76rem;
@@ -3151,6 +3162,7 @@ import "@/client/markdown/prose.css";
     max-inline-size: 48rem;
     margin-inline: auto;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
     padding: 0.65rem 0.75rem;
     border: 1px solid var(--border);

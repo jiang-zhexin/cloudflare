@@ -1,4 +1,5 @@
 .md-prose {
+  min-inline-size: 0;
   white-space: normal;
   overflow-wrap: anywhere;
   font-size: 0.93rem;
@@ -144,10 +145,11 @@
 /* Code blocks */
 .md-prose .md-code-block {
   margin-block: 0.8em;
+  max-inline-size: 100%;
   border: 1px solid var(--border);
   border-radius: 0.6rem;
   background: var(--surface-subtle);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .md-prose .md-code-head {
@@ -199,6 +201,7 @@
   margin: 0;
   padding: 0.72rem 0.85rem;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.82rem;
   line-height: 1.58;
@@ -233,6 +236,7 @@
   margin-block: 0.8em;
   max-inline-size: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   border: 1px solid var(--border);
   border-radius: 0.55rem;
   background: var(--surface);
@@ -276,6 +280,7 @@
   margin-block: 0.8em;
   padding: 0.35rem 0.25rem;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   max-inline-size: 100%;
   text-align: center;
 }
