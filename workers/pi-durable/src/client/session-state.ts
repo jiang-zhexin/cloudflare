@@ -443,6 +443,12 @@ interface IndexedToolResult {
   readonly message: ToolResultMessage;
 }
 
+function formatAssistantSpeaker(provider?: string, model?: string): string {
+  if (provider && model) return `${provider} / ${model}`;
+  if (model) return model;
+  return "Assistant";
+}
+
 function entryToChatMessage(
   entry: EntryRecord,
   toolResultsByCallId: ReadonlyMap<string, IndexedToolResult>,
@@ -477,10 +483,7 @@ function entryToChatMessage(
     );
     const isError =
       firstModelMessage.stopReason === "error" || Boolean(firstModelMessage.errorMessage);
-    const meta =
-      firstModelMessage.provider && firstModelMessage.model
-        ? `${firstModelMessage.provider} / ${firstModelMessage.model}`
-        : undefined;
+    const speaker = formatAssistantSpeaker(firstModelMessage.provider, firstModelMessage.model);
 
     let turnEndEntryId: number = entry.id;
     let hasIncompleteTools = false;
@@ -514,7 +517,7 @@ function entryToChatMessage(
       sourceConversationId: entry.conversationId,
       canForkAfter: !hasIncompleteTools,
       role: "assistant",
-      speaker: "Assistant",
+      speaker,
       text: text || (toolCallViews.length > 0 || thinking !== undefined ? "" : "（空回复）"),
       ...(thinking === undefined ? {} : { thinking }),
       ...(toolCallViews.length > 0 ? { toolCalls: toolCallViews } : {}),
@@ -523,7 +526,6 @@ function entryToChatMessage(
         ? { timestamp: firstModelMessage.timestamp }
         : {}),
       isError,
-      ...(meta === undefined ? {} : { meta }),
     };
   }
 
@@ -764,12 +766,15 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       partialText.length > 0 ||
       partialThinking !== undefined ||
       (partialToolCalls !== undefined && partialToolCalls.length > 0);
-    const meta =
-      partial?.provider && partial?.model ? `${partial.provider} / ${partial.model}` : undefined;
+    const activeModel = getConversationModel(view);
+    const speaker = formatAssistantSpeaker(
+      partial?.provider ?? activeModel?.provider,
+      partial?.model ?? activeModel?.modelId,
+    );
     items.push({
       key: "live-stream",
       role: "assistant",
-      speaker: "Assistant",
+      speaker,
       text: hasVisibleLiveContent
         ? partialText
         : live.generation?.retry
@@ -778,7 +783,6 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       ...(partialThinking === undefined ? {} : { thinking: partialThinking }),
       ...(partialToolCalls && partialToolCalls.length > 0 ? { toolCalls: partialToolCalls } : {}),
       streaming: true,
-      ...(meta === undefined ? {} : { meta }),
     });
   }
 

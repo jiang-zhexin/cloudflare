@@ -416,11 +416,11 @@ import "@/client/markdown/prose.css";
                   hidden
                 >
                   <SquareIcon width={14} height={14} aria-hidden="true" />
-                  停止
+                  <span class="composer-btn-label">停止</span>
                 </button>
                 <button type="submit" class="send-btn" data-send-btn aria-label="发送消息">
                   <SendIcon width={15} height={15} aria-hidden="true" />
-                  发送
+                  <span class="composer-btn-label">发送</span>
                 </button>
               </div>
             </div>
@@ -1746,6 +1746,7 @@ import "@/client/markdown/prose.css";
             .filter(Boolean)
             .join(" · ");
           if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
+          metaEl.hidden = metaText.length === 0;
         }
         if (tagEl) {
           const tagText = item.streaming
@@ -2922,6 +2923,8 @@ import "@/client/markdown/prose.css";
   }
 
   .model-select {
+    flex: 0 1 auto;
+    min-inline-size: 0;
     max-inline-size: 14rem;
     min-block-size: 2rem;
     padding: 0.2rem 0.55rem;
@@ -2931,6 +2934,8 @@ import "@/client/markdown/prose.css";
     color: var(--fg-muted);
     font: inherit;
     font-size: 0.8rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
     transition:
       border-color var(--control-transition, 0s),
@@ -3529,12 +3534,16 @@ import "@/client/markdown/prose.css";
   .message-speaker {
     color: var(--fg);
     font-weight: 650;
+    overflow-wrap: anywhere;
   }
   .message[data-role="assistant"] .message-speaker {
     color: var(--accent-fg);
   }
   .message-meta {
     color: var(--fg-subtle);
+  }
+  .message-meta[hidden] {
+    display: none;
   }
   .message-tag {
     padding: 0.05rem 0.45rem;
@@ -3954,6 +3963,8 @@ import "@/client/markdown/prose.css";
     background: var(--bg);
   }
   .composer-box {
+    container: composer / inline-size;
+    box-sizing: border-box;
     max-inline-size: 48rem;
     margin-inline: auto;
     display: grid;
@@ -3964,12 +3975,20 @@ import "@/client/markdown/prose.css";
     border-radius: 0.75rem;
     background: var(--surface-input);
     box-shadow: 0 2px 10px oklch(0.15 0.01 65 / 0.07);
-    transition: border-color var(--control-transition, 0s);
+    transition:
+      border-color var(--control-transition, 0s),
+      box-shadow var(--control-transition, 0s);
   }
   .composer-box:focus-within {
-    border-color: var(--ring);
-    outline: 1px solid var(--ring);
-    outline-offset: 0;
+    border-color: var(--border-strong);
+    box-shadow: 0 2px 12px oklch(0.15 0.01 65 / 0.11);
+  }
+  @media (prefers-contrast: more) {
+    .composer-box:focus-within {
+      border-color: var(--ring);
+      outline: 1px solid var(--ring);
+      outline-offset: 0;
+    }
   }
   .composer-box textarea {
     field-sizing: content;
@@ -3994,23 +4013,26 @@ import "@/client/markdown/prose.css";
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.5rem 0.75rem;
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+    min-inline-size: 0;
   }
   .composer-controls {
+    flex: 1 1 0;
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem 0.75rem;
+    flex-wrap: nowrap;
+    gap: 0.5rem;
     min-inline-size: 0;
   }
   .composer-submit {
+    flex: none;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    margin-inline-start: auto;
+    gap: 0.45rem;
   }
   .thinking-control {
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
@@ -4201,8 +4223,10 @@ import "@/client/markdown/prose.css";
   }
   .send-btn,
   .stop-btn {
+    flex: none;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 0.3rem;
     min-block-size: 2rem;
     padding: 0.25rem 0.85rem;
@@ -4210,7 +4234,13 @@ import "@/client/markdown/prose.css";
     font: inherit;
     font-size: 0.84rem;
     font-weight: 550;
+    white-space: nowrap;
     cursor: pointer;
+  }
+  .send-btn:focus-visible,
+  .stop-btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   .send-btn {
     border: 1px solid transparent;
@@ -4227,6 +4257,60 @@ import "@/client/markdown/prose.css";
   }
   .stop-btn[hidden] {
     display: none;
+  }
+
+  @container composer (inline-size < 31rem) {
+    .composer-actions,
+    .composer-controls,
+    .composer-submit {
+      gap: 0.35rem;
+    }
+    .model-select {
+      max-inline-size: 11.5rem;
+      padding-inline: 0.45rem;
+    }
+    .thinking-control {
+      gap: 0.35rem;
+      padding-inline: 0.45rem;
+    }
+    .thinking-slider-wrap {
+      inline-size: 4.25rem;
+    }
+    .thinking-value {
+      min-inline-size: 4.5ch;
+    }
+    .composer-btn-label {
+      display: none;
+    }
+    .send-btn,
+    .stop-btn {
+      inline-size: 2rem;
+      padding: 0;
+    }
+  }
+
+  @container composer (inline-size < 22rem) {
+    .thinking-label {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+    .thinking-control {
+      gap: 0.25rem;
+      padding-inline: 0.35rem;
+    }
+    .thinking-slider-wrap {
+      inline-size: 3.5rem;
+    }
+    .thinking-value {
+      min-inline-size: 3.5ch;
+    }
   }
 
   @media (max-width: 48rem) {
@@ -4271,12 +4355,6 @@ import "@/client/markdown/prose.css";
     }
     .composer-box textarea {
       font-size: 1rem;
-    }
-    .model-select {
-      max-inline-size: 10.5rem;
-    }
-    .thinking-slider-wrap {
-      inline-size: 5rem;
     }
   }
 
