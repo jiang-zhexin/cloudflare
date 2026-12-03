@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { ImageContent, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
@@ -20,6 +20,7 @@ import {
   type Registry,
   ROOT_CONVERSATION_ID,
   type Tx,
+  type UserInput,
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
@@ -34,6 +35,7 @@ import {
   type ConversationSummary,
   type ConversationTreeBranch,
   type ConversationTreeSnapshot,
+  type PromptImageInput,
   type ServerEvent,
 } from "../shared/protocol.ts";
 import {
@@ -73,7 +75,7 @@ const CONVERSATION_PAGE_SIZE = 100;
 interface PendingPromptEntry {
   readonly requestId: string;
   readonly conversationId: ConversationId;
-  readonly content: string;
+  readonly content: UserInput;
 }
 
 type ConversationCommandReceipt = {
@@ -180,7 +182,23 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
   }
 };
 
-const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
+function buildAttributedUserInput(
+  username: string,
+  text: string,
+  images?: readonly PromptImageInput[],
+): UserInput {
+  const attributedText = `[${username}]\n${text}`;
+  if (!images || images.length === 0) {
+    return attributedText;
+  }
+  const textBlock: TextContent = { type: "text", text: attributedText };
+  const imageBlocks: ImageContent[] = images.map((img) => ({
+    type: "image",
+    data: img.data,
+    mimeType: img.mimeType,
+  }));
+  return [textBlock, ...imageBlocks];
+}
 
 const TREE_ENTRY_SCAN_PAGE = 200;
 const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
@@ -721,6 +739,257 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  #assertModelSupportsImages(model: ModelRef | undefined): void {
+    if (model === undefined) {
+      throw new Error("请先选择一个支持图像输入的模型后再发送图片。");
+    }
+    const resolved = this.#models.getModel(model.provider, model.modelId);
+    if (resolved === undefined || !resolved.input.includes("image")) {
+      throw new Error("当前模型不支持图像输入，请切换到支持图像的模型后再发送图片。");
+    }
+  }
+
+  async #resolveConversationEffectiveModel(
+    conversationId: ConversationId,
+  ): Promise<ModelRef | undefined> {
+    return this.#harness.commit(async (tx) => {
+      const agent = await tx.doc(AgentDoc, conversationId);
+      return agent.model ?? this.#settings.defaultModel;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async #submitPromptInternal(
+    username: string,
+    input: Extract<ClientCommand, { type: "prompt.submit" }>,
+  ): Promise<{ readonly conversationId: ConversationId; readonly created: boolean }> {
+    const images = input.images ?? [];
+    const text = input.content ?? "";
+    if (text.length === 0 && images.length === 0) {
+      throw new Error("请输入消息内容或添加至少一张图片。");
+    }
+
+    let conversation: Conversation;
+    let created = false;
+    if (input.conversationId === undefined) {
+      if (input.model !== undefined) {
+        this.#assertAllowedModel(input.model);
+      }
+      const effectiveModel = input.model ?? this.#settings.defaultModel;
+      if (images.length > 0) {
+        this.#assertModelSupportsImages(effectiveModel);
+      }
+
+      const result = await this.#harness.commit(async (tx) => {
+        const doc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
+        const existing = doc.receipt;
+        if (existing !== undefined) {
+          return { conversationId: existing.conversationId, created: false };
+        }
+        const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        if (input.model !== undefined || input.thinkingLevel !== undefined) {
+          const clampedThinking = this.#clampThinkingLevelForModel(
+            effectiveModel,
+            input.thinkingLevel ?? "off",
+          );
+          await configure(tx, conv.id, {
+            ...(input.model === undefined ? {} : { model: input.model }),
+            thinkingLevel: clampedThinking,
+          });
+        }
+        doc.receipt = {
+          command: "prompt.submit",
+          conversationId: conv.id,
+        };
+        return { conversationId: conv.id, created: true };
+      }, BACKGROUND_CONTEXT);
+      created = result.created;
+      conversation = await this.#requireConversation(result.conversationId);
+    } else {
+      conversation = await this.#requireConversation(input.conversationId as ConversationId);
+      if (images.length > 0) {
+        const effectiveModel = await this.#resolveConversationEffectiveModel(conversation.id);
+        this.#assertModelSupportsImages(effectiveModel);
+      }
+    }
+
+    if (created) {
+      await this.#broadcastSessionSnapshot();
+    }
+
+    // Queue submission for alarm() so outbound model fetches are decoupled from eyeball request contexts.
+    await this.#enqueuePendingPrompt({
+      requestId: input.requestId,
+      conversationId: conversation.id,
+      content: buildAttributedUserInput(username, text, images),
+    });
+
+    return { conversationId: conversation.id, created };
+  }
+
+  async #forkConversationInternal(
+    username: string,
+    sourceId: ConversationId,
+    input: Extract<ClientCommand, { type: "conversation.fork" }>,
+  ): Promise<{ readonly conversationId: ConversationId; readonly created: boolean }> {
+    await this.#requireConversation(sourceId);
+    const images = input.initialImages ?? [];
+    const initialText = input.initialPrompt ?? "";
+    const hasInitialInput = initialText.length > 0 || images.length > 0;
+
+    if (images.length > 0) {
+      const effectiveModel = await this.#resolveConversationEffectiveModel(sourceId);
+      this.#assertModelSupportsImages(effectiveModel);
+    }
+
+    const forkResult = await this.#harness.commit(async (tx) => {
+      const receiptDoc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
+      if (receiptDoc.receipt !== undefined) {
+        return {
+          conversationId: receiptDoc.receipt.conversationId,
+          created: false,
+          inheritedTitle: undefined as string | undefined,
+          isStandalone: input.mode === "fork",
+        };
+      }
+
+      const allRecords = await this.#scanAllConversations(tx);
+      const topology = resolveTreeTopology(allRecords, this.#conversationMeta);
+      const sourceSummary = topology.summaryById.get(sourceId);
+      const sourceRootId = sourceSummary?.rootId ?? sourceId;
+      const rootMetaTitle =
+        this.#conversationMeta[String(sourceRootId)]?.title ??
+        this.#conversationMeta[String(sourceId)]?.title;
+
+      let targetParentId: ConversationId = sourceId;
+      let targetAt: EntryId | undefined;
+
+      if (input.beforeEntryId !== undefined) {
+        const beforeId = input.beforeEntryId as EntryId;
+        const visibleCheck = await tx.scanEntries(
+          { conversationId: sourceId, minEntryId: beforeId, maxEntryId: beforeId },
+          1,
+        );
+        if (visibleCheck.items.length === 0) {
+          throw new Error(`Entry ${beforeId} is not visible in conversation ${sourceId}`);
+        }
+        if (beforeId > 1) {
+          const prevPage = await tx.scanEntries(
+            {
+              conversationId: sourceId,
+              maxEntryId: (beforeId - 1) as EntryId,
+              order: "descending",
+            },
+            1,
+          );
+          const prevEntry = prevPage.items[0];
+          if (prevEntry !== undefined) {
+            targetAt = prevEntry.id;
+            const ownerSummary = topology.summaryById.get(prevEntry.conversationId);
+            if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
+              targetParentId = prevEntry.conversationId;
+            }
+          }
+        }
+      } else if (input.atEntryId !== undefined) {
+        const atId = input.atEntryId as EntryId;
+        const visibleCheck = await tx.scanEntries(
+          { conversationId: sourceId, minEntryId: atId, maxEntryId: atId },
+          1,
+        );
+        const targetEntry = visibleCheck.items[0];
+        if (targetEntry === undefined) {
+          throw new Error(`Entry ${atId} is not visible in conversation ${sourceId}`);
+        }
+        targetAt = targetEntry.id;
+        const ownerSummary = topology.summaryById.get(targetEntry.conversationId);
+        if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
+          targetParentId = targetEntry.conversationId;
+        }
+      } else {
+        const latestId = await tx.latestEntryId(sourceId);
+        if (latestId !== undefined) {
+          targetAt = latestId;
+          const latestPage = await tx.scanEntries(
+            { conversationId: sourceId, minEntryId: latestId, maxEntryId: latestId },
+            1,
+          );
+          const latestEntry = latestPage.items[0];
+          if (latestEntry !== undefined) {
+            const ownerSummary = topology.summaryById.get(latestEntry.conversationId);
+            if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
+              targetParentId = latestEntry.conversationId;
+            }
+          }
+        }
+      }
+
+      const sourceAgent = await tx.doc(AgentDoc, sourceId);
+      const copiedModel = sourceAgent.model;
+      const copiedThinking = sourceAgent.thinkingLevel;
+
+      let forkedRecord: ConversationRecord;
+      if (targetAt !== undefined) {
+        forkedRecord = await tx.forkConversation(targetParentId, targetAt, {
+          ownership: { kind: "ownerless" },
+        });
+      } else {
+        forkedRecord = await tx.createConversation({
+          ownership: { kind: "ownerless" },
+        });
+        if (copiedModel !== undefined || copiedThinking !== undefined) {
+          await configure(tx, forkedRecord.id, {
+            ...(copiedModel === undefined ? {} : { model: copiedModel }),
+            ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
+          });
+        }
+      }
+
+      receiptDoc.receipt = {
+        command: "conversation.fork",
+        conversationId: forkedRecord.id,
+      };
+
+      return {
+        conversationId: forkedRecord.id,
+        created: true,
+        inheritedTitle: rootMetaTitle,
+        isStandalone: input.mode === "fork" || targetAt === undefined,
+      };
+    }, BACKGROUND_CONTEXT);
+
+    if (forkResult.created) {
+      const key = String(forkResult.conversationId);
+      const nextEntry: ConversationMetaEntry = {
+        ...this.#conversationMeta[key],
+        ...(forkResult.isStandalone ? { standalone: true } : {}),
+        ...(input.title !== undefined
+          ? { title: input.title }
+          : forkResult.isStandalone && forkResult.inheritedTitle !== undefined
+            ? { title: `${forkResult.inheritedTitle}（分支）`.slice(0, 100) }
+            : {}),
+      };
+      if (nextEntry.title !== undefined || nextEntry.standalone) {
+        const nextMeta: Record<string, ConversationMetaEntry> = {
+          ...this.#conversationMeta,
+          [key]: nextEntry,
+        };
+        await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+        this.#conversationMeta = nextMeta;
+      }
+      await this.#broadcastSessionSnapshot();
+    }
+
+    if (hasInitialInput) {
+      await this.#enqueuePendingPrompt({
+        requestId: input.requestId,
+        conversationId: forkResult.conversationId,
+        content: buildAttributedUserInput(username, initialText, images),
+      });
+    }
+
+    return { conversationId: forkResult.conversationId, created: forkResult.created };
+  }
+
   #clampThinkingLevelForModel(
     model: ModelRef | undefined,
     level: ModelThinkingLevel,
@@ -882,160 +1151,13 @@ export class Session extends DurableObject<Env> {
       }
 
       case "conversation.fork": {
-        const sourceId = command.conversationId as ConversationId;
-        await this.#requireConversation(sourceId);
-
-        const forkResult = await this.#harness.commit(async (tx) => {
-          const receiptDoc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-          if (receiptDoc.receipt !== undefined) {
-            return {
-              conversationId: receiptDoc.receipt.conversationId,
-              created: false,
-              inheritedTitle: undefined as string | undefined,
-              isStandalone: command.mode === "fork",
-            };
-          }
-
-          const allRecords = await this.#scanAllConversations(tx);
-          const topology = resolveTreeTopology(allRecords, this.#conversationMeta);
-          const sourceSummary = topology.summaryById.get(sourceId);
-          const sourceRootId = sourceSummary?.rootId ?? sourceId;
-          const rootMetaTitle =
-            this.#conversationMeta[String(sourceRootId)]?.title ??
-            this.#conversationMeta[String(sourceId)]?.title;
-
-          let targetParentId: ConversationId = sourceId;
-          let targetAt: EntryId | undefined;
-
-          if (command.beforeEntryId !== undefined) {
-            const beforeId = command.beforeEntryId as EntryId;
-            const visibleCheck = await tx.scanEntries(
-              { conversationId: sourceId, minEntryId: beforeId, maxEntryId: beforeId },
-              1,
-            );
-            if (visibleCheck.items.length === 0) {
-              throw new Error(`Entry ${beforeId} is not visible in conversation ${sourceId}`);
-            }
-            if (beforeId > 1) {
-              const prevPage = await tx.scanEntries(
-                {
-                  conversationId: sourceId,
-                  maxEntryId: (beforeId - 1) as EntryId,
-                  order: "descending",
-                },
-                1,
-              );
-              const prevEntry = prevPage.items[0];
-              if (prevEntry !== undefined) {
-                targetAt = prevEntry.id;
-                const ownerSummary = topology.summaryById.get(prevEntry.conversationId);
-                if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
-                  targetParentId = prevEntry.conversationId;
-                }
-              }
-            }
-          } else if (command.atEntryId !== undefined) {
-            const atId = command.atEntryId as EntryId;
-            const visibleCheck = await tx.scanEntries(
-              { conversationId: sourceId, minEntryId: atId, maxEntryId: atId },
-              1,
-            );
-            const targetEntry = visibleCheck.items[0];
-            if (targetEntry === undefined) {
-              throw new Error(`Entry ${atId} is not visible in conversation ${sourceId}`);
-            }
-            targetAt = targetEntry.id;
-            const ownerSummary = topology.summaryById.get(targetEntry.conversationId);
-            if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
-              targetParentId = targetEntry.conversationId;
-            }
-          } else {
-            const latestId = await tx.latestEntryId(sourceId);
-            if (latestId !== undefined) {
-              targetAt = latestId;
-              const latestPage = await tx.scanEntries(
-                { conversationId: sourceId, minEntryId: latestId, maxEntryId: latestId },
-                1,
-              );
-              const latestEntry = latestPage.items[0];
-              if (latestEntry !== undefined) {
-                const ownerSummary = topology.summaryById.get(latestEntry.conversationId);
-                if (ownerSummary !== undefined && ownerSummary.rootId === sourceRootId) {
-                  targetParentId = latestEntry.conversationId;
-                }
-              }
-            }
-          }
-
-          const sourceAgent = await tx.doc(AgentDoc, sourceId);
-          const copiedModel = sourceAgent.model;
-          const copiedThinking = sourceAgent.thinkingLevel;
-
-          let forkedRecord: ConversationRecord;
-          if (targetAt !== undefined) {
-            forkedRecord = await tx.forkConversation(targetParentId, targetAt, {
-              ownership: { kind: "ownerless" },
-            });
-          } else {
-            forkedRecord = await tx.createConversation({
-              ownership: { kind: "ownerless" },
-            });
-            if (copiedModel !== undefined || copiedThinking !== undefined) {
-              await configure(tx, forkedRecord.id, {
-                ...(copiedModel === undefined ? {} : { model: copiedModel }),
-                ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
-              });
-            }
-          }
-
-          receiptDoc.receipt = {
-            command: command.type,
-            conversationId: forkedRecord.id,
-          };
-
-          return {
-            conversationId: forkedRecord.id,
-            created: true,
-            inheritedTitle: rootMetaTitle,
-            isStandalone: command.mode === "fork" || targetAt === undefined,
-          };
-        }, BACKGROUND_CONTEXT);
-
-        if (forkResult.created) {
-          const key = String(forkResult.conversationId);
-          const nextEntry: ConversationMetaEntry = {
-            ...this.#conversationMeta[key],
-            ...(forkResult.isStandalone ? { standalone: true } : {}),
-            ...(command.title !== undefined
-              ? { title: command.title }
-              : forkResult.isStandalone && forkResult.inheritedTitle !== undefined
-                ? { title: `${forkResult.inheritedTitle}（分支）`.slice(0, 100) }
-                : {}),
-          };
-          if (nextEntry.title !== undefined || nextEntry.standalone) {
-            const nextMeta: Record<string, ConversationMetaEntry> = {
-              ...this.#conversationMeta,
-              [key]: nextEntry,
-            };
-            await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
-            this.#conversationMeta = nextMeta;
-          }
-        }
-
-        if (forkResult.created) {
-          await this.#broadcastSessionSnapshot();
-        }
+        const state = connectionState(socket);
+        const forkResult = await this.#forkConversationInternal(
+          state?.username ?? "User",
+          command.conversationId as ConversationId,
+          command,
+        );
         await this.#watchConversation(socket, forkResult.conversationId);
-
-        if (command.initialPrompt !== undefined) {
-          const state = connectionState(socket);
-          await this.#enqueuePendingPrompt({
-            requestId: command.requestId,
-            conversationId: forkResult.conversationId,
-            content: attributedPrompt(state?.username ?? "User", command.initialPrompt),
-          });
-        }
-
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -1091,63 +1213,19 @@ export class Session extends DurableObject<Env> {
       }
 
       case "prompt.submit": {
-        let conversation: Conversation;
-        let created = false;
-        if (command.conversationId === undefined) {
-          if (command.model !== undefined) {
-            this.#assertAllowedModel(command.model);
-          }
-          const result = await this.#harness.commit(async (tx) => {
-            const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-            const existing = doc.receipt;
-            if (existing !== undefined) {
-              return { conversationId: existing.conversationId, created: false };
-            }
-            const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
-            if (command.model !== undefined || command.thinkingLevel !== undefined) {
-              const effectiveModel = command.model ?? this.#settings.defaultModel;
-              const clampedThinking = this.#clampThinkingLevelForModel(
-                effectiveModel,
-                command.thinkingLevel ?? "off",
-              );
-              await configure(tx, conv.id, {
-                ...(command.model === undefined ? {} : { model: command.model }),
-                thinkingLevel: clampedThinking,
-              });
-            }
-            doc.receipt = {
-              command: command.type,
-              conversationId: conv.id,
-            };
-            return { conversationId: conv.id, created: true };
-          }, BACKGROUND_CONTEXT);
-          created = result.created;
-          conversation = await this.#requireConversation(result.conversationId);
-        } else {
-          conversation = await this.#requireConversation(command.conversationId as ConversationId);
-        }
-
         const state = connectionState(socket);
-        if (command.conversationId === undefined) {
-          await this.#watchConversation(socket, conversation.id);
-          if (created) {
-            await this.#broadcastSessionSnapshot();
-          }
-        }
+        const result = await this.#submitPromptInternal(state?.username ?? "User", command);
 
-        // Queue submission for alarm() so outbound model fetches are decoupled from the eyeball WebSocket context.
-        await this.#enqueuePendingPrompt({
-          requestId: command.requestId,
-          conversationId: conversation.id,
-          content: attributedPrompt(state?.username ?? "User", command.content),
-        });
+        if (command.conversationId === undefined) {
+          await this.#watchConversation(socket, result.conversationId);
+        }
 
         this.#send(socket, {
           type: "command.result",
           command: command.type,
           requestId: command.requestId,
           ok: true,
-          conversationId: conversation.id,
+          conversationId: result.conversationId,
         });
         return;
       }

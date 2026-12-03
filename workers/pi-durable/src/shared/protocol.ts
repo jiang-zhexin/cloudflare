@@ -7,8 +7,23 @@ export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;
-export const MAX_CLIENT_FRAME_CHARACTERS =
-  MAX_PROMPT_CHARACTERS * 6 + MAX_REQUEST_ID_CHARACTERS + 1024;
+/** Aligned with Cloudflare Workers WebSocket message size limit (32 MiB). */
+export const MAX_CLIENT_FRAME_CHARACTERS = 32 * 1024 * 1024;
+
+export const SUPPORTED_PROMPT_IMAGE_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+] as const;
+
+export type PromptImageMimeType = (typeof SUPPORTED_PROMPT_IMAGE_MIME_TYPES)[number];
+
+export const MAX_PROMPT_IMAGES = 6;
+/** Matches pi-durable's default per-image base64 limit (4.5 MB). */
+export const MAX_PROMPT_IMAGE_BASE64_CHARACTERS = 4_500_000;
+/** Keeps a single user message row safely below Durable Object SQLite's 8 MB row limit. */
+export const MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS = 6_000_000;
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -32,81 +47,122 @@ const modelRefSchema = v.object({
 });
 const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 
-const clientCommandSchema = v.variant("type", [
-  v.object({
-    type: v.literal("conversation.open"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-  }),
-  v.object({
-    type: v.literal("conversation.detach"),
-    requestId: requestIdSchema,
-  }),
-  v.object({
-    type: v.literal("conversation.rename"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-    title: v.pipe(
-      v.string(),
-      v.trim(),
-      v.minLength(1),
-      v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS),
-    ),
-  }),
-  v.object({
-    type: v.literal("conversation.delete"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-    cascade: v.optional(v.boolean()),
-  }),
-  v.object({
-    type: v.literal("conversation.fork"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-    atEntryId: v.optional(positiveInt),
-    beforeEntryId: v.optional(positiveInt),
-    mode: v.picklist(["branch", "fork"]),
-    title: v.optional(
-      v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS)),
-    ),
-    initialPrompt: v.optional(
-      v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(MAX_PROMPT_CHARACTERS)),
-    ),
-  }),
-  v.object({
-    type: v.literal("conversation.tree"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-  }),
-  v.object({
-    type: v.literal("conversation.entries"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-    minEntryId: v.optional(positiveInt),
-    maxEntryId: v.optional(positiveInt),
-    order: v.optional(v.picklist(["ascending", "descending"])),
-    limit: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_ENTRY_PAGE)),
-  }),
-  v.object({
-    type: v.literal("prompt.submit"),
-    requestId: requestIdSchema,
-    conversationId: v.optional(positiveInt),
-    model: v.optional(modelRefSchema),
-    thinkingLevel: v.optional(thinkingLevelSchema),
-    content: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(MAX_PROMPT_CHARACTERS)),
-  }),
-  v.object({
-    type: v.literal("conversation.thinking"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-    thinkingLevel: thinkingLevelSchema,
-  }),
-  v.object({
-    type: v.literal("conversation.abort"),
-    requestId: requestIdSchema,
-    conversationId: positiveInt,
-  }),
-]);
+export const promptImageSchema = v.object({
+  mimeType: v.picklist(SUPPORTED_PROMPT_IMAGE_MIME_TYPES),
+  data: v.pipe(
+    v.string(),
+    v.minLength(1),
+    v.maxLength(MAX_PROMPT_IMAGE_BASE64_CHARACTERS),
+    v.regex(/^[A-Za-z0-9+/]+={0,2}$/, "Invalid base64 image data"),
+  ),
+});
+
+export type PromptImageInput = v.InferOutput<typeof promptImageSchema>;
+
+export const promptImagesSchema = v.pipe(
+  v.array(promptImageSchema),
+  v.maxLength(MAX_PROMPT_IMAGES),
+  v.check(
+    (images) =>
+      images.reduce((sum, img) => sum + img.data.length, 0) <=
+      MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
+    "图片总大小超过单条消息限制，请减少图片数量或降低图片分辨率。",
+  ),
+);
+
+export function isSupportedPromptImageMimeType(value: string): value is PromptImageMimeType {
+  return (SUPPORTED_PROMPT_IMAGE_MIME_TYPES as readonly string[]).includes(value);
+}
+
+const clientCommandSchema = v.pipe(
+  v.variant("type", [
+    v.object({
+      type: v.literal("conversation.open"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+    }),
+    v.object({
+      type: v.literal("conversation.detach"),
+      requestId: requestIdSchema,
+    }),
+    v.object({
+      type: v.literal("conversation.rename"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      title: v.pipe(
+        v.string(),
+        v.trim(),
+        v.minLength(1),
+        v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS),
+      ),
+    }),
+    v.object({
+      type: v.literal("conversation.delete"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      cascade: v.optional(v.boolean()),
+    }),
+    v.object({
+      type: v.literal("conversation.fork"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      atEntryId: v.optional(positiveInt),
+      beforeEntryId: v.optional(positiveInt),
+      mode: v.picklist(["branch", "fork"]),
+      title: v.optional(
+        v.pipe(
+          v.string(),
+          v.trim(),
+          v.minLength(1),
+          v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS),
+        ),
+      ),
+      initialPrompt: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
+      initialImages: v.optional(promptImagesSchema),
+    }),
+    v.object({
+      type: v.literal("conversation.tree"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+    }),
+    v.object({
+      type: v.literal("conversation.entries"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      minEntryId: v.optional(positiveInt),
+      maxEntryId: v.optional(positiveInt),
+      order: v.optional(v.picklist(["ascending", "descending"])),
+      limit: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_ENTRY_PAGE)),
+    }),
+    v.object({
+      type: v.literal("prompt.submit"),
+      requestId: requestIdSchema,
+      conversationId: v.optional(positiveInt),
+      model: v.optional(modelRefSchema),
+      thinkingLevel: v.optional(thinkingLevelSchema),
+      content: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
+      images: v.optional(promptImagesSchema),
+    }),
+    v.object({
+      type: v.literal("conversation.thinking"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      thinkingLevel: thinkingLevelSchema,
+    }),
+    v.object({
+      type: v.literal("conversation.abort"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+    }),
+  ]),
+  v.check(
+    (command) =>
+      command.type !== "prompt.submit" ||
+      (command.content?.length ?? 0) > 0 ||
+      (command.images?.length ?? 0) > 0,
+    "请输入消息内容或添加至少一张图片。",
+  ),
+);
 
 export type ClientCommand = v.InferOutput<typeof clientCommandSchema>;
 

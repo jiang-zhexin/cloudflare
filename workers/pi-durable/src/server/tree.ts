@@ -160,13 +160,25 @@ function isAssistantMessage(message: Message | undefined): message is AssistantM
   return message?.role === "assistant";
 }
 
-function extractUserRawText(content: UserMessage["content"]): string {
-  if (typeof content === "string") return content;
-  return content.map((block) => (block.type === "text" ? block.text : "[图片]")).join("\n");
+function extractUserContentSummary(content: UserMessage["content"]): {
+  readonly rawText: string;
+  readonly imageCount: number;
+} {
+  if (typeof content === "string") return { rawText: content, imageCount: 0 };
+  const textParts: string[] = [];
+  let imageCount = 0;
+  for (const block of content) {
+    if (block.type === "text") {
+      textParts.push(block.text);
+    } else if (block.type === "image") {
+      imageCount++;
+    }
+  }
+  return { rawText: textParts.join("\n"), imageCount };
 }
 
 function parseAttributedUser(raw: string): { speaker: string; text: string } {
-  const match = /^\[([^\]\n]+)\]\n([\s\S]*)$/.exec(raw);
+  const match = /^\[([^\]\n]+)\](?:\n([\s\S]*))?$/.exec(raw);
   if (!match) return { speaker: "用户", text: raw };
   return { speaker: match[1] ?? "用户", text: match[2] ?? "" };
 }
@@ -245,8 +257,15 @@ export function summarizeEntriesToTreeNodes(
     const first = entry.model?.[0];
 
     if (entry.kind === "pi.user" && isUserMessage(first)) {
-      const { speaker, text } = parseAttributedUser(extractUserRawText(first.content));
-      const preview = extractSingleLinePreview(text) || "（空消息）";
+      const { rawText, imageCount } = extractUserContentSummary(first.content);
+      const { speaker, text } = parseAttributedUser(rawText);
+      const textPreview = extractSingleLinePreview(text);
+      const imageLabel =
+        imageCount === 0 ? "" : imageCount === 1 ? "[图片]" : `[${imageCount} 张图片]`;
+      const preview =
+        textPreview && imageLabel
+          ? `${imageLabel} ${textPreview}`
+          : textPreview || imageLabel || "（空消息）";
       const node: MutableTurnNode = {
         id: `turn-${entry.id}`,
         entryId: entry.id,

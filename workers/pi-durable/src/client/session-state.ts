@@ -19,10 +19,12 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
-import type {
-  ConversationSummary,
-  ConversationTreeSnapshot,
-  ServerEvent,
+import {
+  isSupportedPromptImageMimeType,
+  type ConversationSummary,
+  type ConversationTreeSnapshot,
+  type PromptImageInput,
+  type ServerEvent,
 } from "@/shared/protocol.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
@@ -86,6 +88,8 @@ export interface SidebarTreeItem {
   readonly parentLabel?: string;
 }
 
+export type ChatMessageImage = PromptImageInput;
+
 export interface ChatMessageItem {
   readonly key: string;
   readonly entryId?: number;
@@ -98,6 +102,7 @@ export interface ChatMessageItem {
   readonly role: "user" | "assistant" | "system";
   readonly speaker: string;
   readonly text: string;
+  readonly images?: readonly ChatMessageImage[];
   readonly thinking?: ThinkingView;
   readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
@@ -190,9 +195,26 @@ export function deriveSidebarTrees(
   return items.toSorted((a, b) => b.latestBranchId - a.latestBranchId);
 }
 
-function extractUserText(content: UserMessage["content"]): string {
-  if (typeof content === "string") return content;
-  return content.map((block) => (block.type === "text" ? block.text : "[图片]")).join("\n");
+function extractUserContent(content: UserMessage["content"]): {
+  readonly rawText: string;
+  readonly images: readonly ChatMessageImage[];
+} {
+  if (typeof content === "string") return { rawText: content, images: [] };
+  const textParts: string[] = [];
+  const images: ChatMessageImage[] = [];
+  for (const block of content) {
+    if (block.type === "text") {
+      textParts.push(block.text);
+    } else if (
+      block.type === "image" &&
+      typeof block.data === "string" &&
+      block.data.length > 0 &&
+      isSupportedPromptImageMimeType(block.mimeType)
+    ) {
+      images.push({ mimeType: block.mimeType, data: block.data });
+    }
+  }
+  return { rawText: textParts.join("\n"), images };
 }
 
 const CODEMODE_OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\nOutput:\n$/;
@@ -212,7 +234,7 @@ function extractToolResultText(content: ToolResultMessage["content"], toolName?:
 }
 
 function parseAttributedUserText(raw: string): { speaker: string; text: string } {
-  const match = /^\[([^\]\n]+)\]\n([\s\S]*)$/.exec(raw);
+  const match = /^\[([^\]\n]+)\](?:\n([\s\S]*))?$/.exec(raw);
   if (!match) return { speaker: "用户", text: raw };
   return { speaker: match[1] ?? "用户", text: match[2] ?? "" };
 }
@@ -459,8 +481,8 @@ function entryToChatMessage(
   const firstModelMessage = entry.model?.[0];
 
   if (entry.kind === "pi.user" && isUserMessage(firstModelMessage)) {
-    const raw = extractUserText(firstModelMessage.content);
-    const { speaker, text } = parseAttributedUserText(raw);
+    const { rawText, images } = extractUserContent(firstModelMessage.content);
+    const { speaker, text } = parseAttributedUserText(rawText);
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
@@ -470,6 +492,7 @@ function entryToChatMessage(
       role: "user",
       speaker,
       text,
+      ...(images.length > 0 ? { images } : {}),
       ...(typeof firstModelMessage.timestamp === "number"
         ? { timestamp: firstModelMessage.timestamp }
         : {}),
@@ -790,13 +813,14 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
   if (inbox?.items) {
     for (const queued of inbox.items) {
       if (queued.mode === "write") continue;
-      const raw = extractUserText(queued.content as UserMessage["content"]);
-      const { speaker, text } = parseAttributedUserText(raw);
+      const { rawText, images } = extractUserContent(queued.content as UserMessage["content"]);
+      const { speaker, text } = parseAttributedUserText(rawText);
       items.push({
         key: `inbox-${queued.id}`,
         role: "user",
         speaker,
         text,
+        ...(images.length > 0 ? { images } : {}),
         queued: true,
       });
     }

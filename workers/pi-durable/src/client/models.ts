@@ -144,6 +144,15 @@ export function findCatalogModel(
   return { provider, model };
 }
 
+export function modelSupportsImages(
+  providers: readonly ProviderCatalogItem[],
+  modelRef: { readonly provider: string; readonly modelId: string } | undefined,
+): boolean {
+  if (modelRef === undefined) return false;
+  const found = findCatalogModel(providers, modelRef.provider, modelRef.modelId);
+  return found?.model.supportsImages ?? false;
+}
+
 export function getModelThinkingLevels(
   providers: readonly ProviderCatalogItem[],
   modelRef: { readonly provider: string; readonly modelId: string } | undefined,

@@ -1,6 +1,11 @@
 import type { ModelRef } from "@earendil-works/pi-durable";
 
-import type { ClientCommand, ServerEvent, ThinkingLevel } from "@/shared/protocol.ts";
+import type {
+  ClientCommand,
+  PromptImageInput,
+  ServerEvent,
+  ThinkingLevel,
+} from "@/shared/protocol.ts";
 
 import {
   applyServerEvent,
@@ -116,7 +121,12 @@ export class PiSessionClient extends EventTarget {
     }
   }
 
-  submitPrompt(content: string, model?: ModelRef, thinkingLevel?: ThinkingLevel): boolean {
+  submitPrompt(
+    content: string,
+    model?: ModelRef,
+    thinkingLevel?: ThinkingLevel,
+    images?: readonly PromptImageInput[],
+  ): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
       this.#state.activeConversationId !== this.#pendingOpenConversationId
@@ -125,7 +135,8 @@ export class PiSessionClient extends EventTarget {
     }
     const conversationId = this.#state.activeConversationId;
     const trimmed = content.trim();
-    if (trimmed.length === 0) return false;
+    const imageList = images && images.length > 0 ? [...images] : undefined;
+    if (trimmed.length === 0 && imageList === undefined) return false;
     if (conversationId === null) {
       const requestId = crypto.randomUUID();
       this.#awaitingNewRequestId = requestId;
@@ -135,7 +146,8 @@ export class PiSessionClient extends EventTarget {
         requestId,
         ...(model === undefined ? {} : { model }),
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-        content: trimmed,
+        ...(trimmed.length > 0 ? { content: trimmed } : {}),
+        ...(imageList === undefined ? {} : { images: imageList }),
       });
       if (!sent) {
         this.#awaitingNewRequestId = null;
@@ -146,7 +158,8 @@ export class PiSessionClient extends EventTarget {
       type: "prompt.submit",
       requestId: crypto.randomUUID(),
       conversationId,
-      content: trimmed,
+      ...(trimmed.length > 0 ? { content: trimmed } : {}),
+      ...(imageList === undefined ? {} : { images: imageList }),
     });
   }
 
@@ -184,6 +197,7 @@ export class PiSessionClient extends EventTarget {
     readonly mode: "branch" | "fork";
     readonly title?: string;
     readonly initialPrompt?: string;
+    readonly initialImages?: readonly PromptImageInput[];
   }): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -191,6 +205,10 @@ export class PiSessionClient extends EventTarget {
     ) {
       return false;
     }
+    const initialImages =
+      options.initialImages && options.initialImages.length > 0
+        ? [...options.initialImages]
+        : undefined;
     const requestId = crypto.randomUUID();
     this.#awaitingNewRequestId = requestId;
     this.#awaitingNewPreviousId = this.#state.activeConversationId;
@@ -203,6 +221,7 @@ export class PiSessionClient extends EventTarget {
       mode: options.mode,
       ...(options.title === undefined ? {} : { title: options.title }),
       ...(options.initialPrompt === undefined ? {} : { initialPrompt: options.initialPrompt }),
+      ...(initialImages === undefined ? {} : { initialImages }),
     });
     if (!sent) {
       this.#awaitingNewRequestId = null;
