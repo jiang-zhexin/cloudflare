@@ -56,17 +56,18 @@ create table "project_credential" (
 create table "user_mcp_server" (
   "id" text not null primary key,
   "user_id" text not null,
-  "slug" text not null,
-  "url" text not null,
-  "auth_type" text not null default 'none' check ("auth_type" in ('none', 'headers', 'oauth')),
-  "custom_headers_json" text,
+  "name" text not null,
+  "config_json" text not null,
   "oauth_state_json" text,
+  "oauth_challenge_json" text,
+  "auth_required" integer not null default 0,
   "cached_tools_json" text,
+  "cached_instructions" text,
   "tools_synced_at" integer,
   "last_error" text,
   "created_at" integer not null,
   "updated_at" integer not null,
-  unique ("user_id", "slug")
+  unique ("user_id", "name")
 );
 
 create table "mcp_oauth_pending_flow" (

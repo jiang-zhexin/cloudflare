@@ -19,7 +19,7 @@ export interface ProjectAgentSettings {
 }
 
 const DEFAULT_SYSTEM_PROMPT =
-  "You are a concise, helpful assistant. User messages may begin with a display name in brackets; treat it as speaker attribution. When multiple members authorize MCP servers, each authorization has its own namespace (<serverSlug>_<userSlug>); prefer the current speaker's namespace unless asked to use another member's server.";
+  "You are a concise, helpful assistant. User messages may begin with a display name in brackets; treat it as speaker attribution. Authorized MCP servers are exposed to codemode under mcp__<server>_<user> namespaces; prefer the current speaker's namespace unless asked to use another member's server.";
 
 /** Application-owned, platform-independent chat composition with durable codemode and dynamic MCP extensions. */
 export function createChatHarnessOptions(options: {

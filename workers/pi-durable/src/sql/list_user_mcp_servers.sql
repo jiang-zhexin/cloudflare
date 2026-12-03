@@ -1,16 +1,17 @@
 select
   "id",
   "user_id",
-  "slug",
-  "url",
-  "auth_type",
-  "custom_headers_json",
+  "name",
+  "config_json",
   "oauth_state_json",
+  "oauth_challenge_json",
+  "auth_required",
   "cached_tools_json",
+  "cached_instructions",
   "tools_synced_at",
   "last_error",
   "created_at",
   "updated_at"
 from "user_mcp_server"
 where "user_id" = :user_id
-order by "slug" asc, "created_at" asc
+order by "name" asc, "created_at" asc

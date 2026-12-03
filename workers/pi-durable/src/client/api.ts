@@ -215,6 +215,14 @@ export const apiClient = {
     );
   },
 
+  disconnectMcpOAuth(
+    mcpServerId: string,
+  ): Promise<
+    InferResponseType<(typeof rpc.api)["mcp-servers"][":mcpServerId"]["oauth"]["$delete"], 200>
+  > {
+    return unwrap(rpc.api["mcp-servers"][":mcpServerId"].oauth.$delete({ param: { mcpServerId } }));
+  },
+
   listProjects(
     signal?: AbortSignal,
   ): Promise<InferResponseType<typeof rpc.api.projects.$get, 200>> {

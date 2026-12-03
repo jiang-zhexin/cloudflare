@@ -1618,7 +1618,7 @@ import Layout from "@/layouts/Layout.astro";
       const grantedIds = new Set((this.#detail?.mcpGrants ?? []).map((item) => item.mcpServerId));
       const candidates = this.#userMcpServers.filter((server) => !grantedIds.has(server.id));
       const available = candidates.filter(
-        (server) => server.authType !== "oauth" || server.oauthConnected,
+        (server) => !server.authRequired || server.oauthConnected,
       );
 
       const hasAny = candidates.length > 0;
@@ -1642,13 +1642,13 @@ import Layout from "@/layouts/Layout.astro";
       const options = candidates.map((server) => {
         const opt = document.createElement("option");
         opt.value = server.id;
-        const needsOAuth = server.authType === "oauth" && !server.oauthConnected;
+        const needsOAuth = server.authRequired && !server.oauthConnected;
         opt.disabled = needsOAuth;
         const toolInfo =
           server.toolsSyncedAt !== null ? `${server.toolCount} 个工具` : "尚未同步工具";
         opt.textContent = needsOAuth
-          ? `${server.slug} (${server.url}) · 需先在工作台完成 OAuth`
-          : `${server.slug} (${toolInfo}) · ${server.url}`;
+          ? `${server.name} (${server.url}) · 需先在工作台完成 OAuth`
+          : `${server.name} (${toolInfo}) · ${server.url}`;
         return opt;
       });
 
@@ -1674,12 +1674,13 @@ import Layout from "@/layouts/Layout.astro";
           'button[data-action="revoke-mcp"]',
         );
 
-        if (aliasEl) aliasEl.textContent = grant.alias;
+        if (aliasEl) aliasEl.textContent = grant.namespace;
         if (ownerEl) ownerEl.textContent = `授权人：${grant.grantedByName}`;
         if (toolsEl) toolsEl.textContent = `${grant.toolCount} 个工具`;
         if (detailEl) {
           const parts = [grant.url, `授权于 ${formatDateTime(grant.createdAt)}`];
-          if (grant.lastError) parts.push(`同步异常：${grant.lastError}`);
+          if (grant.authRequired && !grant.oauthConnected) parts.push("待授权人完成 OAuth 登录");
+          if (grant.lastError) parts.push(`连接提示：${grant.lastError}`);
           detailEl.textContent = parts.join(" · ");
         }
         if (revokeBtn) {

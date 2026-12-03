@@ -371,10 +371,13 @@ const viewportContent = interactiveWidget
   }
 
   :global(dialog[popover]) {
+    box-sizing: border-box;
     overscroll-behavior: contain;
     margin: auto;
     padding: clamp(1.15rem, 3vw, 1.5rem);
     inline-size: min(calc(100% - 2rem), 26rem);
+    max-block-size: calc(100dvh - 2rem);
+    overflow-y: auto;
     border: 1px solid var(--border);
     border-radius: 0.75rem;
     background: var(--surface);

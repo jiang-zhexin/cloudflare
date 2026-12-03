@@ -33,7 +33,7 @@ import {
 } from "../shared/protocol.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore } from "./credentials.ts";
-import { buildProjectMcpExtensions, D1McpClientFactory } from "./mcp-registry.ts";
+import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
@@ -178,7 +178,7 @@ export class Session extends DurableObject<Env> {
   #models!: MutableModels;
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
-  #mcpClientFactory!: D1McpClientFactory;
+  #mcpClients!: McpClientManager;
   readonly #installedMcpExtensions = new Set<string>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
@@ -262,7 +262,7 @@ export class Session extends DurableObject<Env> {
     }
     this.#settings = normalizedSettings;
     this.#registry = createRegistry();
-    this.#mcpClientFactory = new D1McpClientFactory(this.env.DB);
+    this.#mcpClients = new McpClientManager(this.env.DB);
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,
       remote: () => this.env.CODEMODE_SANDBOX.getByName(crypto.randomUUID()),
@@ -296,6 +296,7 @@ export class Session extends DurableObject<Env> {
 
     void harness.closed.then((end) => {
       void sandbox.close().catch(() => undefined);
+      void this.#mcpClients.close().catch(() => undefined);
       if (end.kind === "failed") this.ctx.abort("Harness failed");
     });
 
@@ -342,13 +343,16 @@ export class Session extends DurableObject<Env> {
     await this.#syncMcpExtensions();
   }
 
-  #syncMcpExtensions(): Promise<void> {
+  #syncMcpExtensions(resetConnections = false): Promise<void> {
     const run = this.#mcpSyncChain.then(async () => {
+      if (resetConnections) {
+        await this.#mcpClients.close();
+      }
       const projectId = this.#projectId;
       const nextExtensions =
         projectId === undefined
           ? []
-          : await buildProjectMcpExtensions(this.env.DB, projectId, this.#mcpClientFactory);
+          : await buildProjectMcpExtensions(this.env.DB, projectId, this.#mcpClients);
       const nextNames = new Set(nextExtensions.map((extension) => extension.name));
 
       for (const existingName of this.#installedMcpExtensions) {
@@ -381,7 +385,7 @@ export class Session extends DurableObject<Env> {
       await this.#ensureProjectId(projectId);
       return;
     }
-    await this.#syncMcpExtensions();
+    await this.#syncMcpExtensions(true);
   }
 
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
@@ -526,6 +530,7 @@ export class Session extends DurableObject<Env> {
         // Socket may already be closing.
       }
     }
+    await this.#mcpClients.close();
     await this.#harness.close(BACKGROUND_CONTEXT);
     await this.#sandbox.close().catch(() => undefined);
     await this.ctx.storage.deleteAlarm();

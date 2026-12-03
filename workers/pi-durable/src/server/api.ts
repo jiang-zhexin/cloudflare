@@ -44,22 +44,24 @@ import { formatCredentialHint } from "./credentials.ts";
 import {
   buildCimdDocument,
   buildMcpOAuthClientOptions,
+  buildProjectMcpAlias,
   completeMcpSignIn,
   MCP_OAUTH_CALLBACK_PATH,
   MCP_OAUTH_PENDING_FLOW_TTL_MS,
-  startMcpSignIn,
-  summarizeMcpOAuthState,
-  type McpSignInRedirect,
-} from "./mcp-oauth.ts";
-import {
-  buildProjectMcpAlias,
-  MCP_SERVER_SLUG_PATTERN,
+  mcpNamespace,
   parseCachedMcpToolsJson,
-  summarizeCustomHeaders,
-  syncMcpServerTools,
+  parseMcpOAuthChallenge,
+  parseStoredMcpConfig,
+  startMcpSignIn,
+  summarizeHeaders,
+  summarizeMcpOAuthState,
+  summarizeOAuthConfig,
+  syncMcpServer,
   toMcpUserSlug,
-  type McpAuthType,
-} from "./mcp-registry.ts";
+  usesOAuth,
+  validateRemoteMcpConfig,
+  type McpSignInRedirect,
+} from "./mcp.ts";
 import {
   buildOpenAIChatGPTAuthorizationStart,
   createAgentHostId,
@@ -142,50 +144,33 @@ const configureConversationModelBody = v.object({
   model: modelRefSchema,
 });
 
-const mcpAuthTypeSchema = v.picklist(["none", "headers", "oauth"] as const);
+const mcpOAuthConfigSchema = v.object({
+  clientId: v.optional(v.string()),
+  clientSecret: v.optional(v.string()),
+  scope: v.optional(v.string()),
+  clientName: v.optional(v.string()),
+  clientRegistration: v.optional(v.picklist(["auto", "dcr", "cimd"] as const)),
+  authServerMetadataUrl: v.optional(v.string()),
+});
 
-const mcpServerSlugSchema = v.pipe(
-  v.string(),
-  v.trim(),
-  v.toLowerCase(),
-  v.regex(
-    MCP_SERVER_SLUG_PATTERN,
-    "标识须以小写字母开头，仅含小写字母、数字、下划线或连字符（最长 48 位）。",
-  ),
-);
-
-const mcpUrlSchema = v.pipe(
-  v.string(),
-  v.trim(),
-  v.minLength(1),
-  v.maxLength(2048),
-  v.check((value) => {
-    try {
-      const parsed = new URL(value);
-      return parsed.protocol === "https:" || parsed.protocol === "http:";
-    } catch {
-      return false;
-    }
-  }, "请输入合法的 http:// 或 https:// MCP 服务地址。"),
-);
-
-const mcpHeaderEntrySchema = v.object({
-  key: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
-  value: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4096)),
+const mcpHttpConfigSchema = v.object({
+  url: v.string(),
+  description: v.optional(v.string()),
+  timeout: v.optional(v.number()),
+  headers: v.optional(v.record(v.string(), v.string())),
+  oauth: v.optional(mcpOAuthConfigSchema),
 });
 
 const createMcpServerBody = v.object({
-  slug: mcpServerSlugSchema,
-  url: mcpUrlSchema,
-  authType: mcpAuthTypeSchema,
-  headers: v.optional(v.pipe(v.array(mcpHeaderEntrySchema), v.maxLength(32))),
+  name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(48)),
+  config: mcpHttpConfigSchema,
 });
 
 const updateMcpServerBody = v.object({
-  slug: v.optional(mcpServerSlugSchema),
-  url: v.optional(mcpUrlSchema),
-  authType: v.optional(mcpAuthTypeSchema),
-  headers: v.optional(v.pipe(v.array(mcpHeaderEntrySchema), v.maxLength(32))),
+  name: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(48))),
+  config: v.optional(mcpHttpConfigSchema),
+  keepHeaders: v.optional(v.boolean()),
+  keepClientSecret: v.optional(v.boolean()),
 });
 
 const grantProjectMcpBody = v.object({
@@ -194,53 +179,88 @@ const grantProjectMcpBody = v.object({
 
 const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
-function serializeMcpHeaders(
-  headers: readonly { readonly key: string; readonly value: string }[] | undefined,
-): string | null {
-  if (!headers || headers.length === 0) return null;
-  const record: Record<string, string> = {};
-  for (const item of headers) {
-    record[item.key] = item.value;
-  }
-  return JSON.stringify(record);
-}
-
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Error && /unique constraint/i.test(error.message);
 }
 
 function formatUserMcpServer(row: {
   id: string;
-  slug: string;
-  url: string;
-  auth_type: string;
-  custom_headers_json: string | null;
+  name: string;
+  config_json: string;
   oauth_state_json: string | null;
+  auth_required: number;
   cached_tools_json: string | null;
   tools_synced_at: number | null;
   last_error: string | null;
   created_at: number;
   updated_at: number;
 }) {
-  const authType: McpAuthType =
-    row.auth_type === "oauth" ? "oauth" : row.auth_type === "headers" ? "headers" : "none";
+  const config = parseStoredMcpConfig(row.config_json);
+  const oauthEnabled = usesOAuth(config);
   const oauth = summarizeMcpOAuthState(row.oauth_state_json);
   const tools = parseCachedMcpToolsJson(row.cached_tools_json);
   return {
     id: row.id,
-    slug: row.slug,
-    url: row.url,
-    authType,
-    oauthConnected: authType === "oauth" && oauth.connected,
+    name: row.name,
+    namespace: mcpNamespace(row.name),
+    url: config.url,
+    description: config.description ?? null,
+    timeout: config.timeout ?? null,
+    headers: summarizeHeaders(config),
+    oauth: summarizeOAuthConfig(config.oauth),
+    usesOAuth: oauthEnabled,
+    oauthConnected: oauthEnabled && oauth.connected,
     oauthExpiresAt: oauth.expiresAt,
     oauthScope: oauth.scope,
-    headers: authType === "headers" ? summarizeCustomHeaders(row.custom_headers_json) : [],
+    authRequired: row.auth_required === 1,
     toolCount: tools.length,
     toolNames: tools.map((tool) => tool.name),
     toolsSyncedAt: row.tools_synced_at,
     lastError: row.last_error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function formatProjectMcpGrant(
+  row: {
+    id: string;
+    mcp_server_id: string;
+    alias: string;
+    server_name: string;
+    config_json: string;
+    oauth_state_json: string | null;
+    auth_required: number;
+    cached_tools_json: string | null;
+    tools_synced_at: number | null;
+    last_error: string | null;
+    granted_by: string;
+    granted_by_name: string;
+    created_at: number;
+  },
+  profile?: { readonly name?: string | null; readonly email?: string | null } | undefined,
+) {
+  const config = parseStoredMcpConfig(row.config_json);
+  const oauthEnabled = usesOAuth(config);
+  const tools = parseCachedMcpToolsJson(row.cached_tools_json);
+  return {
+    id: row.id,
+    mcpServerId: row.mcp_server_id,
+    alias: row.alias,
+    namespace: mcpNamespace(row.alias),
+    serverName: row.server_name,
+    url: config.url,
+    description: config.description ?? null,
+    usesOAuth: oauthEnabled,
+    oauthConnected: oauthEnabled && summarizeMcpOAuthState(row.oauth_state_json).connected,
+    authRequired: row.auth_required === 1,
+    toolCount: tools.length,
+    toolsSyncedAt: row.tools_synced_at,
+    lastError: row.last_error,
+    grantedBy: row.granted_by,
+    grantedByName: profile?.name ?? row.granted_by_name,
+    grantedByEmail: profile?.email ?? null,
+    createdAt: row.created_at,
   };
 }
 
@@ -521,9 +541,21 @@ const api = baseApp
   })
   .post("/mcp-servers", sValidator("json", createMcpServerBody), async (c) => {
     const { user } = c.get("auth");
-    const { slug, url, authType, headers } = c.req.valid("json");
-    if (authType === "headers" && (!headers || headers.length === 0)) {
-      return c.json({ error: "自定义 Header 认证至少需要填写一组请求头。" }, 400);
+    const { name, config: rawConfig } = c.req.valid("json");
+    const appOrigin = new URL(c.req.url).origin;
+
+    const validated = validateRemoteMcpConfig(name, rawConfig, { appOrigin });
+    if (!validated.ok) {
+      return c.json({ error: validated.error }, 400);
+    }
+
+    const existingServers = await listUserMcpServers.run(c.env.DB, { user_id: user.id });
+    const targetNamespace = mcpNamespace(name);
+    if (existingServers.some((item) => mcpNamespace(item.name) === targetNamespace)) {
+      return c.json(
+        { error: `已存在命名空间相同的 MCP 服务器（${targetNamespace}），请更换名称。` },
+        409,
+      );
     }
 
     const id = crypto.randomUUID();
@@ -533,23 +565,20 @@ const api = baseApp
       created = await createUserMcpServer.run(c.env.DB, {
         id,
         user_id: user.id,
-        slug,
-        url,
-        auth_type: authType,
-        custom_headers_json: authType === "headers" ? serializeMcpHeaders(headers) : null,
+        name,
+        config_json: JSON.stringify(validated.config),
         created_at: now,
         updated_at: now,
       });
     } catch (error) {
       if (isUniqueConstraintError(error)) {
-        return c.json({ error: `已存在名为 "${slug}" 的 MCP 服务器，请更换名称。` }, 409);
+        return c.json({ error: `已存在名为 "${name}" 的 MCP 服务器，请更换名称。` }, 409);
       }
       throw error;
     }
 
-    if (authType !== "oauth") {
-      await syncMcpServerTools(c.env.DB, created.id);
-    }
+    // Probe immediately: open/header servers sync tools right away; OAuth servers record 401 challenge.
+    await syncMcpServer(c.env.DB, created.id, { appOrigin });
 
     const refreshed = await getUserMcpServer.run(c.env.DB, { id: created.id, user_id: user.id });
     return c.json({ server: formatUserMcpServer(refreshed ?? created) }, 201);
@@ -566,34 +595,62 @@ const api = baseApp
     }
 
     const patch = c.req.valid("json");
-    const nextSlug = patch.slug ?? existing.slug;
-    const nextUrl = patch.url ?? existing.url;
-    const nextAuthType: McpAuthType =
-      patch.authType ??
-      (existing.auth_type === "oauth"
-        ? "oauth"
-        : existing.auth_type === "headers"
-          ? "headers"
-          : "none");
+    const appOrigin = new URL(c.req.url).origin;
+    const prevConfig = parseStoredMcpConfig(existing.config_json);
+    const nextName = patch.name ?? existing.name;
 
-    let nextHeadersJson: string | null = null;
-    if (nextAuthType === "headers") {
-      if (patch.headers !== undefined) {
-        if (patch.headers.length === 0) {
-          return c.json({ error: "自定义 Header 认证至少需要填写一组请求头。" }, 400);
-        }
-        nextHeadersJson = serializeMcpHeaders(patch.headers);
-      } else {
-        if (!existing.custom_headers_json) {
-          return c.json({ error: "切换到自定义 Header 认证时请至少填写一组请求头。" }, 400);
-        }
-        nextHeadersJson = existing.custom_headers_json;
-      }
+    let mergedRaw: unknown = prevConfig;
+    if (patch.config !== undefined) {
+      const nextHeaders =
+        patch.keepHeaders && patch.config.headers === undefined
+          ? prevConfig.headers
+          : patch.config.headers;
+      const nextOAuth =
+        patch.config.oauth === undefined
+          ? patch.keepClientSecret && prevConfig.oauth?.clientSecret
+            ? { clientSecret: prevConfig.oauth.clientSecret }
+            : undefined
+          : {
+              ...patch.config.oauth,
+              ...(patch.keepClientSecret &&
+              !patch.config.oauth.clientSecret &&
+              prevConfig.oauth?.clientSecret
+                ? { clientSecret: prevConfig.oauth.clientSecret }
+                : {}),
+            };
+      mergedRaw = {
+        url: patch.config.url,
+        ...(patch.config.description === undefined
+          ? {}
+          : { description: patch.config.description }),
+        ...(patch.config.timeout === undefined ? {} : { timeout: patch.config.timeout }),
+        ...(nextHeaders === undefined ? {} : { headers: nextHeaders }),
+        ...(nextOAuth === undefined ? {} : { oauth: nextOAuth }),
+      };
+    }
+
+    const validated = validateRemoteMcpConfig(nextName, mergedRaw, { appOrigin });
+    if (!validated.ok) {
+      return c.json({ error: validated.error }, 400);
+    }
+
+    const existingServers = await listUserMcpServers.run(c.env.DB, { user_id: user.id });
+    const targetNamespace = mcpNamespace(nextName);
+    if (
+      existingServers.some(
+        (item) => item.id !== mcpServerId && mcpNamespace(item.name) === targetNamespace,
+      )
+    ) {
+      return c.json(
+        { error: `已存在命名空间相同的 MCP 服务器（${targetNamespace}），请更换名称。` },
+        409,
+      );
     }
 
     const shouldClearOAuth =
-      (nextAuthType !== "oauth" && existing.auth_type === "oauth") ||
-      (nextAuthType === "oauth" && nextUrl !== existing.url);
+      validated.config.url !== prevConfig.url ||
+      (!usesOAuth(validated.config) && usesOAuth(prevConfig)) ||
+      JSON.stringify(validated.config.oauth ?? null) !== JSON.stringify(prevConfig.oauth ?? null);
     const now = Date.now();
 
     let updated;
@@ -601,15 +658,13 @@ const api = baseApp
       updated = await updateUserMcpServer.run(c.env.DB, {
         id: mcpServerId,
         user_id: user.id,
-        slug: nextSlug,
-        url: nextUrl,
-        auth_type: nextAuthType,
-        custom_headers_json: nextHeadersJson,
+        name: nextName,
+        config_json: JSON.stringify(validated.config),
         updated_at: now,
       });
     } catch (error) {
       if (isUniqueConstraintError(error)) {
-        return c.json({ error: `已存在名为 "${nextSlug}" 的 MCP 服务器，请更换名称。` }, 409);
+        return c.json({ error: `已存在名为 "${nextName}" 的 MCP 服务器，请更换名称。` }, 409);
       }
       throw error;
     }
@@ -626,12 +681,7 @@ const api = baseApp
       });
     }
 
-    if (
-      nextAuthType !== "oauth" ||
-      (summarizeMcpOAuthState(updated.oauth_state_json).connected && !shouldClearOAuth)
-    ) {
-      await syncMcpServerTools(c.env.DB, updated.id, { appOrigin: new URL(c.req.url).origin });
-    }
+    await syncMcpServer(c.env.DB, updated.id, { appOrigin });
     await syncAffectedProjectsForMcpServer(c.env, updated.id);
 
     const latest = await getUserMcpServer.run(c.env.DB, { id: updated.id, user_id: user.id });
@@ -666,26 +716,25 @@ const api = baseApp
     if (existing === null) {
       return c.json({ error: "MCP server not found" }, 404);
     }
-    if (
-      existing.auth_type === "oauth" &&
-      !summarizeMcpOAuthState(existing.oauth_state_json).connected
-    ) {
-      return c.json({ error: "请先完成该 MCP 服务器的 OAuth 授权。" }, 400);
-    }
 
-    const syncResult = await syncMcpServerTools(c.env.DB, mcpServerId, {
+    const syncResult = await syncMcpServer(c.env.DB, mcpServerId, {
       appOrigin: new URL(c.req.url).origin,
     });
-    if (syncResult.ok) {
-      await syncAffectedProjectsForMcpServer(c.env, mcpServerId);
-    }
+    await syncAffectedProjectsForMcpServer(c.env, mcpServerId);
 
     const latest = await getUserMcpServer.run(c.env.DB, { id: mcpServerId, user_id: user.id });
     if (latest === null) {
       return c.json({ error: "MCP server not found" }, 404);
     }
     if (!syncResult.ok) {
-      return c.json({ error: syncResult.error, server: formatUserMcpServer(latest) }, 502);
+      return c.json(
+        {
+          error: syncResult.error,
+          authRequired: syncResult.authRequired,
+          server: formatUserMcpServer(latest),
+        },
+        502,
+      );
     }
     return c.json({ server: formatUserMcpServer(latest) }, 200);
   })
@@ -699,8 +748,10 @@ const api = baseApp
     if (existing === null) {
       return c.json({ error: "MCP server not found" }, 404);
     }
-    if (existing.auth_type !== "oauth") {
-      return c.json({ error: "该 MCP 服务器未启用 OAuth 认证。" }, 400);
+
+    const config = parseStoredMcpConfig(existing.config_json);
+    if (!usesOAuth(config)) {
+      return c.json({ error: "该服务器已配置静态 Authorization 请求头，不使用 OAuth 认证。" }, 400);
     }
 
     const now = Date.now();
@@ -711,15 +762,17 @@ const api = baseApp
     const clientOptions = buildMcpOAuthClientOptions({
       db: c.env.DB,
       mcpServerId: existing.id,
-      serverUrl: existing.url,
+      config,
       appOrigin,
     });
+    const challenge = parseMcpOAuthChallenge(existing.oauth_challenge_json);
 
     let started;
     try {
       started = await startMcpSignIn({
         ...clientOptions,
         redirectUrl,
+        ...(challenge === undefined ? {} : { challenge }),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "无法启动 MCP OAuth 授权流程。";
@@ -727,7 +780,7 @@ const api = baseApp
     }
 
     if (started.kind === "authorized") {
-      await syncMcpServerTools(c.env.DB, existing.id, { appOrigin });
+      await syncMcpServer(c.env.DB, existing.id, { appOrigin });
       await syncAffectedProjectsForMcpServer(c.env, existing.id);
       const latest = await getUserMcpServer.run(c.env.DB, { id: existing.id, user_id: user.id });
       return c.json(
@@ -760,6 +813,27 @@ const api = baseApp
       },
       200,
     );
+  })
+  .delete("/mcp-servers/:mcpServerId/oauth", async (c) => {
+    const { user } = c.get("auth");
+    const mcpServerId = c.req.param("mcpServerId");
+    const existing = await getUserMcpServer.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+    });
+    if (existing === null) {
+      return c.json({ error: "MCP server not found" }, 404);
+    }
+
+    await clearUserMcpServerOAuth.run(c.env.DB, {
+      id: mcpServerId,
+      user_id: user.id,
+      updated_at: Date.now(),
+    });
+    await syncAffectedProjectsForMcpServer(c.env, mcpServerId);
+
+    const latest = await getUserMcpServer.run(c.env.DB, { id: mcpServerId, user_id: user.id });
+    return c.json({ server: formatUserMcpServer(latest ?? existing) }, 200);
   })
   .get("/mcp/oauth/callback/:callbackId?", async (c) => {
     const { user } = c.get("auth");
@@ -807,6 +881,7 @@ const api = baseApp
     }
 
     const appOrigin = new URL(c.req.url).origin;
+    const config = parseStoredMcpConfig(server.config_json);
     const authorization: McpSignInRedirect = {
       kind: "redirect",
       authorizationUrl: flow.authorization_url,
@@ -820,7 +895,7 @@ const api = baseApp
         ...buildMcpOAuthClientOptions({
           db: c.env.DB,
           mcpServerId: server.id,
-          serverUrl: server.url,
+          config,
           appOrigin,
         }),
         redirectUrl: flow.redirect_url,
@@ -837,7 +912,7 @@ const api = baseApp
       });
     }
 
-    const syncResult = await syncMcpServerTools(c.env.DB, server.id, { appOrigin });
+    const syncResult = await syncMcpServer(c.env.DB, server.id, { appOrigin });
     await syncAffectedProjectsForMcpServer(c.env, server.id);
 
     if (!syncResult.ok) {
@@ -934,29 +1009,9 @@ const api = baseApp
       createdAt: row.created_at,
     }));
 
-    const mcpGrants = rawMcpGrants.map((row) => {
-      const profile = profileById.get(row.granted_by);
-      const authType: McpAuthType =
-        row.auth_type === "oauth" ? "oauth" : row.auth_type === "headers" ? "headers" : "none";
-      const tools = parseCachedMcpToolsJson(row.cached_tools_json);
-      return {
-        id: row.id,
-        mcpServerId: row.mcp_server_id,
-        alias: row.alias,
-        serverSlug: row.server_slug,
-        url: row.url,
-        authType,
-        oauthConnected:
-          authType === "oauth" && summarizeMcpOAuthState(row.oauth_state_json).connected,
-        toolCount: tools.length,
-        toolsSyncedAt: row.tools_synced_at,
-        lastError: row.last_error,
-        grantedBy: row.granted_by,
-        grantedByName: profile?.name ?? row.granted_by_name,
-        grantedByEmail: profile?.email ?? null,
-        createdAt: row.created_at,
-      };
-    });
+    const mcpGrants = rawMcpGrants.map((row) =>
+      formatProjectMcpGrant(row, profileById.get(row.granted_by)),
+    );
 
     return c.json(
       {
@@ -1152,16 +1207,13 @@ const api = baseApp
     if (server === null) {
       return c.json({ error: "MCP server not found" }, 404);
     }
-    if (
-      server.auth_type === "oauth" &&
-      !summarizeMcpOAuthState(server.oauth_state_json).connected
-    ) {
+    if (server.auth_required === 1 && !summarizeMcpOAuthState(server.oauth_state_json).connected) {
       return c.json({ error: "请先在工作台完成该 MCP 服务器的 OAuth 授权后再授权给项目。" }, 400);
     }
 
     // Sync tools lazily if this server has never synced successfully yet.
     if (server.tools_synced_at === null) {
-      await syncMcpServerTools(c.env.DB, server.id, { appOrigin: new URL(c.req.url).origin });
+      await syncMcpServer(c.env.DB, server.id, { appOrigin: new URL(c.req.url).origin });
     }
 
     const existingGrants = await listProjectMcpGrants.run(c.env.DB, { project_id: projectId });
@@ -1171,8 +1223,11 @@ const api = baseApp
 
     const displayName = user.name || user.email;
     const userSlug = toMcpUserSlug(displayName, user.email, user.id);
-    const existingAliases = new Set(existingGrants.map((grant) => grant.alias));
-    const alias = buildProjectMcpAlias(server.slug, userSlug, existingAliases);
+    const alias = buildProjectMcpAlias(
+      server.name,
+      userSlug,
+      existingGrants.map((grant) => grant.alias),
+    );
 
     const now = Date.now();
     let created;
@@ -1199,33 +1254,27 @@ const api = baseApp
 
     const latestServer =
       (await getUserMcpServer.run(c.env.DB, { id: server.id, user_id: user.id })) ?? server;
-    const authType: McpAuthType =
-      latestServer.auth_type === "oauth"
-        ? "oauth"
-        : latestServer.auth_type === "headers"
-          ? "headers"
-          : "none";
-    const tools = parseCachedMcpToolsJson(latestServer.cached_tools_json);
 
     return c.json(
       {
-        grant: {
-          id: created.id,
-          mcpServerId: latestServer.id,
-          alias: created.alias,
-          serverSlug: latestServer.slug,
-          url: latestServer.url,
-          authType,
-          oauthConnected:
-            authType === "oauth" && summarizeMcpOAuthState(latestServer.oauth_state_json).connected,
-          toolCount: tools.length,
-          toolsSyncedAt: latestServer.tools_synced_at,
-          lastError: latestServer.last_error,
-          grantedBy: user.id,
-          grantedByName: displayName,
-          grantedByEmail: user.email,
-          createdAt: created.created_at,
-        },
+        grant: formatProjectMcpGrant(
+          {
+            id: created.id,
+            mcp_server_id: latestServer.id,
+            alias: created.alias,
+            server_name: latestServer.name,
+            config_json: latestServer.config_json,
+            oauth_state_json: latestServer.oauth_state_json,
+            auth_required: latestServer.auth_required,
+            cached_tools_json: latestServer.cached_tools_json,
+            tools_synced_at: latestServer.tools_synced_at,
+            last_error: latestServer.last_error,
+            granted_by: user.id,
+            granted_by_name: displayName,
+            created_at: created.created_at,
+          },
+          { name: displayName, email: user.email },
+        ),
       },
       201,
     );

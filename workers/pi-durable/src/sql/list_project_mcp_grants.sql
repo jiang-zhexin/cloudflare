@@ -6,11 +6,12 @@ select
   g."granted_by",
   g."granted_by_name",
   g."created_at",
-  s."slug" as "server_slug",
-  s."url",
-  s."auth_type",
+  s."name" as "server_name",
+  s."config_json",
   s."oauth_state_json",
+  s."auth_required",
   s."cached_tools_json",
+  s."cached_instructions",
   s."tools_synced_at",
   s."last_error"
 from "project_mcp_grant" g
