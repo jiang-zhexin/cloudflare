@@ -1,4 +1,5 @@
 ---
+import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
 import SiteHeader from "@/components/SiteHeader.astro";
@@ -102,7 +103,7 @@ import Layout from "@/layouts/Layout.astro";
             <ul class="item-list" data-credential-list></ul>
 
             <template data-credential-template>
-              <li class="row item">
+              <li class="row item credential-item">
                 <div class="item-main">
                   <div class="item-title">
                     <strong data-cred-name></strong>
@@ -111,11 +112,15 @@ import Layout from "@/layouts/Layout.astro";
                   <p data-cred-meta></p>
                 </div>
                 <div class="row-actions">
-                  <button type="button" data-action="edit-credential">
-                    编辑
-                  </button>
-                  <button type="button" class="danger-btn" data-action="delete-credential">
-                    删除
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-action="open-credential-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-label="模型凭证操作"
+                  >
+                    <EllipsisIcon width={16} height={16} aria-hidden="true" />
                   </button>
                 </div>
               </li>
@@ -143,12 +148,13 @@ import Layout from "@/layouts/Layout.astro";
             <ul class="item-list" data-mcp-list></ul>
 
             <template data-mcp-template>
-              <li class="row item mcp-item">
+              <li class="item mcp-item">
                 <div class="item-main">
                   <div class="item-title">
                     <code class="mcp-slug" data-mcp-name></code>
                     <span class="badge neutral" data-mcp-auth-badge></span>
                     <span class="badge neutral" data-mcp-tools-badge hidden></span>
+                    <span class="badge busy" data-mcp-busy-badge hidden></span>
                   </div>
                   <p class="mcp-meta" data-mcp-meta></p>
                   <p class="mcp-error" data-mcp-error hidden></p>
@@ -157,21 +163,19 @@ import Layout from "@/layouts/Layout.astro";
                     <ul class="mcp-tool-chips" data-mcp-tool-chips></ul>
                   </details>
                 </div>
+                <button type="button" class="primary mcp-oauth-cta" data-action="oauth-mcp" hidden>
+                  OAuth 授权
+                </button>
                 <div class="row-actions">
-                  <button type="button" data-action="oauth-mcp" hidden>
-                    OAuth 授权
-                  </button>
-                  <button type="button" data-action="disconnect-oauth-mcp" hidden>
-                    退出授权
-                  </button>
-                  <button type="button" data-action="sync-mcp">
-                    刷新工具
-                  </button>
-                  <button type="button" data-action="edit-mcp">
-                    编辑
-                  </button>
-                  <button type="button" class="danger-btn" data-action="delete-mcp">
-                    删除
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-action="open-mcp-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-label="MCP 服务器操作"
+                  >
+                    <EllipsisIcon width={16} height={16} aria-hidden="true" />
                   </button>
                 </div>
               </li>
@@ -609,6 +613,82 @@ import Layout from "@/layouts/Layout.astro";
             </button>
           </div>
         </dialog>
+
+        <div id="credential-actions-menu" class="action-menu" popover="auto" data-credential-menu>
+          <div
+            class="action-menu-list"
+            {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
+            aria-label="模型凭证操作"
+          >
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="edit-credential"
+              data-menu-cred-edit
+            >
+              编辑
+            </button>
+            <hr class="action-menu-sep" data-menu-cred-sep />
+            <button
+              type="button"
+              class="action-menu-item danger"
+              data-action="delete-credential"
+              data-menu-cred-delete
+            >
+              删除
+            </button>
+          </div>
+        </div>
+
+        <div id="mcp-actions-menu" class="action-menu" popover="auto" data-mcp-menu>
+          <div
+            class="action-menu-list"
+            {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
+            aria-label="MCP 服务器操作"
+          >
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="sync-mcp"
+              data-menu-mcp-sync
+            >
+              刷新工具
+            </button>
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="edit-mcp"
+              data-menu-mcp-edit
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="oauth-mcp"
+              data-menu-mcp-reauth
+            >
+              重新授权
+            </button>
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="disconnect-oauth-mcp"
+              data-menu-mcp-disconnect
+            >
+              退出授权
+            </button>
+            <hr class="action-menu-sep" />
+            <button
+              type="button"
+              class="action-menu-item danger"
+              data-action="delete-mcp"
+              data-menu-mcp-delete
+            >
+              删除
+            </button>
+          </div>
+        </div>
       </workspace-home>
     </main>
   </div>
@@ -639,7 +719,21 @@ import Layout from "@/layouts/Layout.astro";
     #deletingCredentialId: string | null = null;
     #editingMcpServerId: string | null = null;
     #deletingMcpServerId: string | null = null;
+    #menuCredentialId: string | null = null;
+    #menuMcpServerId: string | null = null;
+    #credentialMenuTrigger: HTMLButtonElement | null = null;
+    #mcpMenuTrigger: HTMLButtonElement | null = null;
+    #pointerMenuTrigger: HTMLButtonElement | null = null;
+    #enterMenuOnOpen = new WeakSet<HTMLElement>();
+    #busyMcpLabels = new Map<string, string>();
     #createOAuthReady = false;
+
+    get #credentialMenu() {
+      return this.querySelector<HTMLElement>("[data-credential-menu]");
+    }
+    get #mcpMenu() {
+      return this.querySelector<HTMLElement>("[data-mcp-menu]");
+    }
 
     get #globalStatus() {
       return document.querySelector<HTMLElement>("[data-global-status]");
@@ -882,9 +976,259 @@ import Layout from "@/layouts/Layout.astro";
         },
         { signal },
       );
+      this.#setupActionMenu(this.#credentialMenu, "credential", signal);
+      this.#setupActionMenu(this.#mcpMenu, "mcp", signal);
+      this.addEventListener("pointerdown", (event) => this.#onPointerDown(event), { signal });
+      this.addEventListener("keydown", (event) => this.#onKeyDown(event), { signal });
+      document.addEventListener("focusin", (event) => this.#onDocumentFocusIn(event), { signal });
       this.addEventListener("click", (event) => void this.#onClick(event), { signal });
 
       void this.#load(signal);
+    }
+
+    #menuVisibleItems(group: HTMLElement): HTMLButtonElement[] {
+      return [...group.querySelectorAll<HTMLButtonElement>("button")].filter(
+        (item) =>
+          item.closest("[focusgroup]") === group &&
+          !item.hidden &&
+          !item.disabled &&
+          item.getAttribute("aria-disabled") !== "true",
+      );
+    }
+
+    #setupActionMenu(menu: HTMLElement | null, kind: "credential" | "mcp", signal: AbortSignal) {
+      if (!menu) return;
+      const group = menu.querySelector<HTMLElement>('[focusgroup~="menu"]');
+      const hasNativeFocusGroup = "focusGroup" in HTMLElement.prototype;
+      const canHover = matchMedia("(hover: hover)");
+
+      if (group) {
+        if (!hasNativeFocusGroup) {
+          group.setAttribute("role", "menu");
+          for (const item of group.querySelectorAll<HTMLButtonElement>("button:not([role])")) {
+            item.setAttribute("role", "menuitem");
+          }
+        }
+        group.addEventListener(
+          "keydown",
+          (event) => {
+            if (event.key === "Tab") {
+              menu.hidePopover();
+              return;
+            }
+            const handlesArrows =
+              !hasNativeFocusGroup && (event.key === "ArrowDown" || event.key === "ArrowUp");
+            const handlesEdge = event.key === "Home" || event.key === "End";
+            if (!handlesArrows && !handlesEdge) return;
+
+            const items = this.#menuVisibleItems(group);
+            if (items.length === 0) return;
+            const current = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? items.length - 1
+                  : current < 0
+                    ? 0
+                    : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            items[next]?.focus({ preventScroll: true });
+          },
+          { capture: true, signal },
+        );
+        group.addEventListener(
+          "pointermove",
+          (event) => {
+            if (!canHover.matches || !(event.target instanceof Element)) return;
+            const item = event.target.closest<HTMLButtonElement>("button.action-menu-item");
+            if (!item || item.disabled || item.hidden || document.activeElement === item) return;
+            item.focus({ preventScroll: true });
+          },
+          { signal },
+        );
+      }
+
+      menu.addEventListener(
+        "toggle",
+        (event) => {
+          const isOpen = (event as ToggleEvent).newState === "open";
+          const trigger =
+            kind === "credential" ? this.#credentialMenuTrigger : this.#mcpMenuTrigger;
+          if (isOpen) {
+            trigger?.setAttribute("aria-expanded", "true");
+            if (trigger && !CSS.supports("position-area", "block-end")) {
+              this.#positionActionMenuFallback(menu, trigger);
+            }
+            if (this.#enterMenuOnOpen.delete(menu) && group) {
+              this.#menuVisibleItems(group)[0]?.focus({ preventScroll: true });
+            }
+            return;
+          }
+
+          trigger?.setAttribute("aria-expanded", "false");
+          trigger?.style.removeProperty("anchor-name");
+          menu.style.removeProperty("position-anchor");
+          menu.style.removeProperty("left");
+          menu.style.removeProperty("top");
+          if (kind === "credential") {
+            this.#credentialMenuTrigger = null;
+            this.#menuCredentialId = null;
+          } else {
+            this.#mcpMenuTrigger = null;
+            this.#menuMcpServerId = null;
+          }
+        },
+        { signal },
+      );
+    }
+
+    #positionActionMenuFallback(menu: HTMLElement, trigger: HTMLElement) {
+      const rect = trigger.getBoundingClientRect();
+      const gap = 4;
+      const pad = 8;
+      const menuWidth = menu.offsetWidth || 140;
+      const menuHeight = menu.offsetHeight || 120;
+      const left = Math.max(
+        pad,
+        Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - pad),
+      );
+      const fitsBelow = rect.bottom + gap + menuHeight <= window.innerHeight - pad;
+      const top = fitsBelow ? rect.bottom + gap : Math.max(pad, rect.top - gap - menuHeight);
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    }
+
+    #openActionMenu(
+      menu: HTMLElement | null,
+      kind: "credential" | "mcp",
+      trigger: HTMLButtonElement,
+      targetId: string,
+      enterMenu: boolean,
+    ) {
+      if (!menu) return;
+      const currentTrigger =
+        kind === "credential" ? this.#credentialMenuTrigger : this.#mcpMenuTrigger;
+      if (menu.matches(":popover-open") && currentTrigger === trigger) {
+        if (enterMenu) {
+          const group = menu.querySelector<HTMLElement>('[focusgroup~="menu"]');
+          if (group) this.#menuVisibleItems(group)[0]?.focus({ preventScroll: true });
+          return;
+        }
+        menu.hidePopover();
+        return;
+      }
+
+      if (menu.matches(":popover-open")) {
+        currentTrigger?.setAttribute("aria-expanded", "false");
+        currentTrigger?.style.removeProperty("anchor-name");
+        menu.hidePopover();
+      }
+
+      if (kind === "credential") {
+        this.#credentialMenuTrigger = trigger;
+        this.#menuCredentialId = targetId;
+      } else {
+        this.#mcpMenuTrigger = trigger;
+        this.#menuMcpServerId = targetId;
+      }
+
+      if (enterMenu) {
+        this.#enterMenuOnOpen.add(menu);
+      } else {
+        this.#enterMenuOnOpen.delete(menu);
+      }
+
+      if (CSS.supports("position-area", "block-end") && !("source" in ToggleEvent.prototype)) {
+        const anchorName = kind === "credential" ? "--cred-menu-anchor" : "--mcp-menu-anchor";
+        trigger.style.setProperty("anchor-name", anchorName);
+        menu.style.setProperty("position-anchor", anchorName);
+      }
+
+      (menu.showPopover as (options?: { source?: HTMLElement }) => void)({ source: trigger });
+    }
+
+    #onPointerDown(event: PointerEvent) {
+      if (!(event.target instanceof Element)) return;
+      const trigger = event.target.closest<HTMLButtonElement>(
+        'button[data-action="open-credential-menu"], button[data-action="open-mcp-menu"]',
+      );
+      this.#pointerMenuTrigger = trigger;
+    }
+
+    #onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "ArrowDown" || !(event.target instanceof Element)) return;
+      const trigger = event.target.closest<HTMLButtonElement>(
+        'button[data-action="open-credential-menu"], button[data-action="open-mcp-menu"]',
+      );
+      if (!trigger) return;
+      event.preventDefault();
+      if (trigger.dataset.action === "open-credential-menu") {
+        this.#openCredentialMenu(trigger, true);
+      } else if (trigger.dataset.action === "open-mcp-menu") {
+        this.#openMcpMenu(trigger, true);
+      }
+    }
+
+    #onDocumentFocusIn(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (
+        this.#credentialMenu?.matches(":popover-open") &&
+        !this.#credentialMenu.contains(target) &&
+        target !== this.#credentialMenuTrigger
+      ) {
+        this.#credentialMenu.hidePopover();
+      }
+      if (
+        this.#mcpMenu?.matches(":popover-open") &&
+        !this.#mcpMenu.contains(target) &&
+        target !== this.#mcpMenuTrigger
+      ) {
+        this.#mcpMenu.hidePopover();
+      }
+    }
+
+    #openCredentialMenu(trigger: HTMLButtonElement, enterMenu: boolean) {
+      const id = trigger.dataset.credentialId;
+      const cred = this.#credentials.find((item) => item.id === id);
+      const menu = this.#credentialMenu;
+      if (!cred || !menu) return;
+
+      const editItem = menu.querySelector<HTMLButtonElement>("[data-menu-cred-edit]");
+      const sep = menu.querySelector<HTMLElement>("[data-menu-cred-sep]");
+      const isOAuth = cred.authType === "oauth";
+      if (editItem) editItem.hidden = isOAuth;
+      if (sep) sep.hidden = isOAuth;
+
+      this.#openActionMenu(menu, "credential", trigger, cred.id, enterMenu);
+    }
+
+    #openMcpMenu(trigger: HTMLButtonElement, enterMenu: boolean) {
+      const id = trigger.dataset.mcpServerId;
+      const server = this.#mcpServers.find((item) => item.id === id);
+      const menu = this.#mcpMenu;
+      if (!server || !menu) return;
+
+      const busy = this.#busyMcpLabels.has(server.id);
+      const syncItem = menu.querySelector<HTMLButtonElement>("[data-menu-mcp-sync]");
+      const reauthItem = menu.querySelector<HTMLButtonElement>("[data-menu-mcp-reauth]");
+      const disconnectItem = menu.querySelector<HTMLButtonElement>("[data-menu-mcp-disconnect]");
+
+      if (syncItem) {
+        syncItem.disabled = busy;
+      }
+      if (reauthItem) {
+        reauthItem.hidden = !(server.usesOAuth && server.oauthConnected);
+        reauthItem.disabled = busy;
+      }
+      if (disconnectItem) {
+        disconnectItem.hidden = !server.oauthConnected;
+        disconnectItem.disabled = busy;
+      }
+
+      this.#openActionMenu(menu, "mcp", trigger, server.id, enterMenu);
     }
 
     disconnectedCallback() {
@@ -1156,16 +1500,17 @@ import Layout from "@/layouts/Layout.astro";
       const template = this.#credentialTemplate;
       if (!list || !template) return;
 
+      if (this.#credentialMenu?.matches(":popover-open")) {
+        this.#credentialMenu.hidePopover();
+      }
+
       const nodes = this.#credentials.map((cred) => {
         const fragment = template.content.cloneNode(true) as DocumentFragment;
         const nameEl = fragment.querySelector<HTMLElement>("[data-cred-name]");
         const providerEl = fragment.querySelector<HTMLElement>("[data-cred-provider]");
         const metaEl = fragment.querySelector<HTMLElement>("[data-cred-meta]");
-        const editBtn = fragment.querySelector<HTMLButtonElement>(
-          'button[data-action="edit-credential"]',
-        );
-        const deleteBtn = fragment.querySelector<HTMLButtonElement>(
-          'button[data-action="delete-credential"]',
+        const moreBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="open-credential-menu"]',
         );
 
         if (nameEl) nameEl.textContent = cred.name;
@@ -1173,14 +1518,10 @@ import Layout from "@/layouts/Layout.astro";
         if (metaEl) {
           metaEl.textContent = `${cred.hint} · 更新于 ${formatDateTime(cred.updatedAt)}`;
         }
-        if (editBtn) {
-          if (cred.authType === "oauth") {
-            editBtn.remove();
-          } else {
-            editBtn.dataset.credentialId = cred.id;
-          }
+        if (moreBtn) {
+          moreBtn.dataset.credentialId = cred.id;
+          moreBtn.setAttribute("aria-label", `模型凭证操作：${cred.name}`);
         }
-        if (deleteBtn) deleteBtn.dataset.credentialId = cred.id;
         return fragment;
       });
 
@@ -1306,8 +1647,21 @@ import Layout from "@/layouts/Layout.astro";
       if (!button) return;
 
       switch (button.dataset.action) {
+        case "open-credential-menu": {
+          const fromKeyboard = this.#pointerMenuTrigger !== button;
+          this.#pointerMenuTrigger = null;
+          this.#openCredentialMenu(button, fromKeyboard);
+          break;
+        }
+        case "open-mcp-menu": {
+          const fromKeyboard = this.#pointerMenuTrigger !== button;
+          this.#pointerMenuTrigger = null;
+          this.#openMcpMenu(button, fromKeyboard);
+          break;
+        }
         case "edit-credential": {
-          const id = button.dataset.credentialId;
+          const id = button.dataset.credentialId ?? this.#menuCredentialId ?? undefined;
+          this.#credentialMenu?.hidePopover();
           const cred = this.#credentials.find((item) => item.id === id);
           if (!cred || cred.authType === "oauth" || !this.#editDialog || !this.#editForm) return;
           this.#editingCredentialId = cred.id;
@@ -1324,7 +1678,8 @@ import Layout from "@/layouts/Layout.astro";
           break;
         }
         case "delete-credential": {
-          const id = button.dataset.credentialId;
+          const id = button.dataset.credentialId ?? this.#menuCredentialId ?? undefined;
+          this.#credentialMenu?.hidePopover();
           const cred = this.#credentials.find((item) => item.id === id);
           if (!cred || !this.#deleteDialog) return;
           this.#deletingCredentialId = cred.id;
@@ -1360,7 +1715,8 @@ import Layout from "@/layouts/Layout.astro";
           break;
         }
         case "edit-mcp": {
-          const id = button.dataset.mcpServerId;
+          const id = button.dataset.mcpServerId ?? this.#menuMcpServerId ?? undefined;
+          this.#mcpMenu?.hidePopover();
           const server = this.#mcpServers.find((item) => item.id === id);
           if (!server) return;
           this.#openMcpDialog(server);
@@ -1375,9 +1731,16 @@ import Layout from "@/layouts/Layout.astro";
           break;
         }
         case "oauth-mcp": {
-          const id = button.dataset.mcpServerId;
-          if (!id) return;
-          button.disabled = true;
+          const id = button.dataset.mcpServerId ?? this.#menuMcpServerId ?? undefined;
+          const trigger = this.#mcpMenuTrigger;
+          const fromMenu = this.#mcpMenu?.contains(button) ?? false;
+          if (fromMenu) {
+            this.#mcpMenu?.hidePopover();
+            trigger?.focus({ preventScroll: true });
+          }
+          if (!id || this.#busyMcpLabels.has(id)) return;
+          this.#busyMcpLabels.set(id, "授权中…");
+          this.#renderMcpServers();
           if (this.#mcpStatus) this.#mcpStatus.textContent = "正在发起 OAuth 2.1 授权…";
           try {
             const started = await apiClient.startMcpOAuth(id);
@@ -1385,6 +1748,7 @@ import Layout from "@/layouts/Layout.astro";
               this.#mcpServers = this.#mcpServers.map((item) =>
                 item.id === id ? started.server! : item,
               );
+              this.#busyMcpLabels.delete(id);
               this.#renderMcpServers();
               if (this.#mcpStatus) this.#mcpStatus.textContent = "OAuth 令牌已刷新并完成同步。";
             } else if (started.authorizationUrl) {
@@ -1398,17 +1762,24 @@ import Layout from "@/layouts/Layout.astro";
                 error instanceof ApiError ? error.message : "启动 OAuth 授权失败。";
             }
           } finally {
-            button.disabled = false;
+            if (this.#busyMcpLabels.delete(id)) {
+              this.#renderMcpServers();
+            }
           }
           break;
         }
         case "disconnect-oauth-mcp": {
-          const id = button.dataset.mcpServerId;
-          if (!id) return;
-          button.disabled = true;
+          const id = button.dataset.mcpServerId ?? this.#menuMcpServerId ?? undefined;
+          const trigger = this.#mcpMenuTrigger;
+          this.#mcpMenu?.hidePopover();
+          trigger?.focus({ preventScroll: true });
+          if (!id || this.#busyMcpLabels.has(id)) return;
+          this.#busyMcpLabels.set(id, "正在退出授权…");
+          this.#renderMcpServers();
           try {
             const { server } = await apiClient.disconnectMcpOAuth(id);
             this.#mcpServers = this.#mcpServers.map((item) => (item.id === id ? server : item));
+            this.#busyMcpLabels.delete(id);
             this.#renderMcpServers();
             if (this.#mcpStatus) {
               this.#mcpStatus.textContent = `已清除「${server.name}」的 OAuth 授权状态。`;
@@ -1420,20 +1791,25 @@ import Layout from "@/layouts/Layout.astro";
                 error instanceof ApiError ? error.message : "清除 OAuth 授权失败。";
             }
           } finally {
-            button.disabled = false;
+            if (this.#busyMcpLabels.delete(id)) {
+              this.#renderMcpServers();
+            }
           }
           break;
         }
         case "sync-mcp": {
-          const id = button.dataset.mcpServerId;
-          if (!id) return;
-          const originalText = button.textContent;
-          button.disabled = true;
-          button.textContent = "同步中…";
+          const id = button.dataset.mcpServerId ?? this.#menuMcpServerId ?? undefined;
+          const trigger = this.#mcpMenuTrigger;
+          this.#mcpMenu?.hidePopover();
+          trigger?.focus({ preventScroll: true });
+          if (!id || this.#busyMcpLabels.has(id)) return;
+          this.#busyMcpLabels.set(id, "同步中…");
+          this.#renderMcpServers();
           if (this.#mcpStatus) this.#mcpStatus.textContent = "";
           try {
             const { server } = await apiClient.syncMcpServer(id);
             this.#mcpServers = this.#mcpServers.map((item) => (item.id === id ? server : item));
+            this.#busyMcpLabels.delete(id);
             this.#renderMcpServers();
             if (this.#mcpStatus) {
               this.#mcpStatus.textContent = `已同步「${server.name}」：共发现 ${server.toolCount} 个工具。`;
@@ -1443,7 +1819,6 @@ import Layout from "@/layouts/Layout.astro";
             try {
               const refreshed = await apiClient.listMcpServers();
               this.#mcpServers = refreshed.servers;
-              this.#renderMcpServers();
             } catch {
               // Ignore secondary refresh error.
             }
@@ -1452,13 +1827,15 @@ import Layout from "@/layouts/Layout.astro";
                 error instanceof ApiError ? error.message : "同步 MCP 工具列表失败。";
             }
           } finally {
-            button.disabled = false;
-            button.textContent = originalText;
+            if (this.#busyMcpLabels.delete(id)) {
+              this.#renderMcpServers();
+            }
           }
           break;
         }
         case "delete-mcp": {
-          const id = button.dataset.mcpServerId;
+          const id = button.dataset.mcpServerId ?? this.#menuMcpServerId ?? undefined;
+          this.#mcpMenu?.hidePopover();
           const server = this.#mcpServers.find((item) => item.id === id);
           if (!server || !this.#deleteMcpDialog) return;
           this.#deletingMcpServerId = server.id;
@@ -1522,26 +1899,27 @@ import Layout from "@/layouts/Layout.astro";
       const template = this.#mcpTemplate;
       if (!list || !template) return;
 
+      if (this.#mcpMenu?.matches(":popover-open")) {
+        this.#mcpMenu.hidePopover();
+      }
+
       const nodes = this.#mcpServers.map((server) => {
         const fragment = template.content.cloneNode(true) as DocumentFragment;
         const nameEl = fragment.querySelector<HTMLElement>("[data-mcp-name]");
         const authBadge = fragment.querySelector<HTMLElement>("[data-mcp-auth-badge]");
         const toolsBadge = fragment.querySelector<HTMLElement>("[data-mcp-tools-badge]");
+        const busyBadge = fragment.querySelector<HTMLElement>("[data-mcp-busy-badge]");
         const metaEl = fragment.querySelector<HTMLElement>("[data-mcp-meta]");
         const errorEl = fragment.querySelector<HTMLElement>("[data-mcp-error]");
         const detailsEl = fragment.querySelector<HTMLDetailsElement>("[data-mcp-tools-details]");
         const chipsEl = fragment.querySelector<HTMLUListElement>("[data-mcp-tool-chips]");
-        const oauthBtn = fragment.querySelector<HTMLButtonElement>(
+        const oauthCtaBtn = fragment.querySelector<HTMLButtonElement>(
           'button[data-action="oauth-mcp"]',
         );
-        const disconnectOAuthBtn = fragment.querySelector<HTMLButtonElement>(
-          'button[data-action="disconnect-oauth-mcp"]',
+        const moreBtn = fragment.querySelector<HTMLButtonElement>(
+          'button[data-action="open-mcp-menu"]',
         );
-        const syncBtn = fragment.querySelector<HTMLButtonElement>('button[data-action="sync-mcp"]');
-        const editBtn = fragment.querySelector<HTMLButtonElement>('button[data-action="edit-mcp"]');
-        const delBtn = fragment.querySelector<HTMLButtonElement>(
-          'button[data-action="delete-mcp"]',
-        );
+        const busyLabel = this.#busyMcpLabels.get(server.id);
 
         if (nameEl) nameEl.textContent = server.name;
         if (authBadge) {
@@ -1563,8 +1941,12 @@ import Layout from "@/layouts/Layout.astro";
           }
         }
         if (toolsBadge) {
-          toolsBadge.hidden = server.toolsSyncedAt === null;
+          toolsBadge.hidden = server.toolsSyncedAt === null || busyLabel !== undefined;
           toolsBadge.textContent = `${server.toolCount} 个工具`;
+        }
+        if (busyBadge) {
+          busyBadge.hidden = busyLabel === undefined;
+          busyBadge.textContent = busyLabel ?? "";
         }
         if (metaEl) {
           const parts = [server.url];
@@ -1575,7 +1957,7 @@ import Layout from "@/layouts/Layout.astro";
           if (server.toolsSyncedAt !== null) {
             parts.push(`同步于 ${formatDateTime(server.toolsSyncedAt)}`);
           } else if (server.authRequired && !server.oauthConnected) {
-            parts.push("请点击右侧「OAuth 授权」完成连接");
+            parts.push("请点击「OAuth 授权」完成连接");
           }
           metaEl.textContent = parts.join(" · ");
         }
@@ -1596,20 +1978,20 @@ import Layout from "@/layouts/Layout.astro";
             chipsEl.replaceChildren(...chips);
           }
         }
-        if (oauthBtn) {
-          oauthBtn.hidden =
-            !server.usesOAuth ||
-            (!server.authRequired && !server.oauthConnected && server.toolsSyncedAt !== null);
-          oauthBtn.textContent = server.oauthConnected ? "重新授权" : "OAuth 授权";
-          oauthBtn.dataset.mcpServerId = server.id;
+        const needsOAuthCta =
+          server.usesOAuth &&
+          !server.oauthConnected &&
+          (server.authRequired || server.toolsSyncedAt === null);
+        if (oauthCtaBtn) {
+          oauthCtaBtn.hidden = !needsOAuthCta;
+          oauthCtaBtn.disabled = busyLabel !== undefined;
+          oauthCtaBtn.textContent = busyLabel ?? "OAuth 授权";
+          oauthCtaBtn.dataset.mcpServerId = server.id;
         }
-        if (disconnectOAuthBtn) {
-          disconnectOAuthBtn.hidden = !server.oauthConnected;
-          disconnectOAuthBtn.dataset.mcpServerId = server.id;
+        if (moreBtn) {
+          moreBtn.dataset.mcpServerId = server.id;
+          moreBtn.setAttribute("aria-label", `MCP 服务器操作：${server.name}`);
         }
-        if (syncBtn) syncBtn.dataset.mcpServerId = server.id;
-        if (editBtn) editBtn.dataset.mcpServerId = server.id;
-        if (delBtn) delBtn.dataset.mcpServerId = server.id;
 
         return fragment;
       });
@@ -1829,9 +2211,7 @@ import Layout from "@/layouts/Layout.astro";
               this.#mcpDialog?.hidePopover();
               if (this.#mcpStatus) {
                 this.#mcpStatus.textContent = `已保存「${server.name}」，但启动 OAuth 授权失败：${
-                  oauthError instanceof ApiError
-                    ? oauthError.message
-                    : "请点击右侧「OAuth 授权」重试。"
+                  oauthError instanceof ApiError ? oauthError.message : "请点击「OAuth 授权」重试。"
                 }`;
               }
               return;
@@ -2261,7 +2641,6 @@ import Layout from "@/layouts/Layout.astro";
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    flex-wrap: wrap;
   }
   .item {
     margin-block-start: 0.85rem;
@@ -2271,7 +2650,51 @@ import Layout from "@/layouts/Layout.astro";
   .item:first-child {
     margin-block-start: 0;
   }
+  .credential-item {
+    align-items: flex-start;
+  }
+  .mcp-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    column-gap: 0.5rem;
+  }
+  .mcp-item:has(.mcp-oauth-cta:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .mcp-item .item-main {
+    grid-column: 1;
+  }
+  .mcp-item .mcp-oauth-cta {
+    grid-column: 2;
+  }
+  .mcp-item .row-actions {
+    grid-column: 2;
+  }
+  .mcp-item:has(.mcp-oauth-cta:not([hidden])) .row-actions {
+    grid-column: 3;
+  }
+  @media (max-width: 36rem) {
+    .mcp-item:has(.mcp-oauth-cta:not([hidden])) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 0.6rem;
+    }
+    .mcp-item:has(.mcp-oauth-cta:not([hidden])) .item-main {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .mcp-item:has(.mcp-oauth-cta:not([hidden])) .row-actions {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .mcp-item:has(.mcp-oauth-cta:not([hidden])) .mcp-oauth-cta {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      justify-self: start;
+    }
+  }
   .item-main {
+    flex: 1 1 0;
     min-inline-size: 0;
   }
   .item-title {
@@ -2317,8 +2740,10 @@ import Layout from "@/layouts/Layout.astro";
     color: var(--accent-fg);
   }
   .row-actions {
+    flex: none;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.45rem;
   }
   .icon-link {
@@ -2345,6 +2770,121 @@ import Layout from "@/layouts/Layout.astro";
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  button.icon-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 2rem;
+    block-size: 2rem;
+    min-block-size: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-muted);
+  }
+  button.icon-btn:not(:disabled):hover,
+  button.icon-btn[aria-expanded="true"] {
+    border: 0;
+    color: var(--fg);
+    background: var(--surface-subtle);
+  }
+
+  .action-menu {
+    padding: 0.25rem;
+    min-inline-size: 8.5rem;
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow:
+      0 0.5rem 1.25rem oklch(0.15 0.012 65 / 0.16),
+      0 0.125rem 0.35rem oklch(0.15 0.012 65 / 0.08);
+  }
+  .action-menu::backdrop {
+    background: transparent;
+  }
+  @supports (position-area: block-end) {
+    .action-menu {
+      inset: auto;
+      margin: 0.25rem 0 0;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
+    }
+  }
+  @supports not (position-area: block-end) {
+    .action-menu {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .action-menu {
+      opacity: 0;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.14s;
+      transition-behavior: allow-discrete;
+    }
+    @supports selector(:popover-open) {
+      .action-menu {
+        translate: 0 -0.25rem;
+      }
+    }
+    .action-menu:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.1s;
+      @starting-style {
+        opacity: 0;
+        translate: 0 -0.25rem;
+      }
+    }
+  }
+  .action-menu-list {
+    display: grid;
+    gap: 0.08rem;
+  }
+  button.action-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    inline-size: 100%;
+    min-block-size: 0;
+    padding: 0.3rem 0.6rem;
+    border: 0;
+    border-radius: 0.36rem;
+    background: transparent;
+    color: var(--fg);
+    font-size: 0.84rem;
+    line-height: 1.35;
+    text-align: start;
+  }
+  button.action-menu-item:not(:disabled):hover,
+  button.action-menu-item:not(:disabled):focus-visible {
+    border: 0;
+    background: var(--surface-subtle);
+    outline: none;
+  }
+  button.action-menu-item.danger {
+    color: var(--danger-fg);
+  }
+  button.action-menu-item.danger:not(:disabled):hover,
+  button.action-menu-item.danger:not(:disabled):focus-visible {
+    background: var(--danger-bg);
+  }
+  button.action-menu-item[hidden],
+  .action-menu-sep[hidden] {
+    display: none;
+  }
+  .action-menu-sep {
+    margin: 0.15rem 0.3rem;
+    border: 0;
+    border-block-start: 1px solid var(--border);
+  }
 
   .badge {
     padding: 0.1rem 0.5rem;
@@ -2357,6 +2897,13 @@ import Layout from "@/layouts/Layout.astro";
   .badge.neutral {
     background: var(--surface-subtle);
     color: var(--fg-muted);
+  }
+  .badge.busy {
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+  }
+  .badge[hidden] {
+    display: none;
   }
   .mcp-slug {
     font:
@@ -2516,6 +3063,7 @@ import Layout from "@/layouts/Layout.astro";
     background: var(--surface);
     color: var(--fg);
     text-decoration: none;
+    white-space: nowrap;
     font: inherit;
     font-size: 0.84rem;
     cursor: pointer;
@@ -2524,6 +3072,9 @@ import Layout from "@/layouts/Layout.astro";
       border-color var(--control-transition, 0s),
       color var(--control-transition, 0s),
       opacity var(--theme-transition, 0s);
+  }
+  button[hidden] {
+    display: none;
   }
   button:not(:disabled):hover {
     background: var(--surface-subtle);
