@@ -32,9 +32,6 @@ import "@/client/markdown/prose.css";
         <span>对话树</span>
         <span class="tree-toggle-count" data-tree-toggle-count hidden></span>
       </button>
-      <span class="conn-pill" data-conn-pill data-state="connecting">
-        连接中
-      </span>
       <ThemeSwitch />
     </div>
 
@@ -62,6 +59,9 @@ import "@/client/markdown/prose.css";
           <strong class="project-title" data-header-project-name>
             加载中…
           </strong>
+          <span class="conn-pill" data-conn-pill data-state="connecting">
+            连接中
+          </span>
         </div>
         <div class="sidebar-head">
           <button type="button" class="new-conv-btn" data-action="new-conversation">
@@ -2894,6 +2894,8 @@ import "@/client/markdown/prose.css";
   }
 
   .conn-pill {
+    flex: none;
+    margin-inline-start: auto;
     padding: 0.12rem 0.5rem;
     border-radius: 999px;
     font-size: 0.72rem;
@@ -4276,9 +4278,6 @@ import "@/client/markdown/prose.css";
     .thinking-slider-wrap {
       inline-size: 5rem;
     }
-    .conn-pill {
-      display: none;
-    }
   }
 
   /* --- Top-bar tree toggle & wide-screen offset --- */
@@ -4287,8 +4286,9 @@ import "@/client/markdown/prose.css";
     align-items: center;
     gap: 0.35rem;
     block-size: 2rem;
+    box-sizing: border-box;
     padding: 0 0.65rem;
-    border: 0;
+    border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--bg);
     color: var(--fg-muted);
@@ -4298,6 +4298,7 @@ import "@/client/markdown/prose.css";
     cursor: pointer;
     transition:
       background-color var(--control-transition, 0s),
+      border-color var(--control-transition, 0s),
       color var(--control-transition, 0s);
   }
   .tree-toggle-btn[hidden] {
