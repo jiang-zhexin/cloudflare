@@ -579,25 +579,6 @@ export class Session extends DurableObject<Env> {
     return this.getSettings();
   }
 
-  async configureConversationModel(
-    projectId: string,
-    conversationId: number,
-    model: ModelRef,
-  ): Promise<void> {
-    await this.#ensureProjectId(projectId);
-    this.#assertAllowedModel(model);
-    const id = conversationId as ConversationId;
-    await this.#requireConversation(id);
-    await this.#harness.commit(async (tx) => {
-      const agent = await tx.doc(AgentDoc, id);
-      const nextThinkingLevel = this.#clampThinkingLevelForModel(
-        model,
-        agent.thinkingLevel ?? "off",
-      );
-      await configure(tx, id, { model, thinkingLevel: nextThinkingLevel });
-    }, BACKGROUND_CONTEXT);
-  }
-
   async kickUser(userId: string): Promise<number> {
     let closed = 0;
     for (const socket of this.#connections()) {
@@ -1226,6 +1207,28 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: result.conversationId,
+        });
+        return;
+      }
+
+      case "conversation.model": {
+        const id = command.conversationId as ConversationId;
+        this.#assertAllowedModel(command.model);
+        await this.#requireConversation(id);
+        await this.#harness.commit(async (tx) => {
+          const agent = await tx.doc(AgentDoc, id);
+          const nextThinkingLevel = this.#clampThinkingLevelForModel(
+            command.model,
+            agent.thinkingLevel ?? "off",
+          );
+          await configure(tx, id, { model: command.model, thinkingLevel: nextThinkingLevel });
+        }, BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: id,
         });
         return;
       }

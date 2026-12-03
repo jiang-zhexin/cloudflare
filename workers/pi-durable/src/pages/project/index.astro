@@ -649,6 +649,7 @@ import "@/client/markdown/prose.css";
     #lastConversationsRef: readonly ConversationSummary[] | null = null;
     #lastRenderedActiveId: number | null | undefined = undefined;
     #draftModel: ModelRef | undefined;
+    #pendingModel: ModelRef | undefined;
     #draftThinkingLevel: ThinkingLevel | undefined;
     #activeThinkingLevels: readonly ThinkingLevel[] = ["off"];
     #renderedTicksKey = "";
@@ -957,7 +958,7 @@ import "@/client/markdown/prose.css";
         },
         { signal },
       );
-      this.#modelSelect?.addEventListener("change", () => void this.#onModelChange(), { signal });
+      this.#modelSelect?.addEventListener("change", () => this.#onModelChange(), { signal });
       this.#thinkingSlider?.addEventListener("input", () => this.#onThinkingInput(), { signal });
       this.#thinkingSlider?.addEventListener("change", () => this.#onThinkingChange(), {
         signal,
@@ -1297,6 +1298,7 @@ import "@/client/markdown/prose.css";
       this.#setPendingForkEdit(null);
       if (this.#treeOpen) this.#setTreeOpen(false);
       this.#draftModel = undefined;
+      this.#pendingModel = undefined;
       this.#draftThinkingLevel = undefined;
       this.#pendingThinkingLevel = undefined;
       this.#previewThinkingLevel = undefined;
@@ -1331,6 +1333,7 @@ import "@/client/markdown/prose.css";
 
       if (nextConversationId === null) {
         this.#draftModel = undefined;
+        this.#pendingModel = undefined;
         this.#draftThinkingLevel = undefined;
         this.#pendingThinkingLevel = undefined;
         this.#previewThinkingLevel = undefined;
@@ -1497,11 +1500,34 @@ import "@/client/markdown/prose.css";
       const enabledSet = buildEnabledModelSet(this.#projectDetail?.settings.enabledModels);
       const availableProviders = getAvailableProjectProviders(this.#providers, this.#projectDetail);
 
+      const switched = this.#lastConversationId !== state.activeConversationId;
+      if (switched) {
+        this.#pendingModel = undefined;
+        this.#pendingThinkingLevel = undefined;
+        this.#previewThinkingLevel = undefined;
+        this.#sliderDragging = false;
+        this.#localRuntimeError = null;
+        if (state.activeConversationId !== null) {
+          this.#draftThinkingLevel = undefined;
+        }
+      }
+
       const fallbackModel = this.#resolveFallbackModel();
+      const serverModel = getConversationModel(state.view);
+      if (
+        effectiveConversationId !== null &&
+        this.#pendingModel !== undefined &&
+        ((serverModel !== undefined &&
+          serverModel.provider === this.#pendingModel.provider &&
+          serverModel.modelId === this.#pendingModel.modelId) ||
+          state.error !== null)
+      ) {
+        this.#pendingModel = undefined;
+      }
       const activeModel =
         effectiveConversationId === null
           ? (this.#draftModel ?? fallbackModel)
-          : (getConversationModel(state.view) ?? fallbackModel);
+          : (this.#pendingModel ?? serverModel ?? fallbackModel);
 
       const needsKey = boundProviders.size === 0;
       const noEnabledModels = !needsKey && availableProviders.length === 0;
@@ -1515,17 +1541,6 @@ import "@/client/markdown/prose.css";
 
       const setupHash: "#credentials" | "#models" =
         needsKey || missingKeyForActiveModel ? "#credentials" : "#models";
-
-      const switched = this.#lastConversationId !== state.activeConversationId;
-      if (switched) {
-        this.#pendingThinkingLevel = undefined;
-        this.#previewThinkingLevel = undefined;
-        this.#sliderDragging = false;
-        this.#localRuntimeError = null;
-        if (state.activeConversationId !== null) {
-          this.#draftThinkingLevel = undefined;
-        }
-      }
 
       this.#activeModelSupportsImages = modelSupportsImages(this.#providers, activeModel);
 
@@ -2820,11 +2835,12 @@ import "@/client/markdown/prose.css";
       }
     }
 
-    async #onModelChange() {
+    #onModelChange() {
       const select = this.#modelSelect;
       if (!select || !this.#session) return;
       const { activeConversationId, pendingConversationId } = this.#session.state;
       if (pendingConversationId !== null && activeConversationId !== pendingConversationId) {
+        this.#renderSession();
         return;
       }
       const parsed = decodeModelKey(select.value);
@@ -2844,18 +2860,11 @@ import "@/client/markdown/prose.css";
 
       if (!parsed) return;
 
-      select.disabled = true;
-      try {
-        await apiClient.configureConversationModel(this.#projectId, conversationId, parsed);
-      } catch (error) {
-        if (error instanceof UnauthorizedError) return;
-        this.#setRuntimeBanner(
-          error instanceof ApiError ? formatBannerError(error.message) : "切换模型失败。",
-        );
-        this.#renderSession();
-      } finally {
-        select.disabled = false;
+      if (this.#session.setModel(parsed)) {
+        this.#pendingModel = parsed;
+        this.#pendingThinkingLevel = undefined;
       }
+      this.#renderSession();
     }
 
     #openConvMenu(trigger: HTMLButtonElement, conversationId: number) {

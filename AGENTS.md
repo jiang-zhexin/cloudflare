@@ -60,6 +60,11 @@ workers/
   2. `nub run reylo migrate dev`
   3. 应用本地 D1 迁移（`cf d1 migrations apply <id> --local --dir reylo/migrations` 或 `nub run dev:init`）
 
+### 5. 对话界面与 Harness 的通信边界
+
+- **对话交互统一走 WebSocket**：Chat 界面与 Durable Object / `@earendil-works/pi-durable` Harness 之间的所有直接交互（包括发送消息、中止生成、打开/分离/重命名/删除/分叉对话、拉取历史条目与对话树、调整对话级模型与思考等级等）一律通过项目的 WebSocket 协议（`src/shared/protocol.ts` + `PiSessionClient`）完成，**禁止**为对话级 Harness 操作新增或使用 HTTP RPC（Hono 路由 + DO RPC）。
+- **HTTP RPC 仅限控制面与项目级设置**：HTTP API 与 DO RPC 仅用于工作台/项目级控制面操作（如项目增删改查、项目级设置 `settings`、凭证与 MCP 授权同步、成员管理与踢出、销毁 DO 等）以及页面初始化所需的项目元信息与模型目录。
+
 ## 前端实现与设计规范
 
 ### 1. 零框架与原生 Web 能力优先

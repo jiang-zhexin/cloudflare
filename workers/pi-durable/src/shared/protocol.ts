@@ -144,6 +144,12 @@ const clientCommandSchema = v.pipe(
       images: v.optional(promptImagesSchema),
     }),
     v.object({
+      type: v.literal("conversation.model"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      model: modelRefSchema,
+    }),
+    v.object({
       type: v.literal("conversation.thinking"),
       requestId: requestIdSchema,
       conversationId: positiveInt,

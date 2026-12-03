@@ -76,11 +76,7 @@ export type UpdateMcpServerInput = InferRequestType<
 export type UpdateProjectSettingsInput = InferRequestType<
   (typeof rpc.api.projects)[":projectId"]["settings"]["$put"]
 >["json"];
-export type ModelRef = NonNullable<
-  InferRequestType<
-    (typeof rpc.api.projects)[":projectId"]["conversations"][":conversationId"]["model"]["$put"]
-  >["json"]["model"]
->;
+export type ModelRef = NonNullable<UpdateProjectSettingsInput["defaultModel"]>;
 
 type HttpResponseLike = {
   readonly ok: boolean;
@@ -325,24 +321,6 @@ export const apiClient = {
     return unwrap(
       rpc.api.projects[":projectId"]["mcp-servers"][":grantId"].$delete({
         param: { projectId, grantId },
-      }),
-    );
-  },
-
-  configureConversationModel(
-    projectId: string,
-    conversationId: number,
-    model: ModelRef,
-  ): Promise<
-    InferResponseType<
-      (typeof rpc.api.projects)[":projectId"]["conversations"][":conversationId"]["model"]["$put"],
-      200
-    >
-  > {
-    return unwrap(
-      rpc.api.projects[":projectId"].conversations[":conversationId"].model.$put({
-        param: { projectId, conversationId: String(conversationId) },
-        json: { model },
       }),
     );
   },

@@ -242,6 +242,23 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
+  setModel(model: ModelRef): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null) return false;
+    return this.#send({
+      type: "conversation.model",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      model,
+    });
+  }
+
   setThinkingLevel(thinkingLevel: ThinkingLevel): boolean {
     if (
       this.#pendingOpenConversationId !== null &&

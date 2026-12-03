@@ -155,10 +155,6 @@ const addMemberBody = v.object({
   email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email(), v.maxLength(254)),
 });
 
-const configureConversationModelBody = v.object({
-  model: modelRefSchema,
-});
-
 const mcpOAuthConfigSchema = v.object({
   clientId: v.optional(v.string()),
   clientSecret: v.optional(v.string()),
@@ -1324,39 +1320,6 @@ const api = baseApp
     }).syncMcpTools(projectId);
     return c.json({ ok: true as const }, 200);
   })
-  .put(
-    "/projects/:projectId/conversations/:conversationId/model",
-    sValidator("json", configureConversationModelBody),
-    async (c) => {
-      const { user } = c.get("auth");
-      const projectId = c.req.param("projectId");
-      const conversationId = Number(c.req.param("conversationId"));
-      if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
-        return c.json({ error: "Invalid conversation ID" }, 400);
-      }
-
-      const membership = await getProjectMembership.run(c.env.DB, {
-        project_id: projectId,
-        user_id: user.id,
-      });
-      if (membership === null) {
-        return c.json({ error: "Project not found" }, 404);
-      }
-
-      const { model } = c.req.valid("json");
-      try {
-        await c.env.SESSIONS.getByName(projectId, {
-          locationHint: SESSION_LOCATION_HINT,
-        }).configureConversationModel(projectId, conversationId, model);
-        return c.json({ ok: true as const }, 200);
-      } catch (error) {
-        return c.json(
-          { error: error instanceof Error ? error.message : "Failed to configure model" },
-          400,
-        );
-      }
-    },
-  )
   .post("/projects/:projectId/members", sValidator("json", addMemberBody), async (c) => {
     const { user } = c.get("auth");
     const projectId = c.req.param("projectId");
