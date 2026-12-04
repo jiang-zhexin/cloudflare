@@ -11,11 +11,11 @@
     "deploy": "cf deploy"
   },
   "dependencies": {
-    "@earendil-works/pi-codemode": "^1.7.0"
+    "@earendil-works/pi-codemode": "^1.8.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "2.0.0-rc.6",
-    "cf": "1.0.0-rc.7",
+    "@cloudflare/vite-plugin": "^2.0.0-rc.9",
+    "cf": "^1.0.0-rc.7",
     "vite": "^8.4.0"
   },
   "allowScripts": {
