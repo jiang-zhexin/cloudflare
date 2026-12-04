@@ -16,6 +16,7 @@ import {
   McpClient,
   McpConnectionClosedError,
   type McpHttpServerConfig,
+  McpInitializeRejectedError,
   type McpOAuthConfig,
   McpSessionExpiredError,
   mcpNamespace,
@@ -311,9 +312,17 @@ export function parseCachedMcpToolsJson(raw: string | null): readonly McpTool[] 
   }
 }
 
-export function isMcpAuthError(error: unknown): boolean {
+function isDirectMcpAuthError(error: unknown): boolean {
   return (
     error instanceof McpAuthRequiredError || error instanceof McpOAuthAuthorizationRequiredError
+  );
+}
+
+export function isMcpAuthError(error: unknown): boolean {
+  if (isDirectMcpAuthError(error)) return true;
+  return (
+    error instanceof McpInitializeRejectedError &&
+    (isDirectMcpAuthError(error.discoverError) || isDirectMcpAuthError(error.rejection))
   );
 }
 
