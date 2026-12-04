@@ -212,6 +212,32 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
+  createTavernConversation(options: {
+    readonly cardJson: string;
+    readonly greetingIndex?: number;
+    readonly model?: ModelRef;
+    readonly thinkingLevel?: ThinkingLevel;
+  }): boolean {
+    if (this.#state.activeConversationId !== null || this.#pendingOpenConversationId !== null) {
+      return false;
+    }
+    const requestId = crypto.randomUUID();
+    this.#awaitingNewRequestId = requestId;
+    this.#awaitingNewPreviousId = null;
+    const sent = this.#send({
+      type: "tavern.create",
+      requestId,
+      cardJson: options.cardJson,
+      ...(options.greetingIndex === undefined ? {} : { greetingIndex: options.greetingIndex }),
+      ...(options.model === undefined ? {} : { model: options.model }),
+      ...(options.thinkingLevel === undefined ? {} : { thinkingLevel: options.thinkingLevel }),
+    });
+    if (!sent) {
+      this.#awaitingNewRequestId = null;
+    }
+    return sent;
+  }
+
   renameConversation(conversationId: number, title: string): boolean {
     const trimmed = title.trim();
     if (trimmed.length === 0) return false;
@@ -453,7 +479,11 @@ export class PiSessionClient extends EventTarget {
               });
               return;
             }
-          } else if (parsed.command === "prompt.submit" || parsed.command === "conversation.fork") {
+          } else if (
+            parsed.command === "prompt.submit" ||
+            parsed.command === "conversation.fork" ||
+            parsed.command === "tavern.create"
+          ) {
             const matchesAwaiting = parsed.requestId === this.#awaitingNewRequestId;
             if (matchesAwaiting) {
               this.#awaitingNewRequestId = null;

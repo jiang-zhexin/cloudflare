@@ -54,6 +54,7 @@ import {
   type ToolCallStatus,
   type ToolCallView,
 } from "@/client/session-state.ts";
+import { parseTavernCardPng, type ParsedTavernCardFile } from "@/client/tavern-png.ts";
 import { renderConversationTree } from "@/client/tree-view.ts";
 import {
   MAX_PROMPT_IMAGES,
@@ -165,6 +166,7 @@ class ProjectChat extends HTMLElement {
   #scrollAnchorOffsetTop: number | null = null;
   #branchPopoverTrigger: HTMLButtonElement | null = null;
   #wideTreeQuery: MediaQueryList | null = null;
+  #tavernCard: ParsedTavernCardFile | null = null;
 
   get #pageError() {
     return document.querySelector<HTMLElement>("[data-page-error]");
@@ -264,6 +266,46 @@ class ProjectChat extends HTMLElement {
   }
   get #attachImageBtn() {
     return this.querySelector<HTMLButtonElement>("[data-attach-image-btn]");
+  }
+  get #composerPlusBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-composer-plus-btn]");
+  }
+  get #composerPlusMenu() {
+    return this.querySelector<HTMLElement>("[data-composer-plus-menu]");
+  }
+  get #tavernImportBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-tavern-import-btn]");
+  }
+  get #tavernDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-tavern-dialog]");
+  }
+  get #tavernForm() {
+    return this.querySelector<HTMLFormElement>("[data-tavern-form]");
+  }
+  get #tavernCardInput() {
+    return this.querySelector<HTMLInputElement>("[data-tavern-card-input]");
+  }
+  get #tavernCardSummary() {
+    return this.querySelector<HTMLElement>("[data-tavern-card-summary]");
+  }
+  get #tavernCardName() {
+    return this.querySelector<HTMLElement>("[data-tavern-card-name]");
+  }
+  get #tavernCardMeta() {
+    return this.querySelector<HTMLElement>("[data-tavern-card-meta]");
+  }
+  get #tavernGreetingField() {
+    return this.querySelector<HTMLElement>("[data-tavern-greeting-field]");
+  }
+  get #tavernGreetingSelect() {
+    return this.querySelector("[data-tavern-greeting-select]") as HTMLSelectElement | null;
+  }
+  get #tavernGreetingPreview() {
+    return this.querySelector<HTMLElement>("[data-tavern-greeting-preview]");
+  }
+
+  get #tavernSubmitBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-tavern-submit]");
   }
   get #imageLightbox() {
     return this.querySelector<HTMLDialogElement>("[data-image-lightbox]");
@@ -563,6 +605,61 @@ class ProjectChat extends HTMLElement {
           this.#deletingCascade = false;
         }
       },
+      { signal },
+    );
+    this.#composerPlusMenu?.addEventListener(
+      "toggle",
+      (event) => {
+        const menu = this.#composerPlusMenu;
+        const trigger = this.#composerPlusBtn;
+        const open = (event as ToggleEvent).newState === "open";
+        trigger?.setAttribute("aria-expanded", String(open));
+        if (open && menu && trigger) {
+          if (!CSS.supports("position-area", "block-start")) {
+            const rect = trigger.getBoundingClientRect();
+            const menuHeight = menu.offsetHeight || 96;
+            const top = Math.max(8, rect.top - menuHeight - 6);
+            menu.style.inset = "auto";
+            menu.style.margin = "0";
+            menu.style.top = `${Math.round(top)}px`;
+            menu.style.left = `${Math.round(Math.min(rect.left, window.innerWidth - 180))}px`;
+          } else {
+            menu.style.removeProperty("top");
+            menu.style.removeProperty("left");
+            menu.style.removeProperty("inset");
+            menu.style.removeProperty("margin");
+          }
+        }
+      },
+      { signal },
+    );
+    this.#tavernDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "closed") {
+          this.#resetTavernDialogState();
+        }
+      },
+      { signal },
+    );
+    this.#tavernForm?.addEventListener("submit", (event) => this.#onTavernSubmit(event), {
+      signal,
+    });
+    this.#tavernCardInput?.addEventListener(
+      "change",
+      () => {
+        const input = this.#tavernCardInput;
+        const file = input?.files?.[0];
+        if (!file) return;
+        input.value = "";
+        void this.#handleTavernCardFile(file);
+      },
+      { signal },
+    );
+
+    this.#tavernGreetingSelect?.addEventListener(
+      "change",
+      () => this.#syncTavernGreetingPreview(),
       { signal },
     );
     this.#chatInput?.addEventListener("keydown", (event) => this.#onTextareaKeydown(event), {
@@ -1132,6 +1229,7 @@ class ProjectChat extends HTMLElement {
     const busy = isConversationBusy(state.view);
     if (this.#stopBtn) this.#stopBtn.hidden = !busy;
     this.#syncComposerImageState(isLoadingConversation);
+    this.#syncTavernEntryVisibility(effectiveConversationId === null, isLoadingConversation);
 
     if (this.#loadOlderWrap) {
       this.#loadOlderWrap.hidden = !state.hasOlder;
@@ -2440,6 +2538,148 @@ class ProjectChat extends HTMLElement {
     this.#openConversation(targetConversationId);
   }
 
+  #syncTavernEntryVisibility(isEmptyDraft: boolean, isLoadingConversation: boolean) {
+    if (this.#tavernImportBtn) {
+      this.#tavernImportBtn.hidden = !isEmptyDraft;
+      this.#tavernImportBtn.disabled = !isEmptyDraft || isLoadingConversation;
+    }
+    if (!isEmptyDraft && this.#tavernDialog?.matches(":popover-open")) {
+      this.#tavernDialog.hidePopover();
+    }
+  }
+
+  #resetTavernDialogState() {
+    this.#tavernCard = null;
+    this.#renderTavernDialog();
+  }
+
+  async #handleTavernCardFile(file: File) {
+    if (
+      !this.#session ||
+      this.#session.state.activeConversationId !== null ||
+      this.#session.state.pendingConversationId !== null
+    ) {
+      return;
+    }
+
+    this.#localRuntimeError = null;
+    try {
+      const parsed = await parseTavernCardPng(file);
+      if (
+        this.#session.state.activeConversationId !== null ||
+        this.#session.state.pendingConversationId !== null
+      ) {
+        return;
+      }
+      this.#tavernCard = parsed;
+      this.#renderTavernDialog();
+      if (!this.#tavernDialog?.matches(":popover-open")) {
+        this.#tavernDialog?.showPopover();
+      }
+    } catch (error) {
+      this.#localRuntimeError = error instanceof Error ? error.message : "无法解析该 PNG 角色卡。";
+      this.#renderSession();
+    }
+  }
+
+  #syncTavernGreetingPreview() {
+    const previewEl = this.#tavernGreetingPreview;
+    const select = this.#tavernGreetingSelect;
+    const card = this.#tavernCard;
+    if (!previewEl) return;
+    if (!select || !card) {
+      previewEl.textContent = "";
+      previewEl.hidden = true;
+      return;
+    }
+    const idx = Number(select.value);
+    const preview =
+      Number.isInteger(idx) && idx >= 0 && idx < card.greetings.length
+        ? (card.greetings[idx] ?? "")
+        : "";
+    previewEl.textContent = preview;
+    previewEl.hidden = preview.length === 0;
+  }
+
+  #renderTavernDialog() {
+    const card = this.#tavernCard;
+    if (this.#tavernCardSummary && this.#tavernCardName && this.#tavernCardMeta) {
+      this.#tavernCardSummary.hidden = card === null;
+      if (card !== null) {
+        this.#tavernCardName.textContent = card.name;
+        const metaParts = [card.fileName, `设定 ${card.descriptionLength.toLocaleString()} 字`];
+        if (card.embeddedLorebookCount > 0) {
+          metaParts.push(`内嵌世界书 ${card.embeddedLorebookCount} 条`);
+        }
+        this.#tavernCardMeta.textContent = metaParts.join(" · ");
+      } else {
+        this.#tavernCardName.textContent = "";
+        this.#tavernCardMeta.textContent = "";
+      }
+    }
+
+    if (this.#tavernGreetingField && this.#tavernGreetingSelect) {
+      const greetingCount = card?.greetings.length ?? 0;
+      const showField = card !== null && greetingCount > 0;
+      const showSelect = greetingCount > 1;
+      this.#tavernGreetingField.hidden = !showField;
+      this.#tavernGreetingSelect.hidden = !showSelect;
+      if (showField) {
+        const options = card.greetings.map((_, idx) => {
+          const opt = document.createElement("option");
+          opt.value = String(idx);
+          opt.textContent = idx === 0 ? "默认开场白" : `备选开场白 #${idx + 1}`;
+          return opt;
+        });
+        this.#tavernGreetingSelect.replaceChildren(...options);
+        this.#tavernGreetingSelect.value = "0";
+        this.#syncTavernGreetingPreview();
+      } else {
+        this.#tavernGreetingSelect.replaceChildren();
+        if (this.#tavernGreetingPreview) {
+          this.#tavernGreetingPreview.textContent = "";
+          this.#tavernGreetingPreview.hidden = true;
+        }
+      }
+    }
+
+    if (this.#tavernSubmitBtn) {
+      this.#tavernSubmitBtn.disabled = card === null;
+    }
+  }
+
+  #onTavernSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    if (!this.#session || this.#tavernCard === null) return;
+    if (
+      this.#session.state.activeConversationId !== null ||
+      this.#session.state.pendingConversationId !== null
+    ) {
+      this.#tavernDialog?.hidePopover();
+      return;
+    }
+
+    const draftModel = this.#draftModel ?? this.#resolveFallbackModel();
+    const draftLevels = getModelThinkingLevels(this.#providers, draftModel);
+    const draftThinking = clampThinkingLevelForLevels(
+      draftLevels,
+      this.#draftThinkingLevel ?? "off",
+    );
+    const greetingIdx = Number(this.#tavernGreetingSelect?.value ?? "0");
+    const greetingIndex = Number.isInteger(greetingIdx) && greetingIdx >= 0 ? greetingIdx : 0;
+
+    const sent = this.#session.createTavernConversation({
+      cardJson: this.#tavernCard.rawJson,
+      greetingIndex,
+      ...(draftModel === undefined ? {} : { model: draftModel }),
+      thinkingLevel: draftThinking,
+    });
+    if (sent) {
+      this.#tavernDialog?.hidePopover();
+      this.#chatInput?.focus();
+    }
+  }
+
   #onRenameSubmit(event: SubmitEvent) {
     event.preventDefault();
     const id = this.#editingConversationId;
@@ -2580,9 +2820,23 @@ class ProjectChat extends HTMLElement {
         break;
       }
       case "pick-images": {
+        this.#composerPlusMenu?.hidePopover();
         this.#imageInput?.click();
         break;
       }
+      case "open-tavern-dialog": {
+        this.#composerPlusMenu?.hidePopover();
+        if (
+          this.#session.state.activeConversationId !== null ||
+          this.#session.state.pendingConversationId !== null
+        ) {
+          return;
+        }
+        this.#localRuntimeError = null;
+        this.#tavernCardInput?.click();
+        break;
+      }
+
       case "remove-pending-image": {
         const imageId = actionEl.dataset.imageId;
         if (imageId) {

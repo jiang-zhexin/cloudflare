@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   ConversationTreeNode,
 } from "../shared/protocol.ts";
+import { TAVERN_GREETING_ENTRY_KIND, type TavernGreetingEntryData } from "../shared/tavern.ts";
 
 export interface ConversationMetaEntry {
   readonly title?: string;
@@ -274,6 +275,30 @@ export function summarizeEntriesToTreeNodes(
         role: "user",
         speaker,
         preview,
+        toolCount: 0,
+        ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+      };
+      nodes.push(node);
+      activeTurn = node;
+      continue;
+    }
+
+    if (entry.kind === TAVERN_GREETING_ENTRY_KIND && isAssistantMessage(first)) {
+      const summary = extractAssistantSummary(first);
+      const greetingData = entry.data as Partial<TavernGreetingEntryData> | undefined;
+      const speaker =
+        typeof greetingData?.characterName === "string" &&
+        greetingData.characterName.trim().length > 0
+          ? greetingData.characterName.trim()
+          : "角色开场白";
+      const node: MutableTurnNode = {
+        id: `turn-${entry.id}`,
+        entryId: entry.id,
+        forkAtEntryId: entry.id,
+        conversationId,
+        role: "assistant",
+        speaker,
+        preview: summary.text,
         toolCount: 0,
         ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
       };

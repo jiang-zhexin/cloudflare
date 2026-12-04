@@ -14,6 +14,7 @@ import {
   defineDocFamily,
   type EntryId,
   type EntryRecord,
+  type Extension,
   Harness,
   LiveDoc,
   type ModelRef,
@@ -53,6 +54,18 @@ import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import {
+  createGreetingAssistantMessage,
+  createTavernExtension,
+  TavernDoc,
+  TavernGreetingEntry,
+} from "./tavern/extension.ts";
+import {
+  parseCharacterCardJson,
+  renderTavernSystemPrompt,
+  resolveCardGreeting,
+} from "./tavern/parser.ts";
+import { TavernAssetStore } from "./tavern/store.ts";
+import {
   collectCascadeDeleteIds,
   resolveTreeTopology,
   summarizeEntriesToTreeNodes,
@@ -79,7 +92,7 @@ interface PendingPromptEntry {
 }
 
 type ConversationCommandReceipt = {
-  command: "prompt.submit" | "conversation.fork";
+  command: "prompt.submit" | "conversation.fork" | "tavern.create";
   conversationId: ConversationId;
 };
 
@@ -209,6 +222,8 @@ export class Session extends DurableObject<Env> {
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
   #mcpClients!: McpClientManager;
+  #tavernStore!: TavernAssetStore;
+  #tavernExtension!: Extension;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
@@ -302,6 +317,8 @@ export class Session extends DurableObject<Env> {
     this.#settings = normalizedSettings;
     this.#registry = createRegistry();
     this.#mcpClients = new McpClientManager(this.env.DB);
+    this.#tavernStore = new TavernAssetStore(this.ctx.storage);
+    this.#tavernExtension = createTavernExtension(this.#tavernStore);
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,
       remote: () => this.env.CODEMODE_SANDBOX.getByName(crypto.randomUUID()),
@@ -315,6 +332,7 @@ export class Session extends DurableObject<Env> {
         models: this.#models,
         sandbox,
         registry: this.#registry,
+        tavernExtension: this.#tavernExtension,
         getSettings: () => this.#settings,
       });
       this.#syncBuiltinExtensions();
@@ -1267,7 +1285,92 @@ export class Session extends DurableObject<Env> {
         });
         return;
       }
+
+      case "tavern.create": {
+        const result = await this.#createTavernConversationInternal(command);
+        await this.#watchConversation(socket, result.conversationId);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: result.conversationId,
+        });
+        return;
+      }
     }
+  }
+
+  async #createTavernConversationInternal(
+    input: Extract<ClientCommand, { type: "tavern.create" }>,
+  ): Promise<{ readonly conversationId: ConversationId; readonly created: boolean }> {
+    if (input.model !== undefined) {
+      this.#assertAllowedModel(input.model);
+    }
+
+    const card = parseCharacterCardJson(input.cardJson);
+    // Validate total prompt length up front before persisting anything.
+    renderTavernSystemPrompt(card);
+
+    const cardAssetId = await this.#tavernStore.putCard(card);
+    const greetingIndex = input.greetingIndex ?? 0;
+    const greetingText = resolveCardGreeting(card, greetingIndex);
+    const effectiveModel = input.model ?? this.#settings.defaultModel;
+
+    const result = await this.#harness.commit(async (tx) => {
+      const receiptDoc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
+      if (receiptDoc.receipt !== undefined) {
+        return { conversationId: receiptDoc.receipt.conversationId, created: false };
+      }
+
+      const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
+      const clampedThinking = this.#clampThinkingLevelForModel(
+        effectiveModel,
+        input.thinkingLevel ?? "off",
+      );
+      await configure(tx, conv.id, {
+        extensions: [this.#tavernExtension],
+        ...(input.model === undefined ? {} : { model: input.model }),
+        thinkingLevel: clampedThinking,
+      });
+
+      const tavernDoc = await tx.doc(TavernDoc, conv.id);
+      tavernDoc.enabled = true;
+      tavernDoc.cardAssetId = cardAssetId;
+      tavernDoc.characterName = card.name;
+      tavernDoc.lorebookEntryCount = card.embeddedLorebook?.entries.length ?? 0;
+      tavernDoc.greetingIndex = greetingIndex;
+
+      if (greetingText.length > 0) {
+        await tx.appendEntry(TavernGreetingEntry, conv.id, {
+          data: {
+            characterName: card.name,
+            greetingIndex,
+          },
+          model: [createGreetingAssistantMessage(greetingText, Date.now())],
+        });
+      }
+
+      receiptDoc.receipt = {
+        command: "tavern.create",
+        conversationId: conv.id,
+      };
+      return { conversationId: conv.id, created: true };
+    }, BACKGROUND_CONTEXT);
+
+    if (result.created) {
+      const key = String(result.conversationId);
+      const title = card.name.slice(0, 100);
+      const nextMeta: Record<string, ConversationMetaEntry> = {
+        ...this.#conversationMeta,
+        [key]: { ...this.#conversationMeta[key], title },
+      };
+      await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+      this.#conversationMeta = nextMeta;
+      await this.#broadcastSessionSnapshot();
+    }
+
+    return result;
   }
 
   async #requireConversation(id: ConversationId): Promise<Conversation> {

@@ -1,4 +1,5 @@
 ---
+import BookIcon from "@/assets/icons/book.svg";
 import ChevronLeftIcon from "@/assets/icons/chevron-left.svg";
 import ChevronRightIcon from "@/assets/icons/chevron-right.svg";
 import CloseIcon from "@/assets/icons/close.svg";
@@ -189,6 +190,47 @@ import "@/client/markdown/prose.css";
             确认删除
           </button>
         </div>
+      </dialog>
+
+      <dialog
+        id="tavern-import-dialog"
+        class="tavern-dialog"
+        popover="auto"
+        data-tavern-dialog
+        aria-labelledby="tavern-dialog-title"
+      >
+        <h1 id="tavern-dialog-title" class="dialog-title">
+          导入酒馆角色卡
+        </h1>
+        <p class="dialog-body">支持多人实时协作角色扮演。</p>
+        <form class="dialog-form" data-tavern-form>
+          <div class="field">
+            <span class="tavern-field-label">角色卡</span>
+            <div class="tavern-summary-card" data-tavern-card-summary hidden>
+              <strong class="tavern-summary-name" data-tavern-card-name></strong>
+              <span class="tavern-summary-meta" data-tavern-card-meta></span>
+            </div>
+          </div>
+
+          <div class="field" data-tavern-greeting-field hidden>
+            <label for="tavern-greeting-select">开场白</label>
+            <select
+              id="tavern-greeting-select"
+              name="greetingIndex"
+              data-tavern-greeting-select
+            ></select>
+            <p class="tavern-greeting-preview" data-tavern-greeting-preview hidden></p>
+          </div>
+
+          <div class="dialog-actions">
+            <button type="button" popovertarget="tavern-import-dialog" popovertargetaction="hide">
+              取消
+            </button>
+            <button type="submit" class="primary" data-tavern-submit disabled>
+              开始角色扮演
+            </button>
+          </div>
+        </form>
       </dialog>
 
       <dialog
@@ -384,6 +426,7 @@ import "@/client/markdown/prose.css";
               data-image-input
               hidden
             />
+            <input type="file" accept=".png,image/png" data-tavern-card-input hidden />
             <label class="visually-hidden" for="chat-input">
               输入消息
             </label>
@@ -398,13 +441,41 @@ import "@/client/markdown/prose.css";
                 <button
                   type="button"
                   class="composer-icon-btn"
-                  data-action="pick-images"
-                  data-attach-image-btn
-                  aria-label="添加图片"
-                  title="添加图片（支持粘贴或拖拽）"
+                  popovertarget="composer-plus-menu"
+                  data-composer-plus-btn
+                  aria-label="添加内容"
+                  aria-expanded="false"
+                  title="添加内容"
                 >
-                  <ImageIcon width={16} height={16} aria-hidden="true" />
+                  <PlusIcon width={16} height={16} aria-hidden="true" />
                 </button>
+                <div
+                  id="composer-plus-menu"
+                  class="composer-plus-menu"
+                  popover="auto"
+                  data-composer-plus-menu
+                >
+                  <div class="composer-plus-list">
+                    <button
+                      type="button"
+                      class="composer-plus-item"
+                      data-action="pick-images"
+                      data-attach-image-btn
+                    >
+                      <ImageIcon width={15} height={15} aria-hidden="true" />
+                      <span>添加图片</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="composer-plus-item"
+                      data-action="open-tavern-dialog"
+                      data-tavern-import-btn
+                    >
+                      <BookIcon width={15} height={15} aria-hidden="true" />
+                      <span>导入酒馆角色卡</span>
+                    </button>
+                  </div>
+                </div>
                 <label class="visually-hidden" for="conversation-model-select">
                   当前会话模型
                 </label>
@@ -932,6 +1003,9 @@ import "@/client/markdown/prose.css";
   .dialog-form .field {
     display: grid;
     gap: 0.35rem;
+  }
+  .dialog-form .field[hidden] {
+    display: none;
   }
   .dialog-form label {
     font-size: 0.82rem;
@@ -2926,9 +3000,135 @@ import "@/client/markdown/prose.css";
     opacity: 0.4;
     cursor: not-allowed;
   }
+  .composer-icon-btn[aria-expanded="true"] {
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
   .composer-icon-btn:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+
+  /* Composer "+" action popover (viewport-aware anchor positioning with @supports gate) */
+  .composer-plus-menu {
+    min-inline-size: 10.5rem;
+    padding: 0.28rem;
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow:
+      0 0.5rem 1.25rem oklch(0.15 0.012 65 / 0.16),
+      0 0.125rem 0.35rem oklch(0.15 0.012 65 / 0.08);
+  }
+  .composer-plus-menu::backdrop {
+    background: transparent;
+  }
+  @supports (position-area: block-start) {
+    .composer-plus-menu {
+      inset: auto;
+      margin: 0 0 0.35rem;
+      position-area: block-start span-inline-end;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
+    }
+  }
+  .composer-plus-list {
+    display: grid;
+    gap: 0.12rem;
+  }
+  .composer-plus-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    inline-size: 100%;
+    padding: 0.45rem 0.65rem;
+    border: 0;
+    border-radius: 0.38rem;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.84rem;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--control-transition, 0s);
+  }
+  .composer-plus-item[hidden] {
+    display: none;
+  }
+  .composer-plus-item:hover:not(:disabled),
+  .composer-plus-item:focus-visible:not(:disabled) {
+    background: var(--surface-subtle);
+    outline: none;
+  }
+  .composer-plus-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Tavern import dialog */
+  dialog.tavern-dialog {
+    inline-size: min(29rem, calc(100dvw - 2rem));
+  }
+  .tavern-dialog select {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 2.3rem;
+    padding: 0.4rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-input);
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.86rem;
+  }
+  .tavern-dialog select[hidden] {
+    display: none;
+  }
+  .tavern-dialog select:focus-visible {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .tavern-field-label {
+    font-size: 0.82rem;
+    font-weight: 550;
+    color: var(--fg-muted);
+  }
+  .tavern-summary-card {
+    display: grid;
+    gap: 0.18rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+  }
+  .tavern-summary-card[hidden] {
+    display: none;
+  }
+  .tavern-summary-name {
+    font-size: 0.88rem;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tavern-summary-meta {
+    font-size: 0.78rem;
+    color: var(--fg-muted);
+  }
+  .tavern-greeting-preview {
+    margin: 0;
+    padding: 0.45rem 0.65rem;
+    border-radius: 0.42rem;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+    font-size: 0.8rem;
+    line-height: 1.45;
+  }
+  .tavern-greeting-preview[hidden] {
+    display: none;
   }
 
   /* Images inside user messages */

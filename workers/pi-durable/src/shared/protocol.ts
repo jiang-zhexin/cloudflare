@@ -2,6 +2,8 @@ import type { Op } from "@earendil-works/chord/delta";
 import type { ConversationView, Cursor, EntryRecord } from "@earendil-works/pi-durable";
 import * as v from "valibot";
 
+import { MAX_TAVERN_CARD_JSON_CHARACTERS } from "./tavern.ts";
+
 export const ROOT_CONVERSATION_ID = 1;
 export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
@@ -159,6 +161,14 @@ const clientCommandSchema = v.pipe(
       type: v.literal("conversation.abort"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
+    }),
+    v.object({
+      type: v.literal("tavern.create"),
+      requestId: requestIdSchema,
+      cardJson: v.pipe(v.string(), v.minLength(2), v.maxLength(MAX_TAVERN_CARD_JSON_CHARACTERS)),
+      greetingIndex: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100))),
+      model: v.optional(modelRefSchema),
+      thinkingLevel: v.optional(thinkingLevelSchema),
     }),
   ]),
   v.check(

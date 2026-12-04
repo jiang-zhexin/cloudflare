@@ -5,6 +5,7 @@ import {
   createRegistry,
   defineExtension,
   section,
+  type Extension,
   type HarnessOptions,
   type ModelRef,
   type Registry,
@@ -30,6 +31,7 @@ export function createChatHarnessOptions(options: {
   readonly models: Models;
   readonly sandbox: CodemodeSandboxBase;
   readonly registry?: Registry;
+  readonly tavernExtension?: Extension;
   readonly getSettings: () => ProjectAgentSettings;
 }): HarnessOptions {
   const chatExtension = defineExtension({
@@ -57,6 +59,9 @@ export function createChatHarnessOptions(options: {
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
+  if (options.tavernExtension !== undefined) {
+    registry.install(options.tavernExtension);
+  }
 
   return {
     models: options.models,

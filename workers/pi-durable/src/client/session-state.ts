@@ -26,6 +26,12 @@ import {
   type PromptImageInput,
   type ServerEvent,
 } from "@/shared/protocol.ts";
+import {
+  TAVERN_DOC_KIND,
+  TAVERN_GREETING_ENTRY_KIND,
+  type TavernDocState,
+  type TavernGreetingEntryData,
+} from "@/shared/tavern.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
 
@@ -477,6 +483,7 @@ function entryToChatMessage(
   liveToolsByCallId: ReadonlyMap<string, ToolSlot>,
   liveNestedByParent: ReadonlyMap<string, readonly NestedToolSlot[]>,
   matchedToolResultIds: Set<string>,
+  tavernCharacterName?: string,
 ): ChatMessageItem | null {
   const firstModelMessage = entry.model?.[0];
 
@@ -499,6 +506,29 @@ function entryToChatMessage(
     };
   }
 
+  if (entry.kind === TAVERN_GREETING_ENTRY_KIND && isAssistantMessage(firstModelMessage)) {
+    const { text } = extractAssistantContent(firstModelMessage, false);
+    const greetingData = entry.data as Partial<TavernGreetingEntryData> | undefined;
+    const speaker =
+      (typeof greetingData?.characterName === "string" &&
+      greetingData.characterName.trim().length > 0
+        ? greetingData.characterName.trim()
+        : tavernCharacterName) || "角色开场白";
+    return {
+      key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId: entry.id,
+      sourceConversationId: entry.conversationId,
+      canForkAfter: true,
+      role: "assistant",
+      speaker,
+      text: text || "（空开场白）",
+      ...(typeof firstModelMessage.timestamp === "number"
+        ? { timestamp: firstModelMessage.timestamp }
+        : {}),
+    };
+  }
+
   if (entry.kind === "pi.assistant" && isAssistantMessage(firstModelMessage)) {
     const { text, thinking, errorDetail, toolCalls } = extractAssistantContent(
       firstModelMessage,
@@ -506,7 +536,9 @@ function entryToChatMessage(
     );
     const isError =
       firstModelMessage.stopReason === "error" || Boolean(firstModelMessage.errorMessage);
-    const speaker = formatAssistantSpeaker(firstModelMessage.provider, firstModelMessage.model);
+    const speaker =
+      tavernCharacterName ??
+      formatAssistantSpeaker(firstModelMessage.provider, firstModelMessage.model);
 
     let turnEndEntryId: number = entry.id;
     let hasIncompleteTools = false;
@@ -567,6 +599,11 @@ export function getInboxState(view: ConversationView | null): InboxState | undef
   return view?.docs["pi.inbox"] as InboxState | undefined;
 }
 
+export function getTavernState(view: ConversationView | null): TavernDocState | undefined {
+  const doc = view?.docs[TAVERN_DOC_KIND] as TavernDocState | undefined;
+  return doc?.enabled ? doc : undefined;
+}
+
 export function getConversationModel(view: ConversationView | null): ModelRef | undefined {
   return getAgentState(view)?.model;
 }
@@ -618,6 +655,8 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
     }
   }
 
+  const tavernState = getTavernState(view);
+  const tavernCharacterName = tavernState?.characterName?.trim() || undefined;
   const matchedToolResultIds = new Set<string>();
   const items: ChatMessageItem[] = [];
 
@@ -628,6 +667,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       liveToolsByCallId,
       liveNestedByParent,
       matchedToolResultIds,
+      tavernCharacterName,
     );
     if (item !== null) {
       items.push(item);
@@ -790,10 +830,12 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       partialThinking !== undefined ||
       (partialToolCalls !== undefined && partialToolCalls.length > 0);
     const activeModel = getConversationModel(view);
-    const speaker = formatAssistantSpeaker(
-      partial?.provider ?? activeModel?.provider,
-      partial?.model ?? activeModel?.modelId,
-    );
+    const speaker =
+      tavernCharacterName ??
+      formatAssistantSpeaker(
+        partial?.provider ?? activeModel?.provider,
+        partial?.model ?? activeModel?.modelId,
+      );
     items.push({
       key: "live-stream",
       role: "assistant",
