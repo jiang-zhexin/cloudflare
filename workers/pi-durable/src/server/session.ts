@@ -57,7 +57,6 @@ import {
   ProjectEnvManager,
   type createProjectCodingToolsExtension,
 } from "./env-client.ts";
-import { INTERNAL_ENV_CHANNEL_ID_HEADER, INTERNAL_ENV_HOST_ID_HEADER } from "./env-gateway.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -504,10 +503,6 @@ export class Session extends DurableObject<Env> {
     await this.#broadcastSessionSnapshot();
   }
 
-  rejectEnvChannel(connectionId: string, code?: number): void {
-    this.#envManager.rejectChannel(connectionId, code);
-  }
-
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
     if (projectId !== undefined) await this.#ensureProjectId(projectId);
     return {
@@ -701,12 +696,6 @@ export class Session extends DurableObject<Env> {
   // --- Cloudflare Durable Object handlers ---
 
   override async fetch(request: Request): Promise<Response> {
-    const envChannelId = request.headers.get(INTERNAL_ENV_CHANNEL_ID_HEADER);
-    const envHostId = request.headers.get(INTERNAL_ENV_HOST_ID_HEADER);
-    if (envChannelId && envHostId) {
-      return this.#envManager.acceptChannel(envChannelId, envHostId, request);
-    }
-
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }

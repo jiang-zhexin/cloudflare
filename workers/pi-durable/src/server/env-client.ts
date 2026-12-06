@@ -12,11 +12,15 @@ import {
 
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import updateEnvHostInfo from "../sql/update_env_host_info.sql";
-import { ENV_CHANNEL_SUBPROTOCOL } from "./env-relay.ts";
+import {
+  INTERNAL_ENV_CHANNEL_ID_HEADER,
+  INTERNAL_ENV_PRINCIPAL_ID_HEADER,
+  INTERNAL_ENV_RELAY_ROLE_HEADER,
+} from "./env-relay.ts";
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 
-const CHANNEL_OPEN_TIMEOUT_MS = 20_000;
+const CHANNEL_OPEN_TIMEOUT_MS = 25_000;
 const CONNECTION_IDLE_TIMEOUT_MS = 30_000;
 const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
@@ -38,11 +42,9 @@ export function createProjectCodingToolsExtension() {
   return createCodingTools();
 }
 
-interface PendingChannel {
+interface PendingChannelOpen {
   readonly hostId: string;
-  readonly timer: ReturnType<typeof setTimeout>;
-  readonly resolve: (socket: WebSocket) => void;
-  readonly reject: (error: Error) => void;
+  readonly controller: AbortController;
 }
 
 interface HostConnectionPoolEntry {
@@ -93,64 +95,12 @@ function wrapEnvWithActivityTracking(
 export class ProjectEnvManager {
   readonly #env: Env;
   readonly #getProjectId: () => string | undefined;
-  readonly #pendingChannels = new Map<string, PendingChannel>();
+  readonly #pendingOpens = new Set<PendingChannelOpen>();
   readonly #pool = new Map<string, HostConnectionPoolEntry>();
 
   constructor(env: Env, getProjectId: () => string | undefined) {
     this.#env = env;
     this.#getProjectId = getProjectId;
-  }
-
-  /** Accept a reverse channel WebSocket forwarded by the Worker gateway directly into Session DO. */
-  acceptChannel(connectionId: string, hostId: string, request: Request): Response {
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return Response.json(
-        { error: "WebSocket upgrade required" },
-        { status: 426, headers: { Upgrade: "websocket" } },
-      );
-    }
-
-    const pending = this.#pendingChannels.get(connectionId);
-    if (pending === undefined || pending.hostId !== hostId) {
-      return Response.json({ error: "Channel request not found or expired" }, { status: 404 });
-    }
-    this.#pendingChannels.delete(connectionId);
-    clearTimeout(pending.timer);
-
-    const pair = new WebSocketPair();
-    const client = pair[0];
-    const server = pair[1];
-    // Under compatibilityDate >= 2026-12-01 workerd defaults WebSocket.binaryType to "blob";
-    // pi-env frames are raw binary streams and must arrive synchronously as ArrayBuffer.
-    if ("binaryType" in server) {
-      (server as WebSocket & { binaryType: string }).binaryType = "arraybuffer";
-    }
-    server.accept();
-
-    pending.resolve(server);
-
-    return new Response(null, {
-      status: 101,
-      webSocket: client,
-      headers: {
-        "Sec-WebSocket-Protocol": ENV_CHANNEL_SUBPROTOCOL,
-      },
-    });
-  }
-
-  /** Fast-fail a pending channel open when EnvRelay sees connection_close or host disconnect. */
-  rejectChannel(connectionId: string, code?: number): void {
-    const pending = this.#pendingChannels.get(connectionId);
-    if (pending === undefined) return;
-    this.#pendingChannels.delete(connectionId);
-    clearTimeout(pending.timer);
-    pending.reject(
-      new Error(
-        code === 1008
-          ? "远端执行机器拒绝了连接（权限或策略校验未通过）。"
-          : `远端执行机器关闭了通道连接${code === undefined ? "" : ` (${code})`}。`,
-      ),
-    );
   }
 
   async resolveEnvForTarget(
@@ -233,11 +183,10 @@ export class ProjectEnvManager {
     if (entry !== undefined) {
       this.#evictPoolEntry(entry);
     }
-    for (const [connectionId, pending] of this.#pendingChannels) {
+    for (const pending of this.#pendingOpens) {
       if (pending.hostId !== hostId) continue;
-      this.#pendingChannels.delete(connectionId);
-      clearTimeout(pending.timer);
-      pending.reject(new Error("该执行环境的连接已被关闭。"));
+      this.#pendingOpens.delete(pending);
+      pending.controller.abort(new Error("该执行环境的连接已被关闭。"));
     }
   }
 
@@ -246,10 +195,9 @@ export class ProjectEnvManager {
     for (const entry of entries) {
       this.#evictPoolEntry(entry);
     }
-    for (const [connectionId, pending] of this.#pendingChannels) {
-      this.#pendingChannels.delete(connectionId);
-      clearTimeout(pending.timer);
-      pending.reject(new Error("会话已关闭。"));
+    for (const pending of this.#pendingOpens) {
+      this.#pendingOpens.delete(pending);
+      pending.controller.abort(new Error("会话已关闭。"));
     }
   }
 
@@ -328,41 +276,68 @@ export class ProjectEnvManager {
     }
 
     const connectionId = crypto.randomUUID().toLowerCase();
-    const socketPromise = new Promise<WebSocket>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pendingChannels.delete(connectionId);
-        reject(new Error("连接远端执行机器超时，请检查机器是否在线。"));
-      }, CHANNEL_OPEN_TIMEOUT_MS);
+    const controller = new AbortController();
+    const pending: PendingChannelOpen = { hostId, controller };
+    this.#pendingOpens.add(pending);
 
-      this.#pendingChannels.set(connectionId, {
-        hostId,
-        timer,
-        resolve,
-        reject,
-      });
-    });
+    const timer = setTimeout(() => {
+      controller.abort(new Error("连接远端执行机器超时，请检查机器是否在线。"));
+    }, CHANNEL_OPEN_TIMEOUT_MS);
 
     const relay = this.#env.ENV_RELAYS.getByName(hostId, {
       locationHint: SESSION_LOCATION_HINT,
     });
+
+    let response: Response;
     try {
-      await relay.requestChannel({
-        connectionId,
-        projectId,
-        principalId,
+      // Open an outbound DO-to-DO WebSocket to EnvRelay so Session DO never receives
+      // an inbound eyeball fetch() from the remote pi-env host during generation.
+      response = await relay.fetch("https://env-relay/internal/channel", {
+        headers: {
+          Upgrade: "websocket",
+          [INTERNAL_ENV_RELAY_ROLE_HEADER]: "session-channel",
+          [INTERNAL_ENV_CHANNEL_ID_HEADER]: connectionId,
+          [INTERNAL_ENV_PRINCIPAL_ID_HEADER]: principalId,
+        },
+        signal: controller.signal,
       });
     } catch (error) {
-      const pending = this.#pendingChannels.get(connectionId);
-      if (pending !== undefined) {
-        this.#pendingChannels.delete(connectionId);
-        clearTimeout(pending.timer);
+      if (controller.signal.aborted) {
+        const reason: unknown = controller.signal.reason;
+        throw reason instanceof Error ? reason : new Error("连接远端执行机器已取消。");
       }
-      // Prevent unhandled rejection on the orphaned socketPromise.
-      void socketPromise.catch(() => undefined);
       throw error;
+    } finally {
+      clearTimeout(timer);
+      this.#pendingOpens.delete(pending);
     }
 
-    const socket = await socketPromise;
+    if (controller.signal.aborted) {
+      try {
+        response.webSocket?.close(1000, "");
+      } catch {
+        // Ignore already-closed socket.
+      }
+      const reason: unknown = controller.signal.reason;
+      throw reason instanceof Error ? reason : new Error("连接远端执行机器已取消。");
+    }
+
+    const socket = response.webSocket;
+    if (response.status !== 101 || socket === null) {
+      let message = "建立远端执行环境通道失败。";
+      try {
+        const payload = (await response.json()) as { error?: unknown };
+        if (typeof payload.error === "string" && payload.error.trim().length > 0) {
+          message = payload.error;
+        }
+      } catch {
+        // Ignore non-JSON error body.
+      }
+      throw new Error(message);
+    }
+
+    // Under compatibilityDate >= 2026-12-01 workerd defaults WebSocket.binaryType to "blob";
+    // configure binaryType and event listeners before accept() so no early frames are missed.
     if ("binaryType" in socket) {
       (socket as WebSocket & { binaryType: string }).binaryType = "arraybuffer";
     }
@@ -403,6 +378,8 @@ export class ProjectEnvManager {
     socket.addEventListener("error", () => {
       finish("env channel socket error");
     });
+
+    socket.accept();
 
     // Send pi-env head after transport resolves so events never fire before resolution.
     queueMicrotask(() => {

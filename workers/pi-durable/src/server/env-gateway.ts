@@ -10,15 +10,34 @@ import getEnvHostByRefreshHash from "../sql/get_env_host_by_refresh_hash.sql";
 import rotateEnvHostTokens from "../sql/rotate_env_host_tokens.sql";
 import updateEnvHostConnected from "../sql/update_env_host_connected.sql";
 import { generateOpaqueToken, sha256Hex, timingSafeEqualHex } from "./env-crypto.ts";
-import { ENV_CHANNEL_SUBPROTOCOL } from "./env-relay.ts";
+import {
+  ENV_CHANNEL_SUBPROTOCOL,
+  INTERNAL_ENV_CHANNEL_ID_HEADER,
+  INTERNAL_ENV_PRINCIPAL_ID_HEADER,
+  INTERNAL_ENV_RELAY_ROLE_HEADER,
+} from "./env-relay.ts";
 
 export const ENV_ENROLLMENT_GRANT_TYPE = "urn:radius:params:oauth:grant-type:enrollment_code";
 export const ENV_ACCESS_TOKEN_TTL_SECONDS = 3600;
-export const INTERNAL_ENV_CHANNEL_ID_HEADER = "x-pi-env-channel-id";
-export const INTERNAL_ENV_HOST_ID_HEADER = "x-pi-env-host-id";
 
 const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 const UUID_LOWERCASE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function buildRelayHeaders(
+  source: Headers,
+  role: "host-control" | "host-channel",
+  connectionId?: string,
+): Headers {
+  const headers = new Headers(source);
+  headers.delete(INTERNAL_ENV_RELAY_ROLE_HEADER);
+  headers.delete(INTERNAL_ENV_CHANNEL_ID_HEADER);
+  headers.delete(INTERNAL_ENV_PRINCIPAL_ID_HEADER);
+  headers.set(INTERNAL_ENV_RELAY_ROLE_HEADER, role);
+  if (connectionId !== undefined) {
+    headers.set(INTERNAL_ENV_CHANNEL_ID_HEADER, connectionId);
+  }
+  return headers;
+}
 
 type GatewayEnv = {
   Bindings: Env;
@@ -268,8 +287,9 @@ export const envGateway = new Hono<GatewayEnv>()
       updated_at: now,
     });
 
+    const headers = buildRelayHeaders(c.req.raw.headers, "host-control");
     const relay = c.env.ENV_RELAYS.getByName(host.id, { locationHint: SESSION_LOCATION_HINT });
-    return relay.fetch(c.req.raw);
+    return relay.fetch(new Request(c.req.raw, { headers }));
   })
   .get("/servers/:serverId/channels/:connectionId", async (c) => {
     const serverId = c.req.param("serverId");
@@ -283,21 +303,11 @@ export const envGateway = new Hono<GatewayEnv>()
       return c.json({ error: "Unauthorized" }, 401);
     }
 
-    const relay = c.env.ENV_RELAYS.getByName(host.id, { locationHint: SESSION_LOCATION_HINT });
-    const projectId = await relay.claimChannel(connectionId);
-    if (projectId === null) {
-      return c.json({ error: "Unknown or expired channel" }, 404);
-    }
-
-    const headers = new Headers(c.req.raw.headers);
-    headers.set(INTERNAL_ENV_CHANNEL_ID_HEADER, connectionId);
-    headers.set(INTERNAL_ENV_HOST_ID_HEADER, host.id);
+    const headers = buildRelayHeaders(c.req.raw.headers, "host-channel", connectionId);
     if (!headers.has("Sec-WebSocket-Protocol")) {
       headers.set("Sec-WebSocket-Protocol", ENV_CHANNEL_SUBPROTOCOL);
     }
 
-    const sessionStub = c.env.SESSIONS.getByName(projectId, {
-      locationHint: SESSION_LOCATION_HINT,
-    });
-    return sessionStub.fetch(new Request(c.req.raw, { headers }));
+    const relay = c.env.ENV_RELAYS.getByName(host.id, { locationHint: SESSION_LOCATION_HINT });
+    return relay.fetch(new Request(c.req.raw, { headers }));
   });
