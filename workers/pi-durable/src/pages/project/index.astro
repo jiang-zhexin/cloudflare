@@ -196,6 +196,37 @@ import "@/client/markdown/prose.css";
         </section>
       </div>
 
+      <div id="usage-popover" class="usage-popover" popover="auto" data-usage-popover>
+        <section class="usage-section" data-usage-context-section>
+          <div class="usage-section-head">
+            <span class="usage-section-title">当前上下文</span>
+            <span class="usage-section-val" data-usage-context-val></span>
+          </div>
+          <div class="usage-bar" data-usage-bar hidden>
+            <div class="usage-bar-fill" data-usage-bar-fill></div>
+          </div>
+          <p class="usage-note" data-usage-context-note hidden></p>
+        </section>
+
+        <section class="usage-section" data-usage-totals-section hidden>
+          <div class="usage-section-head">
+            <span class="usage-section-title">本对话累计</span>
+            <span class="usage-section-val" data-usage-total-val></span>
+          </div>
+          <dl class="usage-stats" data-usage-stats></dl>
+          <p class="usage-note" data-usage-fork-note hidden>
+            仅统计当前分支自身消耗
+          </p>
+        </section>
+
+        <section class="usage-section" data-usage-models-section hidden>
+          <div class="usage-section-head">
+            <span class="usage-section-title">按模型明细</span>
+          </div>
+          <ul class="usage-model-list" data-usage-model-list></ul>
+        </section>
+      </div>
+
       <dialog
         id="rename-conversation-dialog"
         popover="auto"
@@ -508,6 +539,18 @@ import "@/client/markdown/prose.css";
                   <SlidersIcon width={15} height={15} aria-hidden="true" />
                 </button>
               </div>
+
+              <button
+                type="button"
+                class="usage-trigger"
+                popovertarget="usage-popover"
+                data-usage-trigger
+                hidden
+              >
+                <span class="usage-ring" data-usage-ring aria-hidden="true"></span>
+                <span class="usage-trigger-pct" data-usage-trigger-pct></span>
+                <span class="usage-trigger-detail" data-usage-trigger-detail></span>
+              </button>
 
               <div class="composer-submit">
                 <button
@@ -3346,6 +3389,253 @@ import "@/client/markdown/prose.css";
     margin: 0.25rem 0 0;
     color: var(--fg-subtle);
     font-size: 0.75rem;
+  }
+
+  /* Token & context usage trigger + popover */
+  .usage-trigger {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.35rem;
+    box-sizing: border-box;
+    min-block-size: var(--composer-control-h, 2rem);
+    padding: 0 0.5rem;
+    border: 1px solid transparent;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-subtle);
+    font: inherit;
+    font-size: 0.76rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    anchor-name: --usage-trigger-anchor;
+    transition:
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
+  }
+  .usage-trigger[hidden] {
+    display: none;
+  }
+  @media (hover: hover) {
+    .usage-trigger:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      color: var(--fg);
+    }
+  }
+  .usage-trigger:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .usage-trigger[data-level="warn"] {
+    color: var(--warning-fg);
+  }
+  .usage-trigger[data-level="danger"] {
+    color: var(--danger-fg);
+  }
+  .usage-ring {
+    --usage-pct: 0%;
+    --usage-ring-color: var(--accent-fg);
+    position: relative;
+    flex: none;
+    inline-size: 0.85rem;
+    block-size: 0.85rem;
+    border-radius: 999px;
+    background: conic-gradient(
+      var(--usage-ring-color) var(--usage-pct),
+      color-mix(in oklch, var(--border-strong) 45%, transparent) 0
+    );
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2.25px), #000 calc(100% - 2px));
+    -webkit-mask: radial-gradient(
+      farthest-side,
+      transparent calc(100% - 2.25px),
+      #000 calc(100% - 2px)
+    );
+  }
+  .usage-trigger[data-level="warn"] .usage-ring {
+    --usage-ring-color: var(--warning-fg);
+  }
+  .usage-trigger[data-level="danger"] .usage-ring {
+    --usage-ring-color: var(--danger-fg);
+  }
+  .usage-trigger[data-compacting="true"] .usage-ring {
+    animation: usage-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes usage-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.4;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .usage-trigger[data-compacting="true"] .usage-ring {
+      animation: none;
+    }
+  }
+  .usage-trigger-pct {
+    font-weight: 550;
+  }
+  .usage-trigger-detail {
+    color: var(--fg-subtle);
+  }
+  .usage-trigger-detail[hidden] {
+    display: none;
+  }
+
+  .usage-popover {
+    box-sizing: border-box;
+    inline-size: min(20rem, calc(100dvw - 1.5rem));
+    max-block-size: min(24rem, calc(100dvh - 5rem));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow: 0 0.75rem 2rem oklch(0.15 0.01 65 / 0.16);
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+  }
+  @supports (position-area: block-start) {
+    .usage-popover {
+      position-anchor: --usage-trigger-anchor;
+      inset: auto;
+      margin: 0;
+      margin-block-end: 0.45rem;
+      position-area: block-start span-inline-start;
+      position-try-fallbacks:
+        flip-inline,
+        flip-block,
+        flip-block flip-inline;
+    }
+    @media (max-width: 38rem) {
+      .usage-popover {
+        margin-inline: 0.75rem;
+        position-area: block-start span-all;
+        justify-self: center;
+        position-try-fallbacks: flip-block;
+      }
+    }
+  }
+  @supports not (position-area: block-start) {
+    .usage-popover {
+      position: fixed;
+      inset: auto 0.75rem max(0.75rem, env(safe-area-inset-bottom, 0px)) 0.75rem;
+      inline-size: auto;
+      max-inline-size: 20rem;
+      margin-inline: auto;
+    }
+  }
+  .usage-section[hidden] {
+    display: none;
+  }
+  .usage-section:not([hidden]) ~ .usage-section:not([hidden]) {
+    margin-block-start: 0.65rem;
+    padding-block-start: 0.65rem;
+    border-block-start: 1px solid var(--border);
+  }
+  .usage-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .usage-section-title {
+    font-weight: 600;
+    font-size: 0.82rem;
+    color: var(--fg);
+  }
+  .usage-section-val {
+    color: var(--fg-muted);
+    font-size: 0.78rem;
+  }
+  .usage-bar {
+    margin-block-start: 0.45rem;
+    block-size: 0.32rem;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    overflow: hidden;
+  }
+  .usage-bar[hidden] {
+    display: none;
+  }
+  .usage-bar-fill {
+    block-size: 100%;
+    inline-size: 0%;
+    border-radius: inherit;
+    background: var(--accent-fg);
+    transition: inline-size 180ms ease;
+  }
+  .usage-bar[data-level="warn"] .usage-bar-fill {
+    background: var(--warning-fg);
+  }
+  .usage-bar[data-level="danger"] .usage-bar-fill {
+    background: var(--danger-fg);
+  }
+  .usage-note {
+    margin: 0.4rem 0 0;
+    color: var(--fg-subtle);
+    font-size: 0.74rem;
+    line-height: 1.4;
+  }
+  .usage-note[hidden] {
+    display: none;
+  }
+  .usage-stats {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.3rem 0.75rem;
+    margin: 0.45rem 0 0;
+  }
+  .usage-stats :global(dt) {
+    color: var(--fg-muted);
+    font-size: 0.78rem;
+  }
+  .usage-stats :global(dd) {
+    margin: 0;
+    text-align: end;
+    color: var(--fg);
+    font-size: 0.78rem;
+  }
+  .usage-stats :global(.usage-sub) {
+    color: var(--fg-subtle);
+    font-size: 0.73rem;
+  }
+  .usage-model-list {
+    display: grid;
+    gap: 0.35rem;
+    margin: 0.45rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .usage-model-list :global(.usage-model-item) {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.76rem;
+  }
+  .usage-model-list :global(.usage-model-name) {
+    min-inline-size: 0;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .usage-model-list :global(.usage-model-val) {
+    flex: none;
+    color: var(--fg);
+  }
+
+  @container composer (inline-size < 34rem) {
+    .usage-trigger-detail {
+      display: none;
+    }
   }
 
   @container composer (inline-size < 28rem) {

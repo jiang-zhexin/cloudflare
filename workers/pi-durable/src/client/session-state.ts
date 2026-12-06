@@ -5,6 +5,7 @@ import type {
   ModelThinkingLevel,
   ToolCall,
   ToolResultMessage,
+  Usage,
   UserMessage,
 } from "@earendil-works/pi-ai";
 import type {
@@ -16,6 +17,7 @@ import type {
   ModelRef,
   NestedToolSlot,
   ToolSlot,
+  UsageState,
 } from "@earendil-works/pi-durable";
 import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
@@ -102,6 +104,39 @@ export interface CachedConversationEntries {
   readonly oldestLoadedId: number | null;
   readonly newestEntryId: number | null;
   readonly hasOlder: boolean;
+}
+
+export interface UsageTotals {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly reasoning: number;
+  readonly totalTokens: number;
+  readonly costTotal: number;
+  readonly hasProviderCost: boolean;
+  readonly allProviderCost: boolean;
+}
+
+export interface ModelUsageRow extends UsageTotals {
+  readonly key: string;
+  readonly provider: string;
+  readonly modelId: string;
+}
+
+export interface ConversationUsageSummary {
+  readonly totals: UsageTotals;
+  readonly models: readonly ModelUsageRow[];
+  readonly hasUsage: boolean;
+  readonly cacheHitRate?: number;
+}
+
+export interface ContextUsageInfo {
+  readonly tokens: number;
+  readonly contextWindow?: number;
+  readonly ratio?: number;
+  readonly compacted: boolean;
+  readonly compacting: boolean;
 }
 
 export interface ChatMessageItem {
@@ -619,6 +654,205 @@ export function getAgentState(view: ConversationView | null): AgentState | undef
 
 export function getInboxState(view: ConversationView | null): InboxState | undefined {
   return view?.docs["pi.inbox"] as InboxState | undefined;
+}
+
+export function getUsageState(view: ConversationView | null): UsageState | undefined {
+  return view?.docs["pi.usage"] as UsageState | undefined;
+}
+
+export function calculateContextTokens(usage: Usage | undefined): number {
+  if (usage === undefined) return 0;
+  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+}
+
+function splitModelUsageKey(key: string): { readonly provider: string; readonly modelId: string } {
+  const slash = key.indexOf("/");
+  if (slash <= 0) return { provider: "", modelId: key };
+  return {
+    provider: key.slice(0, slash),
+    modelId: key.slice(slash + 1),
+  };
+}
+
+export function deriveConversationUsage(view: ConversationView | null): ConversationUsageSummary {
+  const usageState = getUsageState(view);
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let reasoning = 0;
+  let totalTokens = 0;
+  let costTotal = 0;
+  let hasProviderCost = false;
+  let costEntryCount = 0;
+  let providerCostEntryCount = 0;
+  const models: ModelUsageRow[] = [];
+
+  if (usageState !== undefined) {
+    for (const [key, usage] of Object.entries(usageState.models ?? {})) {
+      if (usage === undefined) continue;
+      const rowInput = usage.input ?? 0;
+      const rowOutput = usage.output ?? 0;
+      const rowCacheRead = usage.cacheRead ?? 0;
+      const rowCacheWrite = usage.cacheWrite ?? 0;
+      const rowReasoning = typeof usage.reasoning === "number" ? usage.reasoning : 0;
+      const rowTotal = usage.totalTokens || rowInput + rowOutput + rowCacheRead + rowCacheWrite;
+      const rowCost = usage.cost?.total ?? 0;
+      const rowFromProvider = usage.cost?.totalFromProvider === true;
+
+      if (rowTotal === 0 && rowCost === 0) continue;
+
+      input += rowInput;
+      output += rowOutput;
+      cacheRead += rowCacheRead;
+      cacheWrite += rowCacheWrite;
+      reasoning += rowReasoning;
+      totalTokens += rowTotal;
+      costTotal += rowCost;
+      if (rowCost > 0) {
+        costEntryCount += 1;
+        if (rowFromProvider) {
+          hasProviderCost = true;
+          providerCostEntryCount += 1;
+        }
+      }
+
+      const { provider, modelId } = splitModelUsageKey(key);
+      models.push({
+        key,
+        provider,
+        modelId,
+        input: rowInput,
+        output: rowOutput,
+        cacheRead: rowCacheRead,
+        cacheWrite: rowCacheWrite,
+        reasoning: rowReasoning,
+        totalTokens: rowTotal,
+        costTotal: rowCost,
+        hasProviderCost: rowFromProvider,
+        allProviderCost: rowFromProvider,
+      });
+    }
+
+    for (const usage of Object.values(usageState.tools ?? {})) {
+      if (usage === undefined) continue;
+      const toolInput = usage.input ?? 0;
+      const toolOutput = usage.output ?? 0;
+      const toolCacheRead = usage.cacheRead ?? 0;
+      const toolCacheWrite = usage.cacheWrite ?? 0;
+      const toolReasoning = typeof usage.reasoning === "number" ? usage.reasoning : 0;
+      const toolTotal =
+        usage.totalTokens || toolInput + toolOutput + toolCacheRead + toolCacheWrite;
+      const toolCost = usage.cost?.total ?? 0;
+      const toolFromProvider = usage.cost?.totalFromProvider === true;
+
+      input += toolInput;
+      output += toolOutput;
+      cacheRead += toolCacheRead;
+      cacheWrite += toolCacheWrite;
+      reasoning += toolReasoning;
+      totalTokens += toolTotal;
+      costTotal += toolCost;
+      if (toolCost > 0) {
+        costEntryCount += 1;
+        if (toolFromProvider) {
+          hasProviderCost = true;
+          providerCostEntryCount += 1;
+        }
+      }
+    }
+  }
+
+  models.sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const totalInput = input + cacheRead + cacheWrite;
+  const cacheHitRate = cacheRead > 0 && totalInput > 0 ? cacheRead / totalInput : undefined;
+  const allProviderCost = costEntryCount > 0 && providerCostEntryCount === costEntryCount;
+
+  return {
+    totals: {
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      reasoning,
+      totalTokens,
+      costTotal,
+      hasProviderCost,
+      allProviderCost,
+    },
+    models,
+    hasUsage: totalTokens > 0 || costTotal > 0,
+    ...(cacheHitRate === undefined ? {} : { cacheHitRate }),
+  };
+}
+
+export function deriveContextUsage(
+  state: SessionSnapshotState,
+  contextWindow?: number,
+): ContextUsageInfo {
+  const view = state.view;
+  const live = getLiveState(view);
+  const compacting = (live?.compactions?.length ?? 0) > 0;
+  const validWindow =
+    typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
+      ? contextWindow
+      : undefined;
+
+  if (view === null) {
+    return {
+      tokens: 0,
+      ...(validWindow === undefined ? {} : { contextWindow: validWindow }),
+      compacted: false,
+      compacting,
+    };
+  }
+
+  const merged = new Map<number, EntryRecord>();
+  for (const entry of state.olderEntries) {
+    merged.set(entry.id, entry);
+  }
+  for (const entry of view.entries) {
+    merged.set(entry.id, entry);
+  }
+  const ordered = [...merged.values()].toSorted((a, b) => a.id - b.id);
+
+  let tokens = 0;
+  let compacted = false;
+  for (let i = ordered.length - 1; i >= 0; i -= 1) {
+    const entry = ordered[i];
+    if (entry === undefined) continue;
+    if (entry.kind === "pi.compaction") {
+      compacted = true;
+      break;
+    }
+    if (entry.kind === "pi.reset") {
+      break;
+    }
+    if (tokens === 0 && entry.kind === "pi.assistant") {
+      const first = entry.model?.[0];
+      if (
+        isAssistantMessage(first) &&
+        first.stopReason !== "error" &&
+        first.stopReason !== "aborted"
+      ) {
+        const measured = calculateContextTokens(first.usage);
+        if (measured > 0) {
+          tokens = measured;
+        }
+      }
+    }
+  }
+
+  const ratio = tokens > 0 && validWindow !== undefined ? tokens / validWindow : undefined;
+
+  return {
+    tokens,
+    ...(validWindow === undefined ? {} : { contextWindow: validWindow }),
+    ...(ratio === undefined ? {} : { ratio }),
+    compacted,
+    compacting,
+  };
 }
 
 export function getConversationModel(view: ConversationView | null): ModelRef | undefined {

@@ -33,6 +33,7 @@ import {
   decodeModelKey,
   encodeModelKey,
   findCatalogModel,
+  formatContextWindow,
   getAvailableProjectProviders,
   getModelThinkingLevels,
   isModelEnabledInSet,
@@ -42,14 +43,19 @@ import {
 import { PiSessionClient } from "@/client/session-client.ts";
 import {
   deriveChatMessages,
+  deriveContextUsage,
+  deriveConversationUsage,
   deriveSidebarTrees,
   formatConversationLabel,
   getConversationModel,
   getConversationThinkingLevel,
   getLiveState,
+  getUsageState,
   isConversationBusy,
   type ChatMessageImage,
   type ChatMessageItem,
+  type ContextUsageInfo,
+  type ConversationUsageSummary,
   type InlineBranchGroup,
   type NestedToolCallView,
   type SessionSnapshotState,
@@ -133,6 +139,39 @@ function formatTokenCount(tokens: number): string {
   return `${tokens} tokens`;
 }
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000;
+    const digits = millions >= 10 ? 1 : 2;
+    return `${millions.toFixed(digits).replace(/\.?0+$/, "")}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  return String(Math.round(tokens));
+}
+
+function formatUsageCost(amount: number, fromProvider: boolean): string {
+  const prefix = fromProvider ? "" : "~";
+  if (amount < 0.0001) return `${prefix}<$0.0001`;
+  if (amount >= 1) return `${prefix}$${amount.toFixed(2)}`;
+  if (amount >= 0.01) return `${prefix}$${amount.toFixed(3)}`;
+  return `${prefix}$${amount.toFixed(4)}`;
+}
+
+function formatUsagePercent(ratio: number): string {
+  if (ratio <= 0) return "0%";
+  if (ratio < 0.01) return "<1%";
+  return `${Math.round(ratio * 100)}%`;
+}
+
+function usageWarningLevel(ratio: number | undefined): "normal" | "warn" | "danger" {
+  if (ratio === undefined) return "normal";
+  if (ratio >= 0.9) return "danger";
+  if (ratio >= 0.75) return "warn";
+  return "normal";
+}
+
 function extractThinkingPreview(markdown: string): string {
   const lines = markdown.split(/\r?\n/);
   for (const rawLine of lines) {
@@ -214,6 +253,16 @@ class ProjectChat extends HTMLElement {
   #scrollAnchorEntryId: number | null = null;
   #scrollAnchorOffsetTop: number | null = null;
   #branchPopoverTrigger: HTMLButtonElement | null = null;
+  #lastUsageKey: {
+    readonly conversationId: number | null;
+    readonly entries: unknown;
+    readonly olderEntries: unknown;
+    readonly usageDoc: unknown;
+    readonly compacting: boolean;
+    readonly contextWindow: number | undefined;
+  } | null = null;
+  #cachedContextUsage: ContextUsageInfo | null = null;
+  #cachedConversationUsage: ConversationUsageSummary | null = null;
   #wideTreeQuery: MediaQueryList | null = null;
 
   get #pageError() {
@@ -356,6 +405,51 @@ class ProjectChat extends HTMLElement {
   }
   get #composerOptionsPopover() {
     return this.querySelector<HTMLElement>("[data-composer-options-popover]");
+  }
+  get #usageTrigger() {
+    return this.querySelector<HTMLButtonElement>("[data-usage-trigger]");
+  }
+  get #usageRing() {
+    return this.querySelector<HTMLElement>("[data-usage-ring]");
+  }
+  get #usageTriggerPct() {
+    return this.querySelector<HTMLElement>("[data-usage-trigger-pct]");
+  }
+  get #usageTriggerDetail() {
+    return this.querySelector<HTMLElement>("[data-usage-trigger-detail]");
+  }
+  get #usagePopover() {
+    return this.querySelector<HTMLElement>("[data-usage-popover]");
+  }
+  get #usageContextVal() {
+    return this.querySelector<HTMLElement>("[data-usage-context-val]");
+  }
+  get #usageBar() {
+    return this.querySelector<HTMLElement>("[data-usage-bar]");
+  }
+  get #usageBarFill() {
+    return this.querySelector<HTMLElement>("[data-usage-bar-fill]");
+  }
+  get #usageContextNote() {
+    return this.querySelector<HTMLElement>("[data-usage-context-note]");
+  }
+  get #usageTotalsSection() {
+    return this.querySelector<HTMLElement>("[data-usage-totals-section]");
+  }
+  get #usageTotalVal() {
+    return this.querySelector<HTMLElement>("[data-usage-total-val]");
+  }
+  get #usageStats() {
+    return this.querySelector<HTMLElement>("[data-usage-stats]");
+  }
+  get #usageForkNote() {
+    return this.querySelector<HTMLElement>("[data-usage-fork-note]");
+  }
+  get #usageModelsSection() {
+    return this.querySelector<HTMLElement>("[data-usage-models-section]");
+  }
+  get #usageModelList() {
+    return this.querySelector<HTMLElement>("[data-usage-model-list]");
   }
   get #optionsEnvSection() {
     return this.querySelector<HTMLElement>("[data-options-env-section]");
@@ -601,6 +695,15 @@ class ProjectChat extends HTMLElement {
       (event) => {
         if ((event as ToggleEvent).newState === "open") {
           this.#renderComposerOptionsEnv();
+        }
+      },
+      { signal },
+    );
+    this.#usagePopover?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "open") {
+          this.#renderUsagePopover();
         }
       },
       { signal },
@@ -1261,6 +1364,7 @@ class ProjectChat extends HTMLElement {
       clampedThinkingLevel,
       thinkingDisabled,
     );
+    this.#syncUsageControl(state, effectiveConversationId, isLoadingConversation, activeModel);
 
     if (this.#setupBanner && this.#setupBannerText) {
       if (needsKey) {
@@ -3621,6 +3725,286 @@ class ProjectChat extends HTMLElement {
       return;
     }
     this.#session.setConversationEnv(grantId, null);
+  }
+
+  #isOAuthProvider(providerId: string): boolean {
+    if (!providerId || !this.#projectDetail) return false;
+    const cred = this.#projectDetail.credentials.find((item) => item.provider === providerId);
+    return cred?.authType === "oauth";
+  }
+
+  #syncUsageControl(
+    state: SessionSnapshotState,
+    effectiveConversationId: number | null,
+    isLoadingConversation: boolean,
+    activeModel: { readonly provider: string; readonly modelId: string } | undefined,
+  ) {
+    const trigger = this.#usageTrigger;
+    if (!trigger) return;
+
+    if (effectiveConversationId === null || isLoadingConversation || state.view === null) {
+      trigger.hidden = true;
+      this.#lastUsageKey = null;
+      this.#cachedContextUsage = null;
+      this.#cachedConversationUsage = null;
+      if (this.#usagePopover?.matches(":popover-open")) {
+        this.#usagePopover.hidePopover();
+      }
+      return;
+    }
+
+    const contextWindow =
+      activeModel === undefined
+        ? undefined
+        : findCatalogModel(this.#providers, activeModel.provider, activeModel.modelId)?.model
+            .contextWindow;
+    const usageDoc = getUsageState(state.view);
+    const compacting = (getLiveState(state.view)?.compactions?.length ?? 0) > 0;
+
+    const unchanged =
+      this.#lastUsageKey !== null &&
+      this.#lastUsageKey.conversationId === effectiveConversationId &&
+      this.#lastUsageKey.entries === state.view.entries &&
+      this.#lastUsageKey.olderEntries === state.olderEntries &&
+      this.#lastUsageKey.usageDoc === usageDoc &&
+      this.#lastUsageKey.compacting === compacting &&
+      this.#lastUsageKey.contextWindow === contextWindow;
+
+    if (unchanged) {
+      return;
+    }
+
+    this.#lastUsageKey = {
+      conversationId: effectiveConversationId,
+      entries: state.view.entries,
+      olderEntries: state.olderEntries,
+      usageDoc,
+      compacting,
+      contextWindow,
+    };
+
+    const contextUsage = deriveContextUsage(state, contextWindow);
+    const conversationUsage = deriveConversationUsage(state.view);
+    this.#cachedContextUsage = contextUsage;
+    this.#cachedConversationUsage = conversationUsage;
+
+    const shouldShow =
+      contextUsage.tokens > 0 || conversationUsage.hasUsage || contextUsage.compacting;
+    trigger.hidden = !shouldShow;
+
+    if (!shouldShow) {
+      if (this.#usagePopover?.matches(":popover-open")) {
+        this.#usagePopover.hidePopover();
+      }
+      return;
+    }
+
+    const level = usageWarningLevel(contextUsage.ratio);
+    trigger.dataset.level = level;
+    trigger.dataset.compacting = String(contextUsage.compacting);
+
+    const ringEl = this.#usageRing;
+    if (ringEl) {
+      const pct =
+        contextUsage.ratio !== undefined
+          ? `${Math.min(100, Math.max(0, contextUsage.ratio * 100)).toFixed(1)}%`
+          : "0%";
+      ringEl.style.setProperty("--usage-pct", pct);
+    }
+
+    const pctEl = this.#usageTriggerPct;
+    const detailEl = this.#usageTriggerDetail;
+    let label = "Token 用量";
+
+    if (contextUsage.compacting) {
+      if (pctEl) pctEl.textContent = "压缩中";
+      if (detailEl) {
+        detailEl.textContent = "";
+        detailEl.hidden = true;
+      }
+      label = "正在压缩上下文，点击查看用量明细";
+    } else if (
+      contextUsage.tokens > 0 &&
+      contextUsage.contextWindow !== undefined &&
+      contextUsage.ratio !== undefined
+    ) {
+      const pctText = formatUsagePercent(contextUsage.ratio);
+      const tokenRatioText = `${formatCompactTokens(contextUsage.tokens)} / ${formatContextWindow(contextUsage.contextWindow)}`;
+      if (pctEl) pctEl.textContent = pctText;
+      if (detailEl) {
+        detailEl.textContent = `· ${tokenRatioText}`;
+        detailEl.hidden = false;
+      }
+      label = `上下文 ${tokenRatioText} (${pctText})，点击查看用量明细`;
+    } else if (contextUsage.tokens > 0) {
+      const tokensText = formatCompactTokens(contextUsage.tokens);
+      if (pctEl) pctEl.textContent = tokensText;
+      if (detailEl) {
+        detailEl.textContent = "";
+        detailEl.hidden = true;
+      }
+      label = `上下文 ${tokensText} tokens，点击查看用量明细`;
+    } else {
+      const totalText = formatCompactTokens(conversationUsage.totals.totalTokens);
+      if (pctEl) pctEl.textContent = totalText;
+      if (detailEl) {
+        detailEl.textContent = "";
+        detailEl.hidden = true;
+      }
+      label = `本对话累计 ${totalText} tokens，点击查看用量明细`;
+    }
+
+    trigger.setAttribute("aria-label", label);
+    trigger.title = label;
+
+    if (this.#usagePopover?.matches(":popover-open")) {
+      this.#renderUsagePopover();
+    }
+  }
+
+  #renderUsagePopover() {
+    const contextUsage = this.#cachedContextUsage;
+    const conversationUsage = this.#cachedConversationUsage;
+    if (contextUsage === null || conversationUsage === null) return;
+
+    const contextValEl = this.#usageContextVal;
+    const barEl = this.#usageBar;
+    const barFillEl = this.#usageBarFill;
+    const contextNoteEl = this.#usageContextNote;
+
+    if (
+      contextUsage.tokens > 0 &&
+      contextUsage.contextWindow !== undefined &&
+      contextUsage.ratio !== undefined
+    ) {
+      if (contextValEl) {
+        contextValEl.textContent = `${formatCompactTokens(contextUsage.tokens)} / ${formatContextWindow(contextUsage.contextWindow)} (${formatUsagePercent(contextUsage.ratio)})`;
+      }
+      if (barEl && barFillEl) {
+        barEl.hidden = false;
+        barEl.dataset.level = usageWarningLevel(contextUsage.ratio);
+        barFillEl.style.inlineSize = `${Math.min(100, Math.max(0, contextUsage.ratio * 100)).toFixed(1)}%`;
+      }
+    } else if (contextUsage.tokens > 0) {
+      if (contextValEl) {
+        contextValEl.textContent = `${formatCompactTokens(contextUsage.tokens)} tokens`;
+      }
+      if (barEl) barEl.hidden = true;
+    } else {
+      if (contextValEl) contextValEl.textContent = "待测量";
+      if (barEl) barEl.hidden = true;
+    }
+
+    if (contextNoteEl) {
+      if (contextUsage.compacting) {
+        contextNoteEl.textContent = "正在后台压缩上下文，完成后将更新占用。";
+        contextNoteEl.hidden = false;
+      } else if (contextUsage.compacted) {
+        contextNoteEl.textContent = "当前上下文包含自动压缩摘要。";
+        contextNoteEl.hidden = false;
+      } else {
+        contextNoteEl.hidden = true;
+      }
+    }
+
+    const totalsSection = this.#usageTotalsSection;
+    const totalValEl = this.#usageTotalVal;
+    const statsEl = this.#usageStats;
+    const forkNoteEl = this.#usageForkNote;
+
+    if (totalsSection) {
+      totalsSection.hidden = !conversationUsage.hasUsage;
+    }
+    if (conversationUsage.hasUsage && statsEl) {
+      const { totals, cacheHitRate, models } = conversationUsage;
+      if (totalValEl) {
+        totalValEl.textContent = `${formatCompactTokens(totals.totalTokens)} tokens`;
+      }
+
+      const fragment = document.createDocumentFragment();
+      const addStat = (label: string, value: string, sub?: string) => {
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        dd.appendChild(document.createTextNode(value));
+        if (sub) {
+          const subSpan = document.createElement("span");
+          subSpan.className = "usage-sub";
+          subSpan.textContent = sub;
+          dd.appendChild(subSpan);
+        }
+        fragment.appendChild(dt);
+        fragment.appendChild(dd);
+      };
+
+      const totalInput = totals.input + totals.cacheRead + totals.cacheWrite;
+      const cacheSub =
+        cacheHitRate !== undefined ? ` · 缓存命中 ${Math.round(cacheHitRate * 100)}%` : undefined;
+      addStat("输入", formatCompactTokens(totalInput), cacheSub);
+
+      const reasoningSub =
+        totals.reasoning > 0 ? ` · 思考 ${formatCompactTokens(totals.reasoning)}` : undefined;
+      addStat("输出", formatCompactTokens(totals.output), reasoningSub);
+
+      if (totals.cacheWrite > 0) {
+        addStat("缓存写入", formatCompactTokens(totals.cacheWrite));
+      }
+
+      if (totals.costTotal > 0) {
+        const allOAuth =
+          models.length > 0 && models.every((row) => this.#isOAuthProvider(row.provider));
+        const costLabel = totals.allProviderCost ? "费用" : "估算费用";
+        const costSub = !totals.allProviderCost && allOAuth ? " · 套餐" : undefined;
+        addStat(costLabel, formatUsageCost(totals.costTotal, totals.allProviderCost), costSub);
+      }
+
+      statsEl.replaceChildren(fragment);
+
+      if (forkNoteEl && this.#session) {
+        const activeId = this.#session.state.activeConversationId;
+        const activeConv =
+          activeId === null
+            ? undefined
+            : this.#session.state.conversations.find((item) => item.id === activeId);
+        forkNoteEl.hidden = activeConv?.parent === undefined;
+      }
+    }
+
+    const modelsSection = this.#usageModelsSection;
+    const modelListEl = this.#usageModelList;
+    if (modelsSection && modelListEl) {
+      const showModels = conversationUsage.models.length > 1;
+      modelsSection.hidden = !showModels;
+      if (showModels) {
+        const fragment = document.createDocumentFragment();
+        for (const row of conversationUsage.models) {
+          const li = document.createElement("li");
+          li.className = "usage-model-item";
+
+          const catalog = row.provider
+            ? findCatalogModel(this.#providers, row.provider, row.modelId)
+            : null;
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "usage-model-name";
+          const displayName = catalog?.model.name ?? row.modelId;
+          nameSpan.textContent = displayName;
+          nameSpan.title = row.key;
+
+          const valSpan = document.createElement("span");
+          valSpan.className = "usage-model-val";
+          const parts = [formatCompactTokens(row.totalTokens)];
+          if (row.costTotal > 0) {
+            parts.push(formatUsageCost(row.costTotal, row.allProviderCost));
+          }
+          valSpan.textContent = parts.join(" · ");
+
+          li.appendChild(nameSpan);
+          li.appendChild(valSpan);
+          fragment.appendChild(li);
+        }
+        modelListEl.replaceChildren(fragment);
+      }
+    }
   }
 
   #onEnvCwdCommit() {
