@@ -96,18 +96,11 @@ export const INTERNAL_USER_NAME_HEADER = "x-pi-user-name";
 const PROJECT_ID_STORAGE_KEY = "app:project-id";
 const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
-const PENDING_PROMPTS_STORAGE_KEY = "app:pending-prompts";
 const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
 const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
-
-interface PendingPromptEntry {
-  readonly requestId: string;
-  readonly conversationId: ConversationId;
-  readonly content: UserInput;
-}
 
 type ConversationCommandReceipt = {
   command: "prompt.submit" | "conversation.fork";
@@ -293,10 +286,8 @@ export class Session extends DurableObject<Env> {
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
-  #pendingPrompts: PendingPromptEntry[] = [];
   readonly #pendingCleanFetches: PendingCleanFetch[] = [];
   #needsResume = false;
-  #pendingPromptDrain: Promise<void> = Promise.resolve();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
@@ -366,14 +357,12 @@ export class Session extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(fallback);
     }
 
-    const [projectId, settings, conversationMeta, pendingPrompts, storedMediaSecret] =
-      await Promise.all([
-        this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
-        this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
-        this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
-        this.ctx.storage.get<PendingPromptEntry[]>(PENDING_PROMPTS_STORAGE_KEY),
-        this.ctx.storage.get<string>(MEDIA_SECRET_STORAGE_KEY),
-      ]);
+    const [projectId, settings, conversationMeta, storedMediaSecret] = await Promise.all([
+      this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
+      this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
+      this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
+      this.ctx.storage.get<string>(MEDIA_SECRET_STORAGE_KEY),
+    ]);
     let mediaSecret = storedMediaSecret;
     if (typeof mediaSecret !== "string" || mediaSecret.length < 32) {
       mediaSecret = generateOpaqueToken(32);
@@ -382,7 +371,6 @@ export class Session extends DurableObject<Env> {
     this.#mediaKey = await importMediaSecretKey(mediaSecret);
     this.#projectId = projectId;
     this.#conversationMeta = conversationMeta ?? {};
-    this.#pendingPrompts = Array.isArray(pendingPrompts) ? [...pendingPrompts] : [];
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
     this.#models = createProjectModels(credentials, this.#cleanFetch);
@@ -492,8 +480,9 @@ export class Session extends DurableObject<Env> {
       this.#harness = harness;
       await this.#enableCodemodeOnExistingConversations();
       const wake = harness.wake();
-      // Defer harness resumption to alarm() so outbound model requests run outside eyeball request context.
-      this.#needsResume = wake.active || wake.at !== undefined;
+      // Defer harness resumption to alarm() so hibernated WebSocket views are restored
+      // before resumed work emits updates, while idle wake-ups skip restoring views.
+      this.#needsResume = wake.active || (wake.at !== undefined && wake.at <= Date.now());
       await this.#arm(wake);
     } catch (error) {
       await harness.close(BACKGROUND_CONTEXT);
@@ -870,7 +859,6 @@ export class Session extends DurableObject<Env> {
   }
 
   async destroy(): Promise<void> {
-    this.#pendingPrompts = [];
     this.#needsResume = false;
     this.#rejectPendingCleanFetches(new Error("Project session destroyed"));
     for (const socket of this.#connections()) {
@@ -935,18 +923,17 @@ export class Session extends DurableObject<Env> {
     const hadPendingFetches = this.#flushPendingCleanFetches();
     const wake = this.#harness.wake();
     const wakeDue = wake.at !== undefined && wake.at <= Date.now();
-    const hasWork = this.#pendingPrompts.length > 0 || this.#needsResume || wake.active || wakeDue;
+    const hasWork = this.#needsResume || wake.active || wakeDue;
     if (!hasWork) {
       await this.#arm(wake);
       return;
     }
-    if (hadPendingFetches && this.#pendingPrompts.length === 0 && !this.#needsResume && !wakeDue) {
+    if (hadPendingFetches && !this.#needsResume && !wakeDue) {
       await this.#arm(wake);
       return;
     }
 
     await this.#ensureAllViewsRestored();
-    await this.#drainPendingPrompts();
     this.#needsResume = false;
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
@@ -1038,7 +1025,11 @@ export class Session extends DurableObject<Env> {
   async #submitPromptInternal(
     username: string,
     input: Extract<ClientCommand, { type: "prompt.submit" }>,
-  ): Promise<{ readonly conversationId: ConversationId; readonly created: boolean }> {
+  ): Promise<{
+    readonly conversationId: ConversationId;
+    readonly created: boolean;
+    readonly submissionId: SubmissionId;
+  }> {
     const images = input.images ?? [];
     const text = input.content ?? "";
     if (text.length === 0 && images.length === 0) {
@@ -1151,21 +1142,29 @@ export class Session extends DurableObject<Env> {
       await this.#broadcastSessionSnapshot();
     }
 
-    // Queue submission for alarm() so outbound model fetches are decoupled from eyeball request contexts.
-    await this.#enqueuePendingPrompt({
-      requestId: input.requestId,
-      conversationId: conversation.id,
-      content: buildAttributedUserInput(username, text, images),
-    });
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const submission = await conversation.submit(
+      {
+        type: "input",
+        content: buildAttributedUserInput(username, text, images),
+        requestId: input.requestId,
+        whenBusy: "followUp",
+      },
+      BACKGROUND_CONTEXT,
+    );
 
-    return { conversationId: conversation.id, created };
+    return { conversationId: conversation.id, created, submissionId: submission.id };
   }
 
   async #forkConversationInternal(
     username: string,
     sourceId: ConversationId,
     input: Extract<ClientCommand, { type: "conversation.fork" }>,
-  ): Promise<{ readonly conversationId: ConversationId; readonly created: boolean }> {
+  ): Promise<{
+    readonly conversationId: ConversationId;
+    readonly created: boolean;
+    readonly submissionId?: SubmissionId;
+  }> {
     await this.#requireConversation(sourceId);
     const images = input.initialImages ?? [];
     const initialText = input.initialPrompt ?? "";
@@ -1336,15 +1335,27 @@ export class Session extends DurableObject<Env> {
       await this.#broadcastSessionSnapshot();
     }
 
+    let submissionId: SubmissionId | undefined;
     if (hasInitialInput) {
-      await this.#enqueuePendingPrompt({
-        requestId: input.requestId,
-        conversationId: forkResult.conversationId,
-        content: buildAttributedUserInput(username, initialText, images),
-      });
+      const forkedConversation = await this.#requireConversation(forkResult.conversationId);
+      await this.#arm({ ...this.#harness.wake(), active: true });
+      const submission = await forkedConversation.submit(
+        {
+          type: "input",
+          content: buildAttributedUserInput(username, initialText, images),
+          requestId: input.requestId,
+          whenBusy: "followUp",
+        },
+        BACKGROUND_CONTEXT,
+      );
+      submissionId = submission.id;
     }
 
-    return { conversationId: forkResult.conversationId, created: forkResult.created };
+    return {
+      conversationId: forkResult.conversationId,
+      created: forkResult.created,
+      ...(submissionId === undefined ? {} : { submissionId }),
+    };
   }
 
   #clampThinkingLevelForModel(
@@ -1491,7 +1502,6 @@ export class Session extends DurableObject<Env> {
 
         for (const targetId of idsToDelete) {
           const cid = targetId as ConversationId;
-          await this.#removePendingPromptsForConversation(cid);
           const conv = await this.#harness.conversation(cid, BACKGROUND_CONTEXT);
           await conv?.abort(BACKGROUND_CONTEXT).catch(() => undefined);
           const key = String(targetId);
@@ -1539,6 +1549,9 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: forkResult.conversationId,
+          ...(forkResult.submissionId === undefined
+            ? {}
+            : { submissionId: forkResult.submissionId }),
         });
         return;
       }
@@ -1613,6 +1626,7 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: result.conversationId,
+          submissionId: result.submissionId,
         });
         return;
       }
@@ -1664,9 +1678,6 @@ export class Session extends DurableObject<Env> {
         const id = command.conversationId as ConversationId;
         await this.#requireConversation(id);
         await this.#ensureViewsRestoredForConversation(id, socket);
-        if (this.#pendingPrompts.some((item) => item.conversationId === id)) {
-          throw new Error("对话已开始，无法切换执行环境。");
-        }
 
         let resolvedGrant: { readonly id: string; readonly defaultCwd: string } | undefined;
         if (command.envGrantId !== null) {
@@ -1691,7 +1702,8 @@ export class Session extends DurableObject<Env> {
 
         await this.#harness.commit(async (tx) => {
           const latest = await tx.latestEntryId(id);
-          if (latest !== undefined) {
+          const inbox = await tx.doc(InboxDoc, id);
+          if (latest !== undefined || inbox.items.length > 0) {
             throw new Error("对话已开始，执行环境已锁定。如需切换环境，请新建或分叉对话。");
           }
           const envDoc = await tx.doc(ConversationEnvDoc, id);
@@ -1723,7 +1735,6 @@ export class Session extends DurableObject<Env> {
           command.conversationId as ConversationId,
         );
         await this.#ensureViewsRestoredForConversation(conversation.id, socket);
-        await this.#removePendingPromptsForConversation(conversation.id);
         await conversation.abort(BACKGROUND_CONTEXT);
         this.#send(socket, {
           type: "command.result",
@@ -2086,62 +2097,6 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  async #persistPendingPrompts(): Promise<void> {
-    if (this.#pendingPrompts.length === 0) {
-      await this.ctx.storage.delete(PENDING_PROMPTS_STORAGE_KEY);
-    } else {
-      await this.ctx.storage.put(PENDING_PROMPTS_STORAGE_KEY, this.#pendingPrompts);
-    }
-  }
-
-  async #enqueuePendingPrompt(entry: PendingPromptEntry): Promise<void> {
-    if (!this.#pendingPrompts.some((item) => item.requestId === entry.requestId)) {
-      this.#pendingPrompts = [...this.#pendingPrompts, entry];
-      await this.#persistPendingPrompts();
-    }
-    await this.#arm(this.#harness.wake());
-  }
-
-  async #removePendingPromptsForConversation(conversationId: ConversationId): Promise<void> {
-    const next = this.#pendingPrompts.filter((item) => item.conversationId !== conversationId);
-    if (next.length === this.#pendingPrompts.length) return;
-    this.#pendingPrompts = next;
-    await this.#persistPendingPrompts();
-  }
-
-  #drainPendingPrompts(): Promise<void> {
-    const run = this.#pendingPromptDrain.then(async () => {
-      while (this.#pendingPrompts.length > 0) {
-        const next = this.#pendingPrompts[0];
-        if (next === undefined) break;
-        try {
-          const conversation = await this.#requireConversation(next.conversationId);
-          await conversation.submit(
-            {
-              type: "input",
-              content: next.content,
-              requestId: next.requestId,
-              whenBusy: "followUp",
-            },
-            BACKGROUND_CONTEXT,
-          );
-        } catch (error) {
-          reportError("Deferred prompt submission failed", error, {
-            conversationId: next.conversationId,
-            requestId: next.requestId,
-          });
-        } finally {
-          this.#pendingPrompts = this.#pendingPrompts.filter(
-            (item) => item.requestId !== next.requestId,
-          );
-          await this.#persistPendingPrompts();
-        }
-      }
-    });
-    this.#pendingPromptDrain = run.catch(() => undefined);
-    return run;
-  }
-
   #flushPendingCleanFetches(): boolean {
     if (this.#pendingCleanFetches.length === 0) return false;
     const batch = this.#pendingCleanFetches.splice(0);
@@ -2176,11 +2131,7 @@ export class Session extends DurableObject<Env> {
 
   #arm(wake: Wake): Promise<void> {
     const write = this.#alarmWrites.then(async () => {
-      if (
-        this.#pendingCleanFetches.length > 0 ||
-        this.#pendingPrompts.length > 0 ||
-        this.#needsResume
-      ) {
+      if (this.#pendingCleanFetches.length > 0 || this.#needsResume) {
         await this.ctx.storage.setAlarm(Date.now());
         return;
       }
