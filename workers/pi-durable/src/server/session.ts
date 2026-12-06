@@ -816,7 +816,10 @@ export class Session extends DurableObject<Env> {
   ): Promise<ModelRef | undefined> {
     return this.#harness.commit(async (tx) => {
       const agent = await tx.doc(AgentDoc, conversationId);
-      return agent.model ?? this.#settings.defaultModel;
+      if (agent.model !== undefined) {
+        return { provider: agent.model.provider, modelId: agent.model.modelId };
+      }
+      return this.#settings.defaultModel;
     }, BACKGROUND_CONTEXT);
   }
 
