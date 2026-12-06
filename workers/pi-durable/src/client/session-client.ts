@@ -1,22 +1,27 @@
 import type { ModelRef } from "@earendil-works/pi-durable";
 
-import type {
-  ClientCommand,
-  PromptImageInput,
-  ServerEvent,
-  ThinkingLevel,
+import {
+  DEFAULT_INITIAL_WINDOW_ENTRIES,
+  type ClientCommand,
+  type PromptImageInput,
+  type ServerEvent,
+  type ThinkingLevel,
 } from "@/shared/protocol.ts";
 
 import {
   applyServerEvent,
+  computeNewestEntryId,
   createInitialSessionState,
+  mergeEntryLists,
+  type CachedConversationEntries,
   type ConnectionStatus,
   type SessionSnapshotState,
 } from "./session-state.ts";
 
 const PERMANENT_CLOSE_CODES = new Set([1002, 1008, 1009, 4003, 4004]);
 const MAX_BACKOFF_MS = 10_000;
-const HISTORY_PAGE_SIZE = 40;
+const HISTORY_PAGE_SIZE = 30;
+const MAX_CACHED_CONVERSATIONS = 20;
 
 export class PiSessionClient extends EventTarget {
   readonly #projectId: string;
@@ -30,6 +35,8 @@ export class PiSessionClient extends EventTarget {
   #pendingOpenRequestId: string | null = null;
   #awaitingNewRequestId: string | null = null;
   #awaitingNewPreviousId: number | null = null;
+  #activeWatchId: number | null = null;
+  readonly #conversationCache = new Map<number, CachedConversationEntries>();
 
   constructor(projectId: string, initialConversationId: number | null = null) {
     super();
@@ -117,6 +124,7 @@ export class PiSessionClient extends EventTarget {
       this.#setState({ ...this.#state, error: "当前未连接到实时会话，请稍候重试。" });
       return false;
     }
+    this.#saveActiveToCache();
     this.#awaitingNewRequestId = null;
     this.#awaitingNewPreviousId = null;
     this.#pendingOpenConversationId = conversationId;
@@ -126,13 +134,7 @@ export class PiSessionClient extends EventTarget {
       const requestId = crypto.randomUUID();
       this.#pendingOpenRequestId = requestId;
       this.#setState({ ...this.#state, pendingConversationId: conversationId, error: null });
-      this.#socket.send(
-        JSON.stringify({
-          type: "conversation.open",
-          requestId,
-          conversationId,
-        } satisfies ClientCommand),
-      );
+      this.#socket.send(JSON.stringify(this.#buildOpenCommand(conversationId, requestId)));
       return true;
     }
 
@@ -143,10 +145,12 @@ export class PiSessionClient extends EventTarget {
   startDraft(): void {
     const wasWatching =
       this.#state.activeConversationId !== null || this.#pendingOpenConversationId !== null;
+    this.#saveActiveToCache();
     this.#awaitingNewRequestId = null;
     this.#awaitingNewPreviousId = null;
     this.#pendingOpenConversationId = null;
     this.#pendingOpenRequestId = null;
+    this.#activeWatchId = null;
     this.#setState({
       ...this.#state,
       activeConversationId: null,
@@ -393,6 +397,7 @@ export class PiSessionClient extends EventTarget {
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return;
       this.#reconnectAttempt = 0;
+      this.#saveActiveToCache();
       const targetConversation =
         this.#pendingOpenConversationId ?? this.#state.activeConversationId;
       if (targetConversation !== null) {
@@ -405,13 +410,7 @@ export class PiSessionClient extends EventTarget {
           pendingConversationId: targetConversation,
           error: null,
         });
-        socket.send(
-          JSON.stringify({
-            type: "conversation.open",
-            requestId,
-            conversationId: targetConversation,
-          } satisfies ClientCommand),
-        );
+        socket.send(JSON.stringify(this.#buildOpenCommand(targetConversation, requestId)));
       } else {
         this.#setState({ ...this.#state, connection: "connected", error: null });
       }
@@ -421,6 +420,26 @@ export class PiSessionClient extends EventTarget {
       if (this.#socket !== socket || typeof event.data !== "string") return;
       try {
         const parsed = JSON.parse(event.data) as ServerEvent;
+        if (parsed.type === "conversation.ops") {
+          if (
+            this.#activeWatchId === null ||
+            parsed.watchId !== this.#activeWatchId ||
+            this.#state.activeConversationId !== parsed.conversationId
+          ) {
+            return;
+          }
+          const prevViewEntries = this.#state.view?.entries;
+          const prevOlderEntries = this.#state.olderEntries;
+          const nextState = applyServerEvent(this.#state, parsed);
+          this.#setState(nextState);
+          if (
+            nextState.view?.entries !== prevViewEntries ||
+            nextState.olderEntries !== prevOlderEntries
+          ) {
+            this.#saveActiveToCache();
+          }
+          return;
+        }
         if (parsed.type === "conversation.view") {
           const awaitingNew = this.#awaitingNewRequestId !== null;
           const isNewConversationView =
@@ -432,8 +451,12 @@ export class PiSessionClient extends EventTarget {
           if (!isNewConversationView && !matchesPending && !matchesRestoredActive) {
             return;
           }
-          // Only clear awaiting-new state once the NEW conversation's view arrives.
-          // A #restoreViews() refresh for the previous conversation after DO wake-up must NOT clear it.
+          if (
+            this.#state.activeConversationId !== null &&
+            this.#state.activeConversationId !== parsed.conversationId
+          ) {
+            this.#saveActiveToCache();
+          }
           if (isNewConversationView) {
             this.#awaitingNewRequestId = null;
             this.#awaitingNewPreviousId = null;
@@ -442,10 +465,19 @@ export class PiSessionClient extends EventTarget {
             this.#pendingOpenConversationId = null;
             this.#pendingOpenRequestId = null;
           }
+          this.#activeWatchId = parsed.watchId;
+          const cached = this.#getCachedConversation(parsed.conversationId);
+          this.#setState(applyServerEvent(this.#state, parsed, cached));
+          this.#saveActiveToCache();
+          return;
         } else if (parsed.type === "conversation.deleted") {
+          this.#conversationCache.delete(parsed.conversationId);
           if (this.#pendingOpenConversationId === parsed.conversationId) {
             this.#pendingOpenConversationId = null;
             this.#pendingOpenRequestId = null;
+          }
+          if (this.#state.activeConversationId === parsed.conversationId) {
+            this.#activeWatchId = null;
           }
         } else if (parsed.type === "command.result") {
           if (parsed.command === "conversation.open") {
@@ -459,6 +491,9 @@ export class PiSessionClient extends EventTarget {
               const activeFailed =
                 failedConversationId !== null &&
                 this.#state.activeConversationId === failedConversationId;
+              if (activeFailed) {
+                this.#activeWatchId = null;
+              }
               const nextState = applyServerEvent(this.#state, parsed);
               this.#setState({
                 ...nextState,
@@ -495,7 +530,15 @@ export class PiSessionClient extends EventTarget {
             }
           }
         }
-        this.#setState(applyServerEvent(this.#state, parsed));
+        const nextState = applyServerEvent(this.#state, parsed);
+        this.#setState(nextState);
+        if (
+          parsed.type === "command.result" &&
+          parsed.ok &&
+          parsed.command === "conversation.entries"
+        ) {
+          this.#saveActiveToCache();
+        }
       } catch {
         this.#setState({ ...this.#state, error: "收到无法解析的服务端消息。" });
       }
@@ -529,6 +572,51 @@ export class PiSessionClient extends EventTarget {
     socket.addEventListener("error", () => {
       // The close handler manages reconnection.
     });
+  }
+
+  #buildOpenCommand(conversationId: number, requestId: string): ClientCommand {
+    const cached = this.#getCachedConversation(conversationId);
+    const afterEntryId = cached?.newestEntryId ?? undefined;
+    return {
+      type: "conversation.open",
+      requestId,
+      conversationId,
+      windowMin: DEFAULT_INITIAL_WINDOW_ENTRIES,
+      ...(afterEntryId === undefined ? {} : { afterEntryId }),
+    };
+  }
+
+  #getCachedConversation(conversationId: number): CachedConversationEntries | undefined {
+    const entry = this.#conversationCache.get(conversationId);
+    if (entry === undefined) return undefined;
+    // Touch LRU order.
+    this.#conversationCache.delete(conversationId);
+    this.#conversationCache.set(conversationId, entry);
+    return entry;
+  }
+
+  #saveActiveToCache(): void {
+    const convId = this.#state.activeConversationId;
+    const view = this.#state.view;
+    if (convId === null || view === null) return;
+
+    const entries = mergeEntryLists(this.#state.olderEntries, view.entries);
+    const newestEntryId = computeNewestEntryId(view, this.#state.olderEntries);
+    const oldestLoadedId = entries[0]?.id ?? this.#state.oldestLoadedId;
+
+    this.#conversationCache.delete(convId);
+    this.#conversationCache.set(convId, {
+      entries,
+      oldestLoadedId,
+      newestEntryId,
+      hasOlder: this.#state.hasOlder,
+    });
+
+    while (this.#conversationCache.size > MAX_CACHED_CONVERSATIONS) {
+      const oldestKey = this.#conversationCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.#conversationCache.delete(oldestKey);
+    }
   }
 
   #send(command: ClientCommand): boolean {

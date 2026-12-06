@@ -16,8 +16,11 @@ export const worker = defineWorker({
       enabled: true,
     },
   },
+  cache: {
+    enabled: true,
+  },
   assets: {
-    runWorkerFirst: ["/api/*", "/v1/*"],
+    runWorkerFirst: ["/api/*", "/v1/*", "/media/*"],
     htmlHandling: "drop-trailing-slash",
   },
   exports: {

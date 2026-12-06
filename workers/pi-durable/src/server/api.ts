@@ -381,14 +381,21 @@ baseApp.get("/mcp/oauth/:callbackId/client.json", (c) => {
 });
 
 // Verify session via AuthService RPC on every protected /api/* route.
+// With Workers Cache enabled on this Worker, every authenticated API response must
+// explicitly opt out of shared caching via `Cache-Control: private, no-store`.
 baseApp.use("*", async (c, next) => {
   const cookie = c.req.header("cookie") ?? null;
   const session = await c.env.AUTH.getSession(cookie);
   if (session === null) {
-    return c.json({ error: "Unauthorized" }, 401);
+    return c.json({ error: "Unauthorized" }, 401, {
+      "Cache-Control": "private, no-store",
+    });
   }
   c.set("auth", session);
   await next();
+  if (c.res.status !== 101 && !c.res.headers.has("Cache-Control")) {
+    c.header("Cache-Control", "private, no-store");
+  }
 });
 
 const api = baseApp

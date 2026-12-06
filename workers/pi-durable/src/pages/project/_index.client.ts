@@ -17,6 +17,8 @@ import {
   compressPromptImage,
   createImageDataUrl,
   createPendingImageFromStored,
+  loadPendingImageFromUrl,
+  resolveMediaImageUrl,
   revokePendingImage,
   type PendingPromptImage,
 } from "@/client/image-compress.ts";
@@ -161,6 +163,7 @@ class ProjectChat extends HTMLElement {
   #messageTextByEntryId = new Map<number, string>();
   #messageImagesByEntryId = new Map<number, readonly ChatMessageImage[]>();
   #pendingImages: PendingPromptImage[] = [];
+  #forkEditLoadController: AbortController | null = null;
   #compressingImageCount = 0;
   #activeModelSupportsImages = false;
   #localRuntimeError: string | null = null;
@@ -2022,6 +2025,16 @@ class ProjectChat extends HTMLElement {
     }
   }
 
+  #resolveChatImageSrc(img: ChatMessageImage): string | null {
+    if (img.mediaRef !== undefined) {
+      return resolveMediaImageUrl(this.#projectId, img.mediaRef, img.mimeType);
+    }
+    if (img.data !== undefined && img.data.length > 0) {
+      return createImageDataUrl(img.mimeType, img.data);
+    }
+    return null;
+  }
+
   #renderMessageImages(container: HTMLElement, images: readonly ChatMessageImage[] | undefined) {
     if (!images || images.length === 0) {
       if (!container.hidden) {
@@ -2033,7 +2046,16 @@ class ProjectChat extends HTMLElement {
     }
 
     const sig = images
-      .map((img) => `${img.mimeType}:${img.data.length}:${img.data.slice(0, 24)}`)
+      .map((img) => {
+        if (img.mediaRef?.kind === "entry") {
+          return `entry:${img.mediaRef.entryId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
+        }
+        if (img.mediaRef?.kind === "inbox") {
+          return `inbox:${img.mediaRef.conversationId}:${img.mediaRef.submissionId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
+        }
+        const data = img.data ?? "";
+        return `inline:${img.mimeType}:${data.length}:${data.slice(0, 24)}`;
+      })
       .join("|");
     container.hidden = false;
     if (container.dataset.imageSig === sig) return;
@@ -2041,7 +2063,8 @@ class ProjectChat extends HTMLElement {
 
     const fragment = document.createDocumentFragment();
     for (const [index, img] of images.entries()) {
-      const src = createImageDataUrl(img.mimeType, img.data);
+      const src = this.#resolveChatImageSrc(img);
+      if (src === null) continue;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "msg-image-btn";
@@ -2053,6 +2076,7 @@ class ProjectChat extends HTMLElement {
       el.className = "msg-image-thumb";
       el.src = src;
       el.alt = `用户上传的图片 ${index + 1}`;
+      el.loading = "lazy";
       el.decoding = "async";
 
       btn.appendChild(el);
@@ -2073,6 +2097,8 @@ class ProjectChat extends HTMLElement {
   }
 
   #clearPendingImages() {
+    this.#forkEditLoadController?.abort();
+    this.#forkEditLoadController = null;
     for (const image of this.#pendingImages) {
       revokePendingImage(image);
     }
@@ -2697,11 +2723,48 @@ class ProjectChat extends HTMLElement {
         this.#setPendingForkEdit({ conversationId: convId, beforeEntryId: entryId });
         this.#clearPendingImages();
         if (originalImages.length > 0) {
-          this.#pendingImages = originalImages.map((img, idx) =>
-            createPendingImageFromStored(img, idx),
-          );
+          const loadController = new AbortController();
+          this.#forkEditLoadController = loadController;
+          this.#compressingImageCount += originalImages.length;
           this.#renderComposerAttachments();
           this.#syncComposerImageState();
+          void Promise.all(
+            originalImages.map(async (img, idx): Promise<PendingPromptImage | null> => {
+              if (img.data !== undefined && img.data.length > 0) {
+                return createPendingImageFromStored(
+                  { mimeType: img.mimeType, data: img.data },
+                  idx,
+                );
+              }
+              const url = this.#resolveChatImageSrc(img);
+              if (url === null) return null;
+              return loadPendingImageFromUrl(url, img.mimeType, idx, loadController.signal);
+            }),
+          )
+            .then((loaded) => {
+              if (this.#forkEditLoadController !== loadController) return;
+              this.#forkEditLoadController = null;
+              this.#pendingImages = loaded.filter(
+                (item): item is PendingPromptImage => item !== null,
+              );
+              this.#localRuntimeError = null;
+            })
+            .catch((error) => {
+              if (this.#forkEditLoadController !== loadController) return;
+              this.#forkEditLoadController = null;
+              if (error instanceof DOMException && error.name === "AbortError") return;
+              this.#localRuntimeError =
+                error instanceof Error ? error.message : "加载原消息图片失败。";
+            })
+            .finally(() => {
+              this.#compressingImageCount = Math.max(
+                0,
+                this.#compressingImageCount - originalImages.length,
+              );
+              this.#renderComposerAttachments();
+              this.#syncComposerImageState();
+              this.#renderSession();
+            });
         }
         const input = this.#chatInput;
         if (input) {

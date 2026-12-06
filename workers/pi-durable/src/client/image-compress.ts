@@ -1,6 +1,7 @@
 import {
   isSupportedPromptImageMimeType,
   MAX_PROMPT_IMAGE_BASE64_CHARACTERS,
+  type MediaImageRef,
   type PromptImageInput,
   type PromptImageMimeType,
 } from "@/shared/protocol.ts";
@@ -29,6 +30,26 @@ export function createImageDataUrl(mimeType: PromptImageMimeType, data: string):
   return `data:${mimeType};base64,${data}`;
 }
 
+const MIME_TYPE_EXTENSION: Readonly<Record<PromptImageMimeType, string>> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+export function resolveMediaImageUrl(
+  projectId: string,
+  ref: MediaImageRef,
+  mimeType: PromptImageMimeType,
+): string {
+  const encodedProjectId = encodeURIComponent(projectId);
+  const ext = MIME_TYPE_EXTENSION[mimeType];
+  if (ref.kind === "entry") {
+    return `/media/${encodedProjectId}/e/${ref.entryId}/${ref.index}/${ref.token}.${ext}`;
+  }
+  return `/media/${encodedProjectId}/i/${ref.conversationId}/${ref.submissionId}/${ref.index}/${ref.token}.${ext}`;
+}
+
 export function revokePendingImage(image: PendingPromptImage): void {
   if (image.isObjectUrl) {
     URL.revokeObjectURL(image.previewUrl);
@@ -45,6 +66,31 @@ export function createPendingImageFromStored(
     mimeType: image.mimeType,
     data: image.data,
     previewUrl: createImageDataUrl(image.mimeType, image.data),
+    isObjectUrl: false,
+  };
+}
+
+export async function loadPendingImageFromUrl(
+  url: string,
+  mimeType: PromptImageMimeType,
+  index: number,
+  signal?: AbortSignal,
+): Promise<PendingPromptImage> {
+  const response = await fetch(url, {
+    credentials: "omit",
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!response.ok) {
+    throw new Error(`无法加载历史图片 ${index + 1}（HTTP ${response.status}）`);
+  }
+  const blob = await response.blob();
+  const data = await blobToBase64(blob);
+  return {
+    id: crypto.randomUUID(),
+    name: `图片 ${index + 1}`,
+    mimeType,
+    data,
+    previewUrl: url,
     isObjectUrl: false,
   };
 }

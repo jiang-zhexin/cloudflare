@@ -7,6 +7,8 @@ export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;
+export const DEFAULT_INITIAL_WINDOW_ENTRIES = 20;
+export const MAX_WINDOW_ENTRIES = 40;
 /** Aligned with Cloudflare Workers WebSocket message size limit (32 MiB). */
 export const MAX_CLIENT_FRAME_CHARACTERS = 32 * 1024 * 1024;
 
@@ -82,6 +84,10 @@ const clientCommandSchema = v.pipe(
       type: v.literal("conversation.open"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
+      afterEntryId: v.optional(positiveInt),
+      windowMin: v.optional(
+        v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_ENTRY_PAGE)),
+      ),
     }),
     v.object({
       type: v.literal("conversation.detach"),
@@ -265,6 +271,21 @@ export interface ConversationTreeSnapshot {
   readonly branches: readonly ConversationTreeBranch[];
 }
 
+export type MediaImageRef =
+  | {
+      readonly kind: "entry";
+      readonly entryId: number;
+      readonly index: number;
+      readonly token: string;
+    }
+  | {
+      readonly kind: "inbox";
+      readonly conversationId: number;
+      readonly submissionId: number;
+      readonly index: number;
+      readonly token: string;
+    };
+
 export interface ProtocolError {
   readonly code: string;
   readonly message: string;
@@ -282,6 +303,7 @@ export type CommandResult =
       readonly requestId: string;
       readonly ok: true;
       readonly conversationId?: number;
+      readonly watchId?: number;
       readonly submissionId?: number;
       readonly page?: EntryPageResult;
       readonly tree?: ConversationTreeSnapshot;
@@ -304,11 +326,13 @@ export type ServerEvent =
   | {
       readonly type: "conversation.view";
       readonly conversationId: number;
+      readonly watchId: number;
       readonly view: ConversationView;
     }
   | {
       readonly type: "conversation.ops";
       readonly conversationId: number;
+      readonly watchId: number;
       readonly ops: readonly Op[];
     }
   | {

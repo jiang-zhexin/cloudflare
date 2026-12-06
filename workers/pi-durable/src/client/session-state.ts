@@ -23,8 +23,9 @@ import {
   isSupportedPromptImageMimeType,
   type ConversationSummary,
   type ConversationTreeSnapshot,
+  type MediaImageRef,
   type ProjectEnvGrantSummary,
-  type PromptImageInput,
+  type PromptImageMimeType,
   type ServerEvent,
 } from "@/shared/protocol.ts";
 
@@ -89,7 +90,18 @@ export interface SidebarTreeItem {
   readonly parentLabel?: string;
 }
 
-export type ChatMessageImage = PromptImageInput;
+export interface ChatMessageImage {
+  readonly mimeType: PromptImageMimeType;
+  readonly data?: string;
+  readonly mediaRef?: MediaImageRef;
+}
+
+export interface CachedConversationEntries {
+  readonly entries: readonly EntryRecord[];
+  readonly oldestLoadedId: number | null;
+  readonly newestEntryId: number | null;
+  readonly hasOlder: boolean;
+}
 
 export interface ChatMessageItem {
   readonly key: string;
@@ -200,6 +212,36 @@ export function deriveSidebarTrees(
   return items.toSorted((a, b) => b.latestBranchId - a.latestBranchId);
 }
 
+function isValidMediaImageRef(value: unknown): value is MediaImageRef {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.token !== "string" || record.token.length !== 32) return false;
+  if (record.kind === "entry") {
+    return (
+      typeof record.entryId === "number" &&
+      Number.isSafeInteger(record.entryId) &&
+      record.entryId > 0 &&
+      typeof record.index === "number" &&
+      Number.isSafeInteger(record.index) &&
+      record.index >= 0
+    );
+  }
+  if (record.kind === "inbox") {
+    return (
+      typeof record.conversationId === "number" &&
+      Number.isSafeInteger(record.conversationId) &&
+      record.conversationId > 0 &&
+      typeof record.submissionId === "number" &&
+      Number.isSafeInteger(record.submissionId) &&
+      record.submissionId > 0 &&
+      typeof record.index === "number" &&
+      Number.isSafeInteger(record.index) &&
+      record.index >= 0
+    );
+  }
+  return false;
+}
+
 function extractUserContent(content: UserMessage["content"]): {
   readonly rawText: string;
   readonly images: readonly ChatMessageImage[];
@@ -210,13 +252,17 @@ function extractUserContent(content: UserMessage["content"]): {
   for (const block of content) {
     if (block.type === "text") {
       textParts.push(block.text);
-    } else if (
-      block.type === "image" &&
-      typeof block.data === "string" &&
-      block.data.length > 0 &&
-      isSupportedPromptImageMimeType(block.mimeType)
-    ) {
-      images.push({ mimeType: block.mimeType, data: block.data });
+    } else if (block.type === "image" && isSupportedPromptImageMimeType(block.mimeType)) {
+      const rawRef = (block as { readonly mediaRef?: unknown }).mediaRef;
+      const mediaRef = isValidMediaImageRef(rawRef) ? rawRef : undefined;
+      const data = typeof block.data === "string" && block.data.length > 0 ? block.data : undefined;
+      if (mediaRef !== undefined || data !== undefined) {
+        images.push({
+          mimeType: block.mimeType,
+          ...(data === undefined ? {} : { data }),
+          ...(mediaRef === undefined ? {} : { mediaRef }),
+        });
+      }
     }
   }
   return { rawText: textParts.join("\n"), images };
@@ -834,9 +880,33 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
   return items;
 }
 
+export function mergeEntryLists(
+  a: readonly EntryRecord[],
+  b: readonly EntryRecord[],
+): readonly EntryRecord[] {
+  if (a.length === 0) return b;
+  if (b.length === 0) return a;
+  const merged = new Map<number, EntryRecord>();
+  for (const item of a) merged.set(item.id, item);
+  for (const item of b) merged.set(item.id, item);
+  return [...merged.values()].toSorted((x, y) => x.id - y.id);
+}
+
+export function computeNewestEntryId(
+  view: ConversationView | null,
+  olderEntries: readonly EntryRecord[],
+): number | null {
+  const fromView = view?.entries.at(-1)?.id;
+  if (fromView !== undefined) return fromView;
+  if (view?.before !== undefined) return view.before;
+  const fromOlder = olderEntries.at(-1)?.id;
+  return fromOlder ?? null;
+}
+
 export function applyServerEvent(
   state: SessionSnapshotState,
   event: ServerEvent,
+  cachedConversation?: CachedConversationEntries,
 ): SessionSnapshotState {
   switch (event.type) {
     case "session.snapshot":
@@ -849,9 +919,37 @@ export function applyServerEvent(
 
     case "conversation.view": {
       const sameConversation = state.activeConversationId === event.conversationId;
-      const olderEntries = sameConversation ? state.olderEntries : [];
+      let baselineEntries: readonly EntryRecord[] = [];
+      let baselineHasOlder = false;
+      if (sameConversation && state.view !== null) {
+        baselineEntries = mergeEntryLists(state.olderEntries, state.view.entries);
+        baselineHasOlder = state.hasOlder;
+      } else if (cachedConversation !== undefined) {
+        baselineEntries = cachedConversation.entries;
+        baselineHasOlder = cachedConversation.hasOlder;
+      }
+
+      const baselineNewestId = baselineEntries.at(-1)?.id ?? null;
+      const canMergeBaseline =
+        baselineEntries.length > 0 &&
+        baselineNewestId !== null &&
+        (event.view.before === undefined || event.view.before <= baselineNewestId);
+
+      let olderEntries: readonly EntryRecord[];
+      let hasOlder: boolean;
+      if (canMergeBaseline) {
+        const firstViewEntryId = event.view.entries[0]?.id;
+        olderEntries =
+          firstViewEntryId === undefined
+            ? baselineEntries
+            : baselineEntries.filter((entry) => entry.id < firstViewEntryId);
+        hasOlder = olderEntries.length === 0 ? event.view.before !== undefined : baselineHasOlder;
+      } else {
+        olderEntries = [];
+        hasOlder = event.view.before !== undefined;
+      }
+
       const firstEntryId = olderEntries[0]?.id ?? event.view.entries[0]?.id ?? null;
-      const hasOlder = olderEntries.length === 0 ? event.view.before !== undefined : state.hasOlder;
       const activeSummary = state.conversations.find((item) => item.id === event.conversationId);
       const keepTree =
         state.tree !== null &&
@@ -875,10 +973,42 @@ export function applyServerEvent(
       if (state.activeConversationId !== event.conversationId || state.view === null) {
         return state;
       }
-      const nextView = applyImmutable<ConversationView>(state.view, event.ops as readonly Op[]);
+      const prevView = state.view;
+      const nextView = applyImmutable<ConversationView>(prevView, event.ops as readonly Op[]);
+
+      let olderEntries = state.olderEntries;
+      let oldestLoadedId = state.oldestLoadedId;
+      let hasOlder = state.hasOlder;
+
+      if (nextView.before !== prevView.before && nextView.before !== undefined) {
+        const prevNewestId = computeNewestEntryId(prevView, state.olderEntries);
+        if (prevNewestId !== null && nextView.before > prevNewestId) {
+          // Overflow root replacement introduced a gap: reset olderEntries to avoid silent holes.
+          olderEntries = [];
+          oldestLoadedId = nextView.entries[0]?.id ?? null;
+          hasOlder = true;
+        } else if (prevView.entries.length > 0) {
+          const nextFirstId = nextView.entries[0]?.id;
+          const evicted = prevView.entries.filter(
+            (entry) => nextFirstId === undefined || entry.id < nextFirstId,
+          );
+          if (evicted.length > 0) {
+            olderEntries = mergeEntryLists(olderEntries, evicted);
+            oldestLoadedId = olderEntries[0]?.id ?? oldestLoadedId;
+          }
+        }
+      }
+
+      if (oldestLoadedId === null) {
+        oldestLoadedId = olderEntries[0]?.id ?? nextView.entries[0]?.id ?? null;
+      }
+
       return {
         ...state,
         view: nextView,
+        olderEntries,
+        oldestLoadedId,
+        hasOlder,
       };
     }
 

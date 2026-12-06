@@ -95,6 +95,12 @@ async function authenticateHost(
 export const envGateway = new Hono<GatewayEnv>()
   .basePath("/v1")
   .use(logger())
+  .use("*", async (c, next) => {
+    await next();
+    if (c.res.status !== 101 && !c.res.headers.has("Cache-Control")) {
+      c.header("Cache-Control", "private, no-store");
+    }
+  })
   .post("/oauth/token", async (c) => {
     const body = await parseTokenBody(c.req.raw);
     const grantType = body.grant_type?.trim();

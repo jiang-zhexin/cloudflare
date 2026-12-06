@@ -15,15 +15,18 @@ import {
   type ConversationId,
   type ConversationRecord,
   type ConversationView,
+  type ConversationWindow,
   type Cursor,
   defineDocFamily,
   type EntryId,
   type EntryRecord,
   Harness,
+  InboxDoc,
   LiveDoc,
   type ModelRef,
   type Registry,
   ROOT_CONVERSATION_ID,
+  type SubmissionId,
   type Tx,
   type UserInput,
   type Wake,
@@ -33,8 +36,10 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  DEFAULT_INITIAL_WINDOW_ENTRIES,
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
+  MAX_WINDOW_ENTRIES,
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
@@ -62,7 +67,19 @@ import {
   ProjectEnvManager,
   type createProjectCodingToolsExtension,
 } from "./env-client.ts";
+import { generateOpaqueToken, timingSafeEqualHex } from "./env-crypto.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
+import {
+  extractEntryImage,
+  extractUserInputImage,
+  importMediaSecretKey,
+  projectConversationView,
+  projectEntryRecord,
+  projectOps,
+  signEntryImageToken,
+  signInboxImageToken,
+  type ExtractedImageBinary,
+} from "./media.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import {
@@ -81,6 +98,7 @@ const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
 const PENDING_PROMPTS_STORAGE_KEY = "app:pending-prompts";
 const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
+const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
@@ -114,6 +132,8 @@ type SessionConnectionState = {
   readonly userId: string;
   readonly username: string;
   readonly conversationId?: number;
+  readonly lastEntryId?: number;
+  readonly watchId?: number;
 };
 
 type WSMessage = string | ArrayBuffer;
@@ -172,9 +192,39 @@ const isSessionConnectionState = (value: unknown): value is SessionConnectionSta
     (state.conversationId === undefined ||
       (typeof state.conversationId === "number" &&
         Number.isSafeInteger(state.conversationId) &&
-        state.conversationId > 0))
+        state.conversationId > 0)) &&
+    (state.lastEntryId === undefined ||
+      (typeof state.lastEntryId === "number" &&
+        Number.isSafeInteger(state.lastEntryId) &&
+        state.lastEntryId > 0)) &&
+    (state.watchId === undefined ||
+      (typeof state.watchId === "number" &&
+        Number.isSafeInteger(state.watchId) &&
+        state.watchId >= 0))
   );
 };
+
+function buildConversationWindow(options?: {
+  readonly afterEntryId?: number;
+  readonly windowMin?: number;
+}): ConversationWindow {
+  const min = options?.windowMin ?? DEFAULT_INITIAL_WINDOW_ENTRIES;
+  const max = Math.max(MAX_WINDOW_ENTRIES, min * 2);
+  if (options?.afterEntryId !== undefined) {
+    return {
+      from: (options.afterEntryId + 1) as EntryId,
+      min,
+      max,
+    };
+  }
+  return { min, max };
+}
+
+function newestEntryIdFromView(view: ConversationView): number | undefined {
+  const last = view.entries.at(-1);
+  if (last !== undefined) return last.id;
+  return view.before;
+}
 
 const connectionState = (socket: WebSocket): SessionConnectionState | null => {
   const attachment: unknown = socket.deserializeAttachment();
@@ -236,6 +286,7 @@ export class Session extends DurableObject<Env> {
   #mcpClients!: McpClientManager;
   #envManager!: ProjectEnvManager;
   #codingToolsExtension!: ReturnType<typeof createProjectCodingToolsExtension>;
+  #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
@@ -315,12 +366,20 @@ export class Session extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(fallback);
     }
 
-    const [projectId, settings, conversationMeta, pendingPrompts] = await Promise.all([
-      this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
-      this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
-      this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
-      this.ctx.storage.get<PendingPromptEntry[]>(PENDING_PROMPTS_STORAGE_KEY),
-    ]);
+    const [projectId, settings, conversationMeta, pendingPrompts, storedMediaSecret] =
+      await Promise.all([
+        this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
+        this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
+        this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
+        this.ctx.storage.get<PendingPromptEntry[]>(PENDING_PROMPTS_STORAGE_KEY),
+        this.ctx.storage.get<string>(MEDIA_SECRET_STORAGE_KEY),
+      ]);
+    let mediaSecret = storedMediaSecret;
+    if (typeof mediaSecret !== "string" || mediaSecret.length < 32) {
+      mediaSecret = generateOpaqueToken(32);
+      await this.ctx.storage.put(MEDIA_SECRET_STORAGE_KEY, mediaSecret);
+    }
+    this.#mediaKey = await importMediaSecretKey(mediaSecret);
     this.#projectId = projectId;
     this.#conversationMeta = conversationMeta ?? {};
     this.#pendingPrompts = Array.isArray(pendingPrompts) ? [...pendingPrompts] : [];
@@ -432,7 +491,6 @@ export class Session extends DurableObject<Env> {
     try {
       this.#harness = harness;
       await this.#enableCodemodeOnExistingConversations();
-      await this.#restoreViews();
       const wake = harness.wake();
       // Defer harness resumption to alarm() so outbound model requests run outside eyeball request context.
       this.#needsResume = wake.active || wake.at !== undefined;
@@ -714,6 +772,7 @@ export class Session extends DurableObject<Env> {
 
     // If root conversation already exists with no model configured yet, apply the newly set default model.
     if (nextDefaultModel !== undefined) {
+      await this.#ensureViewsRestoredForConversation(ROOT_CONVERSATION_ID);
       await this.#harness.commit(async (tx) => {
         const root = await tx.conversation(ROOT_CONVERSATION_ID);
         if (root === undefined) return;
@@ -725,6 +784,74 @@ export class Session extends DurableObject<Env> {
     }
 
     return this.getSettings();
+  }
+
+  async getEntryImage(
+    entryId: number,
+    index: number,
+    token: string,
+  ): Promise<ExtractedImageBinary | null> {
+    if (
+      !Number.isSafeInteger(entryId) ||
+      entryId <= 0 ||
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      token.length !== 32
+    ) {
+      return null;
+    }
+    const expected = await signEntryImageToken(this.#mediaKey, entryId, index);
+    if (!timingSafeEqualHex(token, expected)) {
+      return null;
+    }
+    const entry = await this.#harness.commit(
+      (tx) => tx.entry(entryId as EntryId),
+      BACKGROUND_CONTEXT,
+    );
+    if (entry === undefined) return null;
+    return extractEntryImage(entry, index);
+  }
+
+  async getInboxImage(
+    conversationId: number,
+    submissionId: number,
+    index: number,
+    token: string,
+  ): Promise<ExtractedImageBinary | null> {
+    if (
+      !Number.isSafeInteger(conversationId) ||
+      conversationId <= 0 ||
+      !Number.isSafeInteger(submissionId) ||
+      submissionId <= 0 ||
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      token.length !== 32
+    ) {
+      return null;
+    }
+    const expected = await signInboxImageToken(this.#mediaKey, conversationId, submissionId, index);
+    if (!timingSafeEqualHex(token, expected)) {
+      return null;
+    }
+    return this.#harness.commit(async (tx) => {
+      const inbox = await tx.doc(InboxDoc, conversationId as ConversationId);
+      const queued = inbox.items.find((item) => item.id === submissionId);
+      if (queued !== undefined && queued.mode !== "write") {
+        return extractUserInputImage(queued.content, index);
+      }
+      const submission = await tx.submission(submissionId as SubmissionId);
+      if (
+        submission !== undefined &&
+        submission.type === "input" &&
+        submission.entry !== undefined
+      ) {
+        const entry = await tx.entry(submission.entry);
+        if (entry !== undefined) {
+          return extractEntryImage(entry, index);
+        }
+      }
+      return null;
+    }, BACKGROUND_CONTEXT);
   }
 
   async kickUser(userId: string): Promise<number> {
@@ -808,11 +935,17 @@ export class Session extends DurableObject<Env> {
     const hadPendingFetches = this.#flushPendingCleanFetches();
     const wake = this.#harness.wake();
     const wakeDue = wake.at !== undefined && wake.at <= Date.now();
+    const hasWork = this.#pendingPrompts.length > 0 || this.#needsResume || wake.active || wakeDue;
+    if (!hasWork) {
+      await this.#arm(wake);
+      return;
+    }
     if (hadPendingFetches && this.#pendingPrompts.length === 0 && !this.#needsResume && !wakeDue) {
       await this.#arm(wake);
       return;
     }
 
+    await this.#ensureAllViewsRestored();
     await this.#drainPendingPrompts();
     this.#needsResume = false;
     await this.#arm({ ...this.#harness.wake(), active: true });
@@ -1279,22 +1412,36 @@ export class Session extends DurableObject<Env> {
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
     switch (command.type) {
-      case "conversation.open":
+      case "conversation.open": {
         await this.#requireConversation(command.conversationId as ConversationId);
-        await this.#watchConversation(socket, command.conversationId as ConversationId);
+        const watchId = await this.#watchConversation(
+          socket,
+          command.conversationId as ConversationId,
+          {
+            ...(command.afterEntryId === undefined ? {} : { afterEntryId: command.afterEntryId }),
+            ...(command.windowMin === undefined ? {} : { windowMin: command.windowMin }),
+          },
+        );
         this.#send(socket, {
           type: "command.result",
           command: command.type,
           requestId: command.requestId,
           ok: true,
+          conversationId: command.conversationId,
+          ...(watchId === undefined ? {} : { watchId }),
         });
         return;
+      }
 
       case "conversation.detach": {
         await this.#stopView(socket);
         const state = connectionState(socket);
         if (state !== null) {
-          setConnectionState(socket, { userId: state.userId, username: state.username });
+          setConnectionState(socket, {
+            userId: state.userId,
+            username: state.username,
+            ...(state.watchId === undefined ? {} : { watchId: state.watchId }),
+          });
         }
         this.#send(socket, {
           type: "command.result",
@@ -1359,7 +1506,11 @@ export class Session extends DurableObject<Env> {
           if (connState?.conversationId !== undefined && deletedSet.has(connState.conversationId)) {
             const deletedId = connState.conversationId;
             await this.#stopView(conn);
-            setConnectionState(conn, { userId: connState.userId, username: connState.username });
+            setConnectionState(conn, {
+              userId: connState.userId,
+              username: connState.username,
+              ...(connState.watchId === undefined ? {} : { watchId: connState.watchId }),
+            });
             this.#send(conn, { type: "conversation.deleted", conversationId: deletedId });
           }
         }
@@ -1425,19 +1576,31 @@ export class Session extends DurableObject<Env> {
           undefined,
           BACKGROUND_CONTEXT,
         );
+        const projectedItems = await Promise.all(
+          page.items.map((item) => projectEntryRecord(item, this.#mediaKey)),
+        );
         this.#send(socket, {
           type: "command.result",
           command: command.type,
           requestId: command.requestId,
           ok: true,
           conversationId: conversation.id,
-          page: { items: page.items, ...(page.next === undefined ? {} : { next: page.next }) },
+          page: {
+            items: projectedItems,
+            ...(page.next === undefined ? {} : { next: page.next }),
+          },
         });
         return;
       }
 
       case "prompt.submit": {
         const state = connectionState(socket);
+        if (command.conversationId !== undefined) {
+          await this.#ensureViewsRestoredForConversation(
+            command.conversationId as ConversationId,
+            socket,
+          );
+        }
         const result = await this.#submitPromptInternal(state?.username ?? "User", command);
 
         if (command.conversationId === undefined) {
@@ -1458,6 +1621,7 @@ export class Session extends DurableObject<Env> {
         const id = command.conversationId as ConversationId;
         this.#assertAllowedModel(command.model);
         await this.#requireConversation(id);
+        await this.#ensureViewsRestoredForConversation(id, socket);
         await this.#harness.commit(async (tx) => {
           const agent = await tx.doc(AgentDoc, id);
           const nextThinkingLevel = this.#clampThinkingLevelForModel(
@@ -1479,6 +1643,7 @@ export class Session extends DurableObject<Env> {
       case "conversation.thinking": {
         const id = command.conversationId as ConversationId;
         await this.#requireConversation(id);
+        await this.#ensureViewsRestoredForConversation(id, socket);
         await this.#harness.commit(async (tx) => {
           const agent = await tx.doc(AgentDoc, id);
           const effectiveModel = agent.model ?? this.#settings.defaultModel;
@@ -1498,6 +1663,7 @@ export class Session extends DurableObject<Env> {
       case "conversation.env": {
         const id = command.conversationId as ConversationId;
         await this.#requireConversation(id);
+        await this.#ensureViewsRestoredForConversation(id, socket);
         if (this.#pendingPrompts.some((item) => item.conversationId === id)) {
           throw new Error("对话已开始，无法切换执行环境。");
         }
@@ -1556,6 +1722,7 @@ export class Session extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
+        await this.#ensureViewsRestoredForConversation(conversation.id, socket);
         await this.#removePendingPromptsForConversation(conversation.id);
         await conversation.abort(BACKGROUND_CONTEXT);
         this.#send(socket, {
@@ -1764,29 +1931,75 @@ export class Session extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
-  async #watchConversation(socket: WebSocket, conversationId: ConversationId): Promise<void> {
+  async #watchConversation(
+    socket: WebSocket,
+    conversationId: ConversationId,
+    options?: {
+      readonly afterEntryId?: number;
+      readonly windowMin?: number;
+    },
+  ): Promise<number | undefined> {
     await this.#stopView(socket);
     const state = connectionState(socket);
-    if (state === null) return;
-    setConnectionState(socket, { userId: state.userId, username: state.username });
+    if (state === null) return undefined;
+
+    const watchId = (state.watchId ?? 0) + 1;
+    setConnectionState(socket, {
+      userId: state.userId,
+      username: state.username,
+      watchId,
+    });
 
     const conversation = await this.#requireConversation(conversationId);
-    const view = await conversation.watch(BACKGROUND_CONTEXT);
+    const window = buildConversationWindow(options);
+    const view = await conversation.watch(BACKGROUND_CONTEXT, window);
     this.#views.set(socket, view);
+
+    let lastPersistedEntryId = newestEntryIdFromView(view.value);
     setConnectionState(socket, {
       userId: state.userId,
       username: state.username,
       conversationId,
+      watchId,
+      ...(lastPersistedEntryId === undefined ? {} : { lastEntryId: lastPersistedEntryId }),
     });
 
-    this.#send(socket, { type: "conversation.view", conversationId, view: view.value });
+    const projectedView = await projectConversationView(view.value, conversationId, this.#mediaKey);
+    if (this.#views.get(socket) !== view) return watchId;
+
+    this.#send(socket, {
+      type: "conversation.view",
+      conversationId,
+      watchId,
+      view: projectedView,
+    });
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
-      this.#send(socket, { type: "conversation.ops", conversationId, ops: call.ops });
+      const latestId = newestEntryIdFromView(call.value);
+      if (latestId !== undefined && latestId !== lastPersistedEntryId) {
+        lastPersistedEntryId = latestId;
+        const current = connectionState(socket);
+        if (
+          current !== null &&
+          current.conversationId === conversationId &&
+          current.watchId === watchId
+        ) {
+          setConnectionState(socket, { ...current, lastEntryId: latestId });
+        }
+      }
+      const projected = await projectOps(call.ops, conversationId, this.#mediaKey);
+      if (this.#views.get(socket) !== view) return;
+      this.#send(socket, {
+        type: "conversation.ops",
+        conversationId,
+        watchId,
+        ops: projected,
+      });
     });
     void view.closed.finally(() => {
       if (this.#views.get(socket) === view) this.#views.delete(socket);
     });
+    return watchId;
   }
 
   async #stopView(socket: WebSocket): Promise<void> {
@@ -1796,15 +2009,54 @@ export class Session extends DurableObject<Env> {
     await view.stop();
   }
 
-  async #restoreViews(): Promise<void> {
+  async #restoreSocketViewIfNeeded(
+    socket: WebSocket,
+    filterConversationId?: ConversationId,
+  ): Promise<void> {
+    if (socket.readyState !== WebSocket.OPEN || this.#views.has(socket)) return;
+    const attachment = connectionState(socket);
+    if (attachment?.conversationId === undefined) return;
+    if (filterConversationId !== undefined && attachment.conversationId !== filterConversationId) {
+      return;
+    }
+    if (this.#conversationMeta[String(attachment.conversationId)]?.deleted) return;
+    try {
+      await this.#watchConversation(
+        socket,
+        attachment.conversationId as ConversationId,
+        attachment.lastEntryId === undefined ? undefined : { afterEntryId: attachment.lastEntryId },
+      );
+    } catch (error) {
+      reportError("Failed to restore conversation view after hibernation", error, {
+        conversationId: attachment.conversationId,
+      });
+    }
+  }
+
+  async #ensureViewsRestoredForConversation(
+    conversationId: ConversationId,
+    activeSocket?: WebSocket,
+  ): Promise<void> {
     for (const socket of this.#connections()) {
+      if (this.#views.has(socket)) continue;
       const attachment = connectionState(socket);
-      if (
-        attachment?.conversationId !== undefined &&
-        !this.#conversationMeta[String(attachment.conversationId)]?.deleted
-      ) {
-        await this.#watchConversation(socket, attachment.conversationId as ConversationId);
+      if (attachment?.conversationId !== conversationId) continue;
+      if (socket === activeSocket) {
+        await this.#restoreSocketViewIfNeeded(socket, conversationId);
+      } else {
+        await this.#connectionOperations.run(socket, () =>
+          this.#restoreSocketViewIfNeeded(socket, conversationId),
+        );
       }
+    }
+  }
+
+  async #ensureAllViewsRestored(): Promise<void> {
+    for (const socket of this.#connections()) {
+      if (this.#views.has(socket)) continue;
+      const attachment = connectionState(socket);
+      if (attachment?.conversationId === undefined) continue;
+      await this.#connectionOperations.run(socket, () => this.#restoreSocketViewIfNeeded(socket));
     }
   }
 
