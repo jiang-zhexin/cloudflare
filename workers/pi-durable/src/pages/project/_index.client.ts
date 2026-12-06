@@ -288,35 +288,47 @@ class ProjectChat extends HTMLElement {
   get #envRevokedBar() {
     return this.querySelector<HTMLElement>("[data-env-revoked-bar]");
   }
-  get #envTrigger() {
-    return this.querySelector<HTMLButtonElement>("[data-env-trigger]");
+  get #envContextBar() {
+    return this.querySelector<HTMLButtonElement>("[data-env-context-bar]");
   }
-  get #envTriggerDot() {
-    return this.querySelector<HTMLElement>("[data-env-trigger-dot]");
+  get #envContextDot() {
+    return this.querySelector<HTMLElement>("[data-env-context-dot]");
   }
-  get #envTriggerLabel() {
-    return this.querySelector<HTMLElement>("[data-env-trigger-label]");
+  get #envContextLabel() {
+    return this.querySelector<HTMLElement>("[data-env-context-label]");
   }
-  get #envPopover() {
-    return this.querySelector<HTMLElement>("[data-env-popover]");
+  get #envContextCwd() {
+    return this.querySelector<HTMLElement>("[data-env-context-cwd]");
   }
-  get #envPopoverTitle() {
-    return this.querySelector<HTMLElement>("[data-env-popover-title]");
+  get #envContextMeta() {
+    return this.querySelector<HTMLElement>("[data-env-context-meta]");
   }
-  get #envPopoverHint() {
-    return this.querySelector<HTMLElement>("[data-env-popover-hint]");
+  get #composerOptionsBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-composer-options-btn]");
   }
-  get #envPopoverOptions() {
-    return this.querySelector<HTMLElement>("[data-env-popover-options]");
+  get #composerOptionsPopover() {
+    return this.querySelector<HTMLElement>("[data-composer-options-popover]");
   }
-  get #envPopoverCwdWrap() {
-    return this.querySelector<HTMLElement>("[data-env-popover-cwd-wrap]");
+  get #optionsEnvSection() {
+    return this.querySelector<HTMLElement>("[data-options-env-section]");
   }
-  get #envPopoverCwdInput() {
-    return this.querySelector<HTMLInputElement>("[data-env-popover-cwd-input]");
+  get #optionsEnvTitle() {
+    return this.querySelector<HTMLElement>("[data-options-env-title]");
   }
-  get #envPopoverReadonly() {
-    return this.querySelector<HTMLElement>("[data-env-popover-readonly]");
+  get #optionsEnvHint() {
+    return this.querySelector<HTMLElement>("[data-options-env-hint]");
+  }
+  get #optionsEnvList() {
+    return this.querySelector<HTMLElement>("[data-options-env-list]");
+  }
+  get #optionsEnvCwdWrap() {
+    return this.querySelector<HTMLElement>("[data-options-env-cwd-wrap]");
+  }
+  get #optionsEnvCwdInput() {
+    return this.querySelector<HTMLInputElement>("[data-options-env-cwd-input]");
+  }
+  get #optionsEnvReadonly() {
+    return this.querySelector<HTMLElement>("[data-options-env-readonly]");
   }
   get #convMenu() {
     return this.querySelector<HTMLElement>("[data-conv-menu]");
@@ -503,16 +515,25 @@ class ProjectChat extends HTMLElement {
     window.addEventListener("pointerup", releaseSliderDrag, { signal });
     window.addEventListener("pointercancel", releaseSliderDrag, { signal });
     this.#thinkingSlider?.addEventListener("blur", releaseSliderDrag, { signal });
-    this.#envPopover?.addEventListener(
+    this.#composerOptionsPopover?.addEventListener(
       "toggle",
       (event) => {
         if ((event as ToggleEvent).newState === "open") {
-          this.#renderEnvPopover();
+          this.#renderComposerOptionsEnv();
         }
       },
       { signal },
     );
-    this.#envPopoverCwdInput?.addEventListener("change", () => this.#onEnvCwdCommit(), { signal });
+    this.#optionsEnvCwdInput?.addEventListener("change", () => this.#onEnvCwdCommit(), { signal });
+    const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
+    const syncInputPlaceholder = () => {
+      if (!this.#chatInput) return;
+      this.#chatInput.placeholder = coarsePointerQuery.matches
+        ? "输入消息…"
+        : "输入消息…（Enter 发送，Shift+Enter 换行）";
+    };
+    syncInputPlaceholder();
+    coarsePointerQuery.addEventListener("change", syncInputPlaceholder, { signal });
     this.#composerForm?.addEventListener("submit", (event) => this.#onSubmit(event), { signal });
     this.#imageInput?.addEventListener(
       "change",
@@ -1122,12 +1143,17 @@ class ProjectChat extends HTMLElement {
     this.#updateDocumentTitle(state.conversations, effectiveConversationId);
     this.#renderConversations(state.conversations, effectiveConversationId);
     this.#syncModelSelectSelection(activeModel, activeModelDisabled);
-    this.#syncThinkingSlider(
+    const thinkingDisabled = isLoadingConversation || needsModel || activeModelDisabled;
+    this.#syncThinkingSlider(supportedThinkingLevels, clampedThinkingLevel, thinkingDisabled);
+    this.#syncEnvControl(state, effectiveConversationId, isLoadingConversation);
+    this.#syncComposerOptionsControl(
+      state,
+      effectiveConversationId,
+      isLoadingConversation,
       supportedThinkingLevels,
       clampedThinkingLevel,
-      isLoadingConversation || needsModel || activeModelDisabled,
+      thinkingDisabled,
     );
-    this.#syncEnvControl(state, effectiveConversationId, isLoadingConversation);
 
     if (this.#setupBanner && this.#setupBannerText) {
       if (needsKey) {
@@ -2971,66 +2997,107 @@ class ProjectChat extends HTMLElement {
     effectiveConversationId: number | null,
     isLoadingConversation: boolean,
   ) {
-    const trigger = this.#envTrigger;
-    const dot = this.#envTriggerDot;
-    const label = this.#envTriggerLabel;
-    const revokedBar = this.#envRevokedBar;
-    if (!trigger || !dot || !label) return;
-
     const info = this.#getConversationEnvStatus(state, effectiveConversationId);
     this.#activeEnvRevoked = info.revoked && effectiveConversationId !== null;
 
-    if (revokedBar) {
-      revokedBar.hidden = !this.#activeEnvRevoked;
+    if (this.#envRevokedBar) {
+      this.#envRevokedBar.hidden = !this.#activeEnvRevoked;
     }
 
-    const shouldShow = info.grants.length > 0 || info.grantId !== null;
-    trigger.hidden = !shouldShow;
-    trigger.disabled = isLoadingConversation;
+    const contextBar = this.#envContextBar;
+    if (contextBar) {
+      const showContextBar = info.grant !== undefined && !info.revoked;
+      contextBar.hidden = !showContextBar;
+      contextBar.disabled = isLoadingConversation;
+      if (showContextBar && info.grant) {
+        if (this.#envContextDot) {
+          this.#envContextDot.dataset.status = info.grant.online ? "online" : "offline";
+        }
+        if (this.#envContextLabel) {
+          this.#envContextLabel.textContent = info.grant.alias;
+        }
+        if (this.#envContextCwd) {
+          this.#envContextCwd.hidden = info.cwd.length === 0;
+          this.#envContextCwd.textContent = info.cwd;
+        }
+        if (this.#envContextMeta) {
+          this.#envContextMeta.textContent = info.locked ? "已锁定" : "切换";
+        }
+        const cwdSuffix = info.cwd ? ` · ${info.cwd}` : "";
+        contextBar.title = `${info.grant.alias}（${info.grant.online ? "在线" : "离线"}）${cwdSuffix}${info.locked ? " · 已锁定" : ""}`;
+      }
+    }
+  }
+
+  #syncComposerOptionsControl(
+    state: SessionSnapshotState,
+    effectiveConversationId: number | null,
+    isLoadingConversation: boolean,
+    thinkingLevels: readonly ThinkingLevel[],
+    activeThinkingLevel: ThinkingLevel,
+    thinkingDisabled: boolean,
+  ) {
+    const btn = this.#composerOptionsBtn;
+    if (!btn) return;
+
+    const envInfo = this.#getConversationEnvStatus(state, effectiveConversationId);
+    const hasThinking =
+      thinkingLevels.length > 0 && !(thinkingLevels.length === 1 && thinkingLevels[0] === "off");
+    const hasEnv = envInfo.grants.length > 0 || envInfo.grantId !== null;
+    const shouldShow = hasThinking || hasEnv;
+
+    btn.hidden = !shouldShow;
+    btn.disabled = isLoadingConversation || (!hasEnv && thinkingDisabled);
+
     if (!shouldShow) {
-      if (this.#envPopover?.matches(":popover-open")) {
-        this.#envPopover.hidePopover();
+      if (this.#composerOptionsPopover?.matches(":popover-open")) {
+        this.#composerOptionsPopover.hidePopover();
       }
       return;
     }
 
-    if (info.revoked) {
-      trigger.dataset.state = "revoked";
-      dot.dataset.status = "revoked";
-      label.textContent = "环境已撤销";
-      trigger.title = "当前对话绑定的执行环境已被撤销";
-    } else if (info.grant) {
-      trigger.dataset.state = "active";
-      dot.dataset.status = info.grant.online ? "online" : "offline";
-      label.textContent = info.grant.alias;
-      const cwdSuffix = info.cwd ? ` · ${info.cwd}` : "";
-      trigger.title = `${info.grant.alias}（${info.grant.online ? "在线" : "离线"}）${cwdSuffix}${info.locked ? " · 已锁定" : ""}`;
-    } else {
-      trigger.dataset.state = "none";
-      dot.dataset.status = "none";
-      label.textContent = info.locked ? "无环境（已锁定）" : "无环境";
-      trigger.title = info.locked
-        ? "当前对话未绑定执行环境（对话开始后已锁定）"
-        : "选择执行环境（发送首条消息后锁定）";
+    const summaryParts: string[] = [];
+    if (hasThinking) {
+      summaryParts.push(`思考：${activeThinkingLevel}`);
     }
+    if (hasEnv) {
+      if (envInfo.revoked) {
+        summaryParts.push("环境已撤销");
+      } else if (envInfo.grant) {
+        summaryParts.push(`环境：${envInfo.grant.alias}`);
+      } else {
+        summaryParts.push("无环境");
+      }
+    }
+    const labelText =
+      summaryParts.length > 0 ? `对话参数（${summaryParts.join(" · ")}）` : "对话参数";
+    btn.setAttribute("aria-label", labelText);
+    btn.title = labelText;
 
-    if (this.#envPopover?.matches(":popover-open")) {
-      this.#renderEnvPopover();
+    if (this.#composerOptionsPopover?.matches(":popover-open")) {
+      this.#renderComposerOptionsEnv();
     }
   }
 
-  #renderEnvPopover() {
+  #renderComposerOptionsEnv() {
     if (!this.#session) return;
     const state = this.#session.state;
     const effectiveConversationId = state.pendingConversationId ?? state.activeConversationId;
     const info = this.#getConversationEnvStatus(state, effectiveConversationId);
+    const hasEnv = info.grants.length > 0 || info.grantId !== null;
 
-    const titleEl = this.#envPopoverTitle;
-    const hintEl = this.#envPopoverHint;
-    const optionsEl = this.#envPopoverOptions;
-    const cwdWrap = this.#envPopoverCwdWrap;
-    const cwdInput = this.#envPopoverCwdInput;
-    const readonlyEl = this.#envPopoverReadonly;
+    const envSection = this.#optionsEnvSection;
+    if (envSection) {
+      envSection.hidden = !hasEnv;
+    }
+    if (!hasEnv) return;
+
+    const titleEl = this.#optionsEnvTitle;
+    const hintEl = this.#optionsEnvHint;
+    const optionsEl = this.#optionsEnvList;
+    const cwdWrap = this.#optionsEnvCwdWrap;
+    const cwdInput = this.#optionsEnvCwdInput;
+    const readonlyEl = this.#optionsEnvReadonly;
     if (!optionsEl || !readonlyEl) return;
 
     if (info.locked) {
@@ -3164,15 +3231,17 @@ class ProjectChat extends HTMLElement {
       this.#draftEnvGrantId = grantId;
       this.#draftEnvCwd = undefined;
       this.#renderSession();
-      this.#renderEnvPopover();
+      if (this.#composerOptionsPopover?.matches(":popover-open")) {
+        this.#renderComposerOptionsEnv();
+      }
       return;
     }
     this.#session.setConversationEnv(grantId, null);
   }
 
   #onEnvCwdCommit() {
-    if (!this.#session || !this.#envPopoverCwdInput) return;
-    const raw = this.#envPopoverCwdInput.value.trim();
+    if (!this.#session || !this.#optionsEnvCwdInput) return;
+    const raw = this.#optionsEnvCwdInput.value.trim();
     const state = this.#session.state;
     const activeId = state.activeConversationId;
     if (activeId === null) {

@@ -11,6 +11,7 @@ import PencilIcon from "@/assets/icons/pencil.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SendIcon from "@/assets/icons/send.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
+import SlidersIcon from "@/assets/icons/sliders.svg";
 import SquareIcon from "@/assets/icons/square.svg";
 import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
@@ -137,30 +138,62 @@ import "@/client/markdown/prose.css";
         <div class="branch-popover-list" data-branch-popover-list></div>
       </div>
 
-      <div id="env-picker-popover" class="env-popover" popover="auto" data-env-popover>
-        <div class="env-popover-head">
-          <span class="env-popover-title" data-env-popover-title>
-            执行环境
-          </span>
-          <span class="env-popover-hint" data-env-popover-hint></span>
-        </div>
-        <div class="env-popover-options" data-env-popover-options></div>
-        <div class="env-popover-cwd" data-env-popover-cwd-wrap hidden>
-          <label class="env-popover-cwd-label" for="env-popover-cwd-input">
-            工作目录
-          </label>
-          <input
-            id="env-popover-cwd-input"
-            type="text"
-            class="env-popover-cwd-input"
-            data-env-popover-cwd-input
-            placeholder="留空使用该环境默认目录"
-            maxlength="1024"
-            autocomplete="off"
-            spellcheck="false"
-          />
-        </div>
-        <div class="env-popover-readonly" data-env-popover-readonly hidden></div>
+      <div
+        id="composer-options-popover"
+        class="composer-options-popover"
+        popover="auto"
+        data-composer-options-popover
+      >
+        <section class="options-section thinking-control" data-thinking-control hidden>
+          <div class="env-popover-head">
+            <label class="env-popover-title" for="conversation-thinking-slider">
+              思考等级
+            </label>
+            <output class="thinking-value" for="conversation-thinking-slider" data-thinking-value>
+              off
+            </output>
+          </div>
+          <div class="thinking-slider-wrap" data-thinking-slider-wrap>
+            <input
+              id="conversation-thinking-slider"
+              type="range"
+              class="thinking-slider"
+              data-thinking-slider
+              min="0"
+              max="0"
+              step="1"
+              value="0"
+              aria-valuetext="思考等级：off"
+            />
+            <div class="thinking-ticks" data-thinking-ticks aria-hidden="true"></div>
+          </div>
+        </section>
+
+        <section class="options-section" data-options-env-section hidden>
+          <div class="env-popover-head">
+            <span class="env-popover-title" data-options-env-title>
+              执行环境
+            </span>
+            <span class="env-popover-hint" data-options-env-hint></span>
+          </div>
+          <div class="env-popover-options" data-options-env-list></div>
+          <div class="env-popover-cwd" data-options-env-cwd-wrap hidden>
+            <label class="env-popover-cwd-label" for="options-env-cwd-input">
+              工作目录
+            </label>
+            <input
+              id="options-env-cwd-input"
+              type="text"
+              class="env-popover-cwd-input"
+              data-options-env-cwd-input
+              placeholder="留空使用该环境默认目录"
+              maxlength="1024"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="env-popover-readonly" data-options-env-readonly hidden></div>
+        </section>
       </div>
 
       <dialog
@@ -404,6 +437,20 @@ import "@/client/markdown/prose.css";
                 分叉为无环境新对话
               </button>
             </div>
+            <button
+              type="button"
+              class="env-context-bar"
+              popovertarget="composer-options-popover"
+              data-env-context-bar
+              hidden
+            >
+              <span class="env-context-main">
+                <span class="env-dot" data-env-context-dot aria-hidden="true"></span>
+                <span class="env-context-label" data-env-context-label></span>
+                <span class="env-context-cwd" data-env-context-cwd hidden></span>
+              </span>
+              <span class="env-context-meta" data-env-context-meta></span>
+            </button>
             <div
               class="composer-attachments"
               data-composer-attachments
@@ -449,44 +496,16 @@ import "@/client/markdown/prose.css";
                   disabled
                 ></select>
 
-                <div class="thinking-control" data-thinking-control hidden>
-                  <label class="thinking-label" for="conversation-thinking-slider">
-                    思考
-                  </label>
-                  <div class="thinking-slider-wrap" data-thinking-slider-wrap>
-                    <input
-                      id="conversation-thinking-slider"
-                      type="range"
-                      class="thinking-slider"
-                      data-thinking-slider
-                      min="0"
-                      max="0"
-                      step="1"
-                      value="0"
-                      aria-valuetext="思考等级：off"
-                    />
-                    <div class="thinking-ticks" data-thinking-ticks aria-hidden="true"></div>
-                  </div>
-                  <output
-                    class="thinking-value"
-                    for="conversation-thinking-slider"
-                    data-thinking-value
-                  >
-                    off
-                  </output>
-                </div>
-
                 <button
                   type="button"
-                  class="env-trigger-btn"
-                  popovertarget="env-picker-popover"
-                  data-env-trigger
+                  class="composer-options-btn"
+                  popovertarget="composer-options-popover"
+                  data-composer-options-btn
+                  aria-label="对话参数"
+                  title="对话参数"
                   hidden
                 >
-                  <span class="env-dot" data-env-trigger-dot aria-hidden="true"></span>
-                  <span class="env-trigger-label" data-env-trigger-label>
-                    无环境
-                  </span>
+                  <SlidersIcon width={15} height={15} aria-hidden="true" />
                 </button>
               </div>
 
@@ -666,14 +685,15 @@ import "@/client/markdown/prose.css";
 
   .model-select {
     flex: 0 1 auto;
+    box-sizing: border-box;
     min-inline-size: 0;
     max-inline-size: 14rem;
-    min-block-size: 2rem;
-    padding: 0.2rem 0.55rem;
-    border: 1px solid var(--border);
+    min-block-size: var(--composer-control-h, 2rem);
+    padding: 0 0.55rem;
+    border: 1px solid transparent;
     border-radius: 0.45rem;
-    background: var(--surface);
-    color: var(--fg-muted);
+    background: var(--surface-subtle);
+    color: var(--fg);
     font: inherit;
     font-size: 0.8rem;
     overflow: hidden;
@@ -684,10 +704,10 @@ import "@/client/markdown/prose.css";
       color var(--control-transition, 0s),
       background-color var(--control-transition, 0s);
   }
-  .model-select:not(:disabled):hover {
-    color: var(--fg);
-    border-color: var(--border-strong);
-    background: var(--surface-subtle);
+  @media (hover: hover) {
+    .model-select:not(:disabled):hover {
+      border-color: var(--border);
+    }
   }
   .model-select:disabled {
     opacity: 0.6;
@@ -1710,6 +1730,7 @@ import "@/client/markdown/prose.css";
     background: var(--bg);
   }
   .composer-box {
+    --composer-control-h: 2rem;
     container: composer / inline-size;
     box-sizing: border-box;
     max-inline-size: 48rem;
@@ -1725,6 +1746,11 @@ import "@/client/markdown/prose.css";
     transition:
       border-color var(--control-transition, 0s),
       box-shadow var(--control-transition, 0s);
+  }
+  @media (pointer: coarse) {
+    .composer-box {
+      --composer-control-h: 2.25rem;
+    }
   }
   .composer-box:focus-within {
     border-color: var(--border-strong);
@@ -1778,42 +1804,23 @@ import "@/client/markdown/prose.css";
     align-items: center;
     gap: 0.45rem;
   }
-  .thinking-control {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    min-block-size: 2rem;
-    padding: 0 0.55rem;
-    border-radius: 0.45rem;
-    background: var(--surface-subtle);
-    transition: background-color var(--control-transition, 0s);
-  }
   .thinking-control[hidden] {
     display: none;
-  }
-  .thinking-label {
-    flex: none;
-    color: var(--fg-muted);
-    font-size: 0.78rem;
-    font-weight: 500;
-    user-select: none;
-    cursor: pointer;
   }
   .thinking-slider-wrap {
     position: relative;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    inline-size: 6rem;
-    --slider-thumb-size: 0.85rem;
+    inline-size: 100%;
+    --slider-thumb-size: 0.95rem;
   }
   .thinking-slider-wrap[hidden] {
     display: none;
   }
   .thinking-slider {
-    --slider-track-size: 0.28rem;
-    --slider-thumb-size: 0.85rem;
+    --slider-track-size: 0.3rem;
+    --slider-thumb-size: 0.95rem;
     --slider-track-radius: 999px;
     --slider-thumb-radius: 50%;
     --slider-track-color: var(--slider-track);
@@ -1830,13 +1837,22 @@ import "@/client/markdown/prose.css";
 
     appearance: none;
     inline-size: 100%;
-    block-size: 1.35rem;
+    block-size: 1.65rem;
     margin: 0;
     padding: 0;
     border: 0;
     border-radius: 0;
     background: transparent;
     cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .thinking-slider-wrap,
+    .thinking-slider {
+      --slider-thumb-size: 1.1rem;
+    }
+    .thinking-slider {
+      block-size: 2rem;
+    }
   }
   .thinking-slider:dir(rtl) {
     --slider-direction: to left;
@@ -1882,7 +1898,7 @@ import "@/client/markdown/prose.css";
     border: 0;
     border-radius: var(--slider-thumb-radius);
     background: var(--slider-thumb-color);
-    box-shadow: 0 0 0 2px var(--surface-subtle);
+    box-shadow: 0 0 0 2px var(--surface);
     transition: transform 120ms ease;
   }
   .thinking-slider:not(:disabled):hover::-webkit-slider-thumb {
@@ -1910,7 +1926,7 @@ import "@/client/markdown/prose.css";
     border: 0;
     border-radius: var(--slider-thumb-radius);
     background: var(--slider-thumb-color);
-    box-shadow: 0 0 0 2px var(--surface-subtle);
+    box-shadow: 0 0 0 2px var(--surface);
     transition: transform 120ms ease;
   }
   .thinking-slider:not(:disabled):hover::-moz-range-thumb {
@@ -1933,14 +1949,14 @@ import "@/client/markdown/prose.css";
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-inline: calc(var(--slider-thumb-size) / 2 - 1.5px);
-    margin-block-start: -0.15rem;
-    margin-block-end: 0.12rem;
+    padding-inline: calc(var(--slider-thumb-size) / 2 - 2px);
+    margin-block-start: -0.1rem;
+    margin-block-end: 0.1rem;
     pointer-events: none;
   }
   .thinking-ticks :global(.thinking-tick) {
-    inline-size: 3px;
-    block-size: 3px;
+    inline-size: 4px;
+    block-size: 4px;
     border-radius: 50%;
     background: var(--border-strong);
     transition:
@@ -1955,9 +1971,7 @@ import "@/client/markdown/prose.css";
   }
   .thinking-value {
     flex: none;
-    min-inline-size: 6.5ch;
-    text-align: center;
-    font-size: 0.76rem;
+    font-size: 0.78rem;
     font-weight: 550;
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
@@ -1971,12 +1985,14 @@ import "@/client/markdown/prose.css";
   .send-btn,
   .stop-btn {
     flex: none;
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.3rem;
-    min-block-size: 2rem;
-    padding: 0.25rem 0.85rem;
+    min-block-size: var(--composer-control-h, 2rem);
+    min-inline-size: var(--composer-control-h, 2rem);
+    padding: 0 0.85rem;
     border-radius: 0.45rem;
     font: inherit;
     font-size: 0.84rem;
@@ -1994,8 +2010,10 @@ import "@/client/markdown/prose.css";
     background: var(--accent);
     color: var(--accent-on);
   }
-  .send-btn:hover {
-    background: var(--accent-hover);
+  @media (hover: hover) {
+    .send-btn:hover {
+      background: var(--accent-hover);
+    }
   }
   .stop-btn {
     border: 1px solid var(--danger-border);
@@ -2004,60 +2022,6 @@ import "@/client/markdown/prose.css";
   }
   .stop-btn[hidden] {
     display: none;
-  }
-
-  @container composer (inline-size < 31rem) {
-    .composer-actions,
-    .composer-controls,
-    .composer-submit {
-      gap: 0.35rem;
-    }
-    .model-select {
-      max-inline-size: 11.5rem;
-      padding-inline: 0.45rem;
-    }
-    .thinking-control {
-      gap: 0.35rem;
-      padding-inline: 0.45rem;
-    }
-    .thinking-slider-wrap {
-      inline-size: 4.25rem;
-    }
-    .thinking-value {
-      min-inline-size: 4.5ch;
-    }
-    .composer-btn-label {
-      display: none;
-    }
-    .send-btn,
-    .stop-btn {
-      inline-size: 2rem;
-      padding: 0;
-    }
-  }
-
-  @container composer (inline-size < 22rem) {
-    .thinking-label {
-      position: absolute;
-      inline-size: 1px;
-      block-size: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-      border: 0;
-    }
-    .thinking-control {
-      gap: 0.25rem;
-      padding-inline: 0.35rem;
-    }
-    .thinking-slider-wrap {
-      inline-size: 3.5rem;
-    }
-    .thinking-value {
-      min-inline-size: 3.5ch;
-    }
   }
 
   @media (max-width: 48rem) {
@@ -2951,12 +2915,13 @@ import "@/client/markdown/prose.css";
   }
   .composer-icon-btn {
     flex: none;
+    box-sizing: border-box;
     display: inline-grid;
     place-items: center;
-    inline-size: 2rem;
-    block-size: 2rem;
+    min-inline-size: var(--composer-control-h, 2rem);
+    min-block-size: var(--composer-control-h, 2rem);
     padding: 0;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: 0.45rem;
     background: transparent;
     color: var(--fg-muted);
@@ -2965,9 +2930,11 @@ import "@/client/markdown/prose.css";
       background-color var(--control-transition, 0s),
       color var(--control-transition, 0s);
   }
-  .composer-icon-btn:hover:not(:disabled) {
-    background: var(--surface-subtle);
-    color: var(--fg);
+  @media (hover: hover) {
+    .composer-icon-btn:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      color: var(--fg);
+    }
   }
   .composer-icon-btn:disabled {
     opacity: 0.4;
@@ -3080,74 +3047,145 @@ import "@/client/markdown/prose.css";
   .env-revoked-action:hover {
     border-color: var(--danger-fg);
   }
-  .env-trigger-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.38rem;
-    max-inline-size: 13.5rem;
-    padding: 0.26rem 0.56rem;
+  /* Compact options trigger & active-env context strip */
+  .composer-options-btn {
+    display: inline-grid;
+    flex: none;
+    box-sizing: border-box;
+    place-items: center;
+    min-inline-size: var(--composer-control-h, 2rem);
+    min-block-size: var(--composer-control-h, 2rem);
+    padding: 0;
     border: 1px solid transparent;
     border-radius: 0.45rem;
     background: var(--surface-subtle);
     color: var(--fg-muted);
-    font: inherit;
-    font-size: 0.78rem;
-    line-height: 1.3;
     cursor: pointer;
-    anchor-name: --env-picker-anchor;
+    anchor-name: --composer-options-anchor;
     transition:
       background-color var(--control-transition, 0s),
       color var(--control-transition, 0s),
       border-color var(--control-transition, 0s);
   }
-  .env-trigger-btn[hidden] {
+  .composer-options-btn[hidden] {
     display: none;
   }
-  .env-trigger-btn:hover {
-    color: var(--fg);
-    border-color: var(--border);
+  @media (hover: hover) {
+    .composer-options-btn:hover:not(:disabled) {
+      color: var(--fg);
+      border-color: var(--border);
+    }
   }
-  .env-trigger-btn:focus-visible {
+  .composer-options-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .composer-options-btn:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
-  .env-trigger-btn[data-state="active"] {
+
+  .env-context-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    inline-size: 100%;
+    box-sizing: border-box;
+    padding: 0.3rem 0.55rem;
+    border: 0;
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 0.76rem;
+    line-height: 1.3;
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
+  }
+  .env-context-bar[hidden] {
+    display: none;
+  }
+  @media (hover: hover) {
+    .env-context-bar:hover:not(:disabled) {
+      color: var(--fg);
+    }
+  }
+  .env-context-bar:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .env-context-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    min-inline-size: 0;
+    flex: 1 1 0;
+  }
+  .env-context-label {
+    flex: 0 1 auto;
     color: var(--fg);
-  }
-  .env-trigger-btn[data-state="revoked"] {
-    background: var(--danger-bg);
-    color: var(--danger-fg);
-  }
-  .env-trigger-label {
+    font-weight: 550;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .env-dot {
+  .env-context-cwd {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    color: var(--fg-subtle);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.72rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .env-context-cwd[hidden] {
+    display: none;
+  }
+  .env-context-meta {
+    flex: none;
+    color: var(--fg-subtle);
+    font-size: 0.72rem;
+  }
+
+  .env-dot,
+  .env-popover-options :global(.env-dot) {
     flex-shrink: 0;
     width: 0.45rem;
     height: 0.45rem;
     border-radius: 999px;
     background: var(--fg-subtle);
   }
-  .env-dot[data-status="online"] {
+  .env-dot[data-status="online"],
+  .env-popover-options :global(.env-dot[data-status="online"]) {
     background: var(--success-fg);
   }
-  .env-dot[data-status="offline"] {
+  .env-dot[data-status="offline"],
+  .env-popover-options :global(.env-dot[data-status="offline"]) {
     background: var(--fg-subtle);
   }
-  .env-dot[data-status="revoked"] {
+  .env-dot[data-status="revoked"],
+  .env-popover-options :global(.env-dot[data-status="revoked"]) {
     background: var(--danger-fg);
   }
-  .env-dot[data-status="none"] {
+  .env-dot[data-status="none"],
+  .env-popover-options :global(.env-dot[data-status="none"]) {
     background: transparent;
     border: 1.5px solid var(--fg-subtle);
     box-sizing: border-box;
   }
 
-  .env-popover {
+  .composer-options-popover {
+    box-sizing: border-box;
     inline-size: min(21rem, calc(100dvw - 1.5rem));
-    padding: 0.65rem;
+    max-block-size: min(26rem, calc(100dvh - 5rem));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.7rem;
     border: 1px solid var(--border);
     border-radius: 0.75rem;
     background: var(--surface);
@@ -3156,17 +3194,42 @@ import "@/client/markdown/prose.css";
     font-size: 0.84rem;
   }
   @supports (position-area: block-start) {
-    .env-popover {
-      position-anchor: --env-picker-anchor;
+    .composer-options-popover {
+      position-anchor: --composer-options-anchor;
       inset: auto;
       margin: 0;
-      margin-block-end: 0.4rem;
+      margin-block-end: 0.45rem;
       position-area: block-start span-inline-end;
       position-try-fallbacks:
-        flip-block,
         flip-inline,
+        flip-block,
         flip-block flip-inline;
     }
+    @media (max-width: 38rem) {
+      .composer-options-popover {
+        margin-inline: 0.75rem;
+        position-area: block-start span-all;
+        justify-self: center;
+        position-try-fallbacks: flip-block;
+      }
+    }
+  }
+  @supports not (position-area: block-start) {
+    .composer-options-popover {
+      position: fixed;
+      inset: auto 0.75rem max(0.75rem, env(safe-area-inset-bottom, 0px)) 0.75rem;
+      inline-size: auto;
+      max-inline-size: 22rem;
+      margin-inline: auto;
+    }
+  }
+  .options-section[hidden] {
+    display: none;
+  }
+  .options-section:not([hidden]) ~ .options-section:not([hidden]) {
+    margin-block-start: 0.7rem;
+    padding-block-start: 0.7rem;
+    border-block-start: 1px solid var(--border);
   }
   .env-popover-head {
     display: flex;
@@ -3288,5 +3351,20 @@ import "@/client/markdown/prose.css";
     margin: 0.25rem 0 0;
     color: var(--fg-subtle);
     font-size: 0.75rem;
+  }
+
+  @container composer (inline-size < 28rem) {
+    .composer-actions,
+    .composer-controls,
+    .composer-submit {
+      gap: 0.4rem;
+    }
+    .composer-btn-label {
+      display: none;
+    }
+    .send-btn,
+    .stop-btn {
+      padding: 0;
+    }
   }
 </style>
