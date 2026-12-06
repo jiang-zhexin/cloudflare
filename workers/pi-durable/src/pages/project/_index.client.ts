@@ -59,12 +59,44 @@ import {
 } from "@/client/session-state.ts";
 import { renderConversationTree } from "@/client/tree-view.ts";
 import {
+  MAX_ENTRY_PAGE,
   MAX_PROMPT_IMAGES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
   type ConversationSummary,
   type ProjectEnvGrantSummary,
   type ThinkingLevel,
 } from "@/shared/protocol.ts";
+
+const AUTO_LOAD_TOP_THRESHOLD_PX = 240;
+const AUTO_LOAD_ERROR_COOLDOWN_MS = 3000;
+const MAX_TREE_JUMP_PAGES = 30;
+
+function scrollIntoViewAsync(
+  element: HTMLElement,
+  options: ScrollIntoViewOptions,
+  scroller: HTMLElement,
+): Promise<void> {
+  const result: unknown = element.scrollIntoView(options);
+  if (result instanceof Promise) {
+    return result as Promise<void>;
+  }
+  return new Promise<void>((resolve) => {
+    let timeoutId = 0;
+    const finish = () => {
+      window.clearTimeout(timeoutId);
+      scroller.removeEventListener("scrollend", finish);
+      scroller.removeEventListener("scroll", onScroll);
+      resolve();
+    };
+    const onScroll = () => {
+      window.clearTimeout(timeoutId);
+      timeoutId = window.setTimeout(finish, 100);
+    };
+    scroller.addEventListener("scrollend", finish, { once: true });
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    timeoutId = window.setTimeout(finish, 100);
+  });
+}
 
 function toolStatusLabel(status: ToolCallStatus): string {
   switch (status) {
@@ -131,6 +163,13 @@ class ProjectChat extends HTMLElement {
   #markdownRenderers = new Map<string, MarkdownStreamRenderer>();
   #thinkingRenderers = new Map<string, MarkdownStreamRenderer>();
   #viewportResizeObserver: ResizeObserver | null = null;
+  #topSentinelObserver: IntersectionObserver | null = null;
+  #topSentinelVisible = false;
+  #autoLoadRafId: number | null = null;
+  #wasLoadingOlder = false;
+  #olderLoadBlockedUntil = 0;
+  #olderLoadRequireScroll = false;
+  #programmaticScrolling = false;
   #lastViewportHeight = 0;
   #stickToBottom = false;
   #lastConversationId: number | null = null;
@@ -169,6 +208,9 @@ class ProjectChat extends HTMLElement {
   #localRuntimeError: string | null = null;
   #dragDepth = 0;
   #scrollTargetEntryId: number | null = null;
+  #scrollTargetConversationId: number | null = null;
+  #scrollTargetPageCount = 0;
+  #scrollFlashToken = 0;
   #scrollAnchorEntryId: number | null = null;
   #scrollAnchorOffsetTop: number | null = null;
   #branchPopoverTrigger: HTMLButtonElement | null = null;
@@ -239,6 +281,9 @@ class ProjectChat extends HTMLElement {
   }
   get #loadOlderWrap() {
     return this.querySelector<HTMLElement>("[data-load-older-wrap]");
+  }
+  get #loadOlderStatus() {
+    return this.querySelector<HTMLElement>("[data-load-older-status]");
   }
   get #emptyState() {
     return this.querySelector<HTMLElement>("[data-empty-state]");
@@ -390,6 +435,12 @@ class ProjectChat extends HTMLElement {
     this.#session?.disconnect();
     this.#viewportResizeObserver?.disconnect();
     this.#viewportResizeObserver = null;
+    this.#topSentinelObserver?.disconnect();
+    this.#topSentinelObserver = null;
+    if (this.#autoLoadRafId !== null) {
+      window.cancelAnimationFrame(this.#autoLoadRafId);
+      this.#autoLoadRafId = null;
+    }
     this.#controller = new AbortController();
     const { signal } = this.#controller;
 
@@ -403,6 +454,14 @@ class ProjectChat extends HTMLElement {
           if (Math.abs(viewport.clientHeight - this.#lastViewportHeight) > 1) return;
           this.#stickToBottom =
             viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96;
+          if (viewport.scrollTop > AUTO_LOAD_TOP_THRESHOLD_PX) {
+            this.#olderLoadRequireScroll = false;
+          } else {
+            if (this.#olderLoadRequireScroll && Date.now() >= this.#olderLoadBlockedUntil) {
+              this.#olderLoadRequireScroll = false;
+            }
+            this.#maybeAutoLoadOlder();
+          }
         },
         { signal, passive: true },
       );
@@ -422,6 +481,25 @@ class ProjectChat extends HTMLElement {
         });
         observer.observe(viewport);
         this.#viewportResizeObserver = observer;
+      }
+      const sentinel = this.#loadOlderWrap;
+      if (sentinel && typeof IntersectionObserver !== "undefined") {
+        const sentinelObserver = new IntersectionObserver(
+          (entries) => {
+            const intersecting = entries.some((entry) => entry.isIntersecting);
+            this.#topSentinelVisible = intersecting;
+            if (intersecting) {
+              this.#maybeAutoLoadOlder();
+            }
+          },
+          {
+            root: viewport,
+            rootMargin: `${AUTO_LOAD_TOP_THRESHOLD_PX}px 0px 0px 0px`,
+            threshold: 0,
+          },
+        );
+        sentinelObserver.observe(sentinel);
+        this.#topSentinelObserver = sentinelObserver;
       }
     }
 
@@ -651,6 +729,15 @@ class ProjectChat extends HTMLElement {
     this.#session = null;
     this.#viewportResizeObserver?.disconnect();
     this.#viewportResizeObserver = null;
+    this.#topSentinelObserver?.disconnect();
+    this.#topSentinelObserver = null;
+    if (this.#autoLoadRafId !== null) {
+      window.cancelAnimationFrame(this.#autoLoadRafId);
+      this.#autoLoadRafId = null;
+    }
+    this.#clearScrollTarget();
+    this.#scrollFlashToken++;
+    this.#programmaticScrolling = false;
     const page = this.closest<HTMLElement>(".chat-page");
     page?.style.removeProperty("--vv-height");
     page?.style.removeProperty("--vv-offset-top");
@@ -836,6 +923,10 @@ class ProjectChat extends HTMLElement {
   #openConversation(conversationId: number) {
     if (!this.#session) return;
     this.#setPendingForkEdit(null);
+    if (this.#scrollTargetConversationId !== conversationId) {
+      this.#clearScrollTarget();
+      this.#scrollFlashToken++;
+    }
     const currentTarget =
       this.#session.state.pendingConversationId ?? this.#session.state.activeConversationId;
     if (currentTarget === conversationId) return;
@@ -848,6 +939,8 @@ class ProjectChat extends HTMLElement {
   #startDraft() {
     if (!this.#session) return;
     this.#setPendingForkEdit(null);
+    this.#clearScrollTarget();
+    this.#scrollFlashToken++;
     if (this.#treeOpen) this.#setTreeOpen(false);
     this.#draftModel = undefined;
     this.#pendingModel = undefined;
@@ -1063,8 +1156,19 @@ class ProjectChat extends HTMLElement {
       this.#previewThinkingLevel = undefined;
       this.#sliderDragging = false;
       this.#localRuntimeError = null;
+      this.#wasLoadingOlder = false;
+      this.#olderLoadBlockedUntil = 0;
+      this.#olderLoadRequireScroll = false;
+      this.#topSentinelVisible = false;
       if (state.activeConversationId !== null) {
         this.#draftThinkingLevel = undefined;
+      }
+      if (
+        this.#scrollTargetConversationId !== null &&
+        state.activeConversationId !== null &&
+        this.#scrollTargetConversationId !== state.activeConversationId
+      ) {
+        this.#clearScrollTarget();
       }
     }
 
@@ -1215,16 +1319,19 @@ class ProjectChat extends HTMLElement {
     if (this.#stopBtn) this.#stopBtn.hidden = !busy;
     this.#syncComposerImageState(isLoadingConversation);
 
-    if (this.#loadOlderWrap) {
-      this.#loadOlderWrap.hidden = !state.hasOlder;
-      const loadBtn = this.#loadOlderWrap.querySelector<HTMLButtonElement>("button");
-      if (loadBtn) {
-        loadBtn.disabled = state.loadingOlder;
-        loadBtn.textContent = state.loadingOlder ? "加载中…" : "加载更早消息";
-      }
+    const olderLoadJustFailed =
+      !switched && this.#wasLoadingOlder && !state.loadingOlder && state.error !== null;
+    if (olderLoadJustFailed) {
+      this.#olderLoadBlockedUntil = Date.now() + AUTO_LOAD_ERROR_COOLDOWN_MS;
+      this.#olderLoadRequireScroll = true;
+      this.#clearScrollTarget();
+    } else if (!switched && this.#wasLoadingOlder && !state.loadingOlder && state.error === null) {
+      this.#olderLoadBlockedUntil = 0;
+      this.#olderLoadRequireScroll = false;
     }
+    this.#wasLoadingOlder = state.loadingOlder;
 
-    this.#renderMessages(items, switched, isLoadingConversation);
+    this.#renderMessages(items, switched, isLoadingConversation, state);
 
     const runJustEnded = this.#lastWasBusy && !busy;
     this.#lastWasBusy = busy;
@@ -1336,6 +1443,7 @@ class ProjectChat extends HTMLElement {
     items: readonly ChatMessageItem[],
     forceScrollBottom: boolean,
     isLoadingConversation: boolean,
+    state: SessionSnapshotState,
   ) {
     const list = this.#messageList;
     const template = this.#messageTemplate;
@@ -1354,6 +1462,26 @@ class ProjectChat extends HTMLElement {
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96);
     this.#stickToBottom = nearBottom;
 
+    const nextKeys = new Set(items.map((item) => item.key));
+    let anchorNode: HTMLLIElement | null = null;
+    let prevAnchorOffsetTop = 0;
+    const prevScrollTop = viewport.scrollTop;
+    if (!forceScrollBottom && this.#scrollAnchorEntryId === null && !nearBottom) {
+      const survivingNodes = new Set<HTMLLIElement>();
+      for (const [key, node] of this.#messageNodes) {
+        if (nextKeys.has(key)) survivingNodes.add(node);
+      }
+      for (const child of list.children) {
+        if (child instanceof HTMLLIElement && survivingNodes.has(child)) {
+          anchorNode = child;
+          prevAnchorOffsetTop = child.offsetTop;
+          break;
+        }
+      }
+    }
+
+    this.#syncLoadOlderIndicator(state);
+
     this.#branchGroupsByEntryId.clear();
     this.#messageTextByEntryId.clear();
     this.#messageImagesByEntryId.clear();
@@ -1371,7 +1499,6 @@ class ProjectChat extends HTMLElement {
       list.replaceChildren();
     }
 
-    const nextKeys = new Set(items.map((item) => item.key));
     for (const [key, node] of this.#messageNodes) {
       if (!nextKeys.has(key)) {
         node.remove();
@@ -1557,6 +1684,9 @@ class ProjectChat extends HTMLElement {
       previousNode = li;
     }
 
+    let scrolledToTarget = false;
+    let shouldContinueTreeJump = false;
+
     if (this.#scrollAnchorEntryId !== null) {
       const anchorId = this.#scrollAnchorEntryId;
       const targetEl = list.querySelector<HTMLElement>(`li[data-entry-id="${anchorId}"]`);
@@ -1566,19 +1696,210 @@ class ProjectChat extends HTMLElement {
         this.#scrollAnchorEntryId = null;
         this.#scrollAnchorOffsetTop = null;
       }
-    } else if (this.#scrollTargetEntryId !== null) {
+    } else if (
+      this.#scrollTargetEntryId !== null &&
+      !isLoadingConversation &&
+      (this.#scrollTargetConversationId === null ||
+        state.activeConversationId === this.#scrollTargetConversationId)
+    ) {
       const targetId = this.#scrollTargetEntryId;
       const targetEl = list.querySelector<HTMLElement>(`li[data-entry-id="${targetId}"]`);
       if (targetEl) {
-        this.#scrollTargetEntryId = null;
-        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        targetEl.classList.remove("is-flash");
-        void targetEl.offsetWidth;
-        targetEl.classList.add("is-flash");
+        this.#clearScrollTarget();
+        this.#syncLoadOlderIndicator(state);
+        scrolledToTarget = true;
+        void this.#scrollToAndFlash(targetEl);
+      } else if (this.#canPageForScrollTarget(state, targetId)) {
+        shouldContinueTreeJump = true;
+      } else {
+        const nearestEl = this.#findNearestEntryElement(list, targetId);
+        this.#clearScrollTarget();
+        this.#syncLoadOlderIndicator(state);
+        if (nearestEl) {
+          scrolledToTarget = true;
+          void this.#scrollToAndFlash(nearestEl);
+        } else if (forceScrollBottom) {
+          viewport.scrollTop = viewport.scrollHeight;
+        }
       }
     } else if (nearBottom) {
       viewport.scrollTop = viewport.scrollHeight;
     }
+
+    if (
+      !scrolledToTarget &&
+      !nearBottom &&
+      this.#scrollAnchorEntryId === null &&
+      anchorNode !== null &&
+      anchorNode.isConnected
+    ) {
+      const delta = anchorNode.offsetTop - prevAnchorOffsetTop;
+      if (delta !== 0) {
+        viewport.scrollTop = Math.max(0, prevScrollTop + delta);
+      }
+    }
+
+    if (
+      !isLoadingConversation &&
+      state.hasOlder &&
+      !state.loadingOlder &&
+      (shouldContinueTreeJump ||
+        this.#topSentinelVisible ||
+        viewport.scrollTop <= AUTO_LOAD_TOP_THRESHOLD_PX)
+    ) {
+      this.#scheduleAutoLoadCheck();
+    }
+  }
+
+  #clearScrollTarget() {
+    this.#scrollTargetEntryId = null;
+    this.#scrollTargetConversationId = null;
+    this.#scrollTargetPageCount = 0;
+  }
+
+  #canPageForScrollTarget(state: SessionSnapshotState, targetEntryId: number): boolean {
+    if (!state.hasOlder) return false;
+    if (this.#scrollTargetPageCount >= MAX_TREE_JUMP_PAGES) return false;
+    return state.oldestLoadedId === null || targetEntryId < state.oldestLoadedId;
+  }
+
+  #isSearchingScrollTarget(state: SessionSnapshotState): boolean {
+    if (this.#scrollTargetEntryId === null) return false;
+    if (
+      this.#scrollTargetConversationId !== null &&
+      state.activeConversationId !== this.#scrollTargetConversationId
+    ) {
+      return false;
+    }
+    return this.#canPageForScrollTarget(state, this.#scrollTargetEntryId);
+  }
+
+  #syncLoadOlderIndicator(state: SessionSnapshotState) {
+    const wrap = this.#loadOlderWrap;
+    if (!wrap) return;
+    wrap.hidden = !state.hasOlder;
+    const status = this.#loadOlderStatus;
+    if (!status) return;
+    const searchingTarget = this.#isSearchingScrollTarget(state);
+    status.hidden = !(state.loadingOlder || searchingTarget);
+    status.textContent = searchingTarget ? "正在定位历史消息…" : "正在加载更早消息…";
+  }
+
+  #findNearestEntryElement(list: HTMLElement, targetEntryId: number): HTMLElement | null {
+    let bestEl: HTMLElement | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const child of list.children) {
+      if (!(child instanceof HTMLElement)) continue;
+      const rawId = child.dataset.entryId;
+      if (!rawId) continue;
+      const entryId = Number(rawId);
+      if (!Number.isSafeInteger(entryId)) continue;
+      const score =
+        entryId >= targetEntryId ? entryId - targetEntryId : targetEntryId - entryId + 1_000_000;
+      if (score < bestScore) {
+        bestScore = score;
+        bestEl = child;
+      }
+    }
+    return bestEl;
+  }
+
+  async #scrollToAndFlash(targetEl: HTMLElement) {
+    const viewport = this.#viewport;
+    if (!viewport) return;
+    const token = ++this.#scrollFlashToken;
+    this.#programmaticScrolling = true;
+    try {
+      await scrollIntoViewAsync(targetEl, { behavior: "smooth", block: "center" }, viewport);
+    } finally {
+      if (token === this.#scrollFlashToken) {
+        this.#programmaticScrolling = false;
+      }
+    }
+    if (token !== this.#scrollFlashToken || !targetEl.isConnected) return;
+    targetEl.classList.remove("is-flash");
+    void targetEl.offsetWidth;
+    targetEl.classList.add("is-flash");
+    if (viewport.scrollTop <= AUTO_LOAD_TOP_THRESHOLD_PX) {
+      this.#scheduleAutoLoadCheck();
+    }
+  }
+
+  #scheduleAutoLoadCheck() {
+    if (this.#autoLoadRafId !== null) return;
+    this.#autoLoadRafId = window.requestAnimationFrame(() => {
+      this.#autoLoadRafId = null;
+      this.#maybeAutoLoadOlder();
+    });
+  }
+
+  #stepScrollTarget(): boolean {
+    if (!this.#session || this.#scrollTargetEntryId === null) return false;
+    const state = this.#session.state;
+    if (state.connection !== "connected") return false;
+    if (
+      state.pendingConversationId !== null &&
+      state.pendingConversationId !== state.activeConversationId
+    ) {
+      return false;
+    }
+    if (
+      this.#scrollTargetConversationId !== null &&
+      state.activeConversationId !== this.#scrollTargetConversationId
+    ) {
+      return false;
+    }
+    const list = this.#messageList;
+    if (!list) return false;
+    const targetId = this.#scrollTargetEntryId;
+    const targetEl = list.querySelector<HTMLElement>(`li[data-entry-id="${targetId}"]`);
+    if (targetEl) {
+      this.#clearScrollTarget();
+      this.#syncLoadOlderIndicator(state);
+      void this.#scrollToAndFlash(targetEl);
+      return true;
+    }
+    if (!this.#canPageForScrollTarget(state, targetId)) {
+      const nearestEl = this.#findNearestEntryElement(list, targetId);
+      this.#clearScrollTarget();
+      this.#syncLoadOlderIndicator(state);
+      if (nearestEl) {
+        void this.#scrollToAndFlash(nearestEl);
+      }
+      return true;
+    }
+    if (state.loadingOlder) {
+      this.#syncLoadOlderIndicator(state);
+      return true;
+    }
+    if (this.#session.loadOlderEntries(MAX_ENTRY_PAGE)) {
+      this.#scrollTargetPageCount++;
+      return true;
+    }
+    return false;
+  }
+
+  #maybeAutoLoadOlder() {
+    if (!this.#session) return;
+    const state = this.#session.state;
+    if (state.connection !== "connected") return;
+    if (state.activeConversationId === null) return;
+    if (
+      state.pendingConversationId !== null &&
+      state.pendingConversationId !== state.activeConversationId
+    ) {
+      return;
+    }
+    if (this.#scrollTargetEntryId !== null) {
+      if (this.#stepScrollTarget()) return;
+    }
+    if (this.#programmaticScrolling) return;
+    if (!state.hasOlder || state.loadingOlder) return;
+    if (this.#olderLoadRequireScroll || Date.now() < this.#olderLoadBlockedUntil) return;
+    const viewport = this.#viewport;
+    if (!viewport || viewport.clientHeight === 0) return;
+    if (viewport.scrollTop > AUTO_LOAD_TOP_THRESHOLD_PX) return;
+    this.#session.loadOlderEntries();
   }
 
   #syncThinkingSlider(
@@ -2844,18 +3165,15 @@ class ProjectChat extends HTMLElement {
         if (!Number.isSafeInteger(branchId) || branchId <= 0) return;
         if (Number.isSafeInteger(entryId) && entryId > 0) {
           this.#scrollTargetEntryId = entryId;
+          this.#scrollTargetConversationId = branchId;
+          this.#scrollTargetPageCount = 0;
+          this.#olderLoadBlockedUntil = 0;
+          this.#olderLoadRequireScroll = false;
+        } else {
+          this.#clearScrollTarget();
         }
         if (this.#session.state.activeConversationId === branchId) {
-          const targetEl = this.#messageList?.querySelector<HTMLElement>(
-            `li[data-entry-id="${entryId}"]`,
-          );
-          if (targetEl) {
-            this.#scrollTargetEntryId = null;
-            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-            targetEl.classList.remove("is-flash");
-            void targetEl.offsetWidth;
-            targetEl.classList.add("is-flash");
-          }
+          this.#stepScrollTarget();
         } else {
           this.#openConversation(branchId);
         }
@@ -2933,9 +3251,6 @@ class ProjectChat extends HTMLElement {
         this.#deleteDialog.showPopover();
         break;
       }
-      case "load-older":
-        this.#session.loadOlderEntries();
-        break;
       case "abort-run":
         this.#session.abort();
         break;

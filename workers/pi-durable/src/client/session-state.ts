@@ -1055,11 +1055,16 @@ export function applyServerEvent(
         for (const item of event.page.items) merged.set(item.id, item);
         for (const item of state.olderEntries) merged.set(item.id, item);
         const ordered = [...merged.values()].toSorted((a, b) => a.id - b.id);
+        const nextOldestLoadedId = ordered[0]?.id ?? state.oldestLoadedId;
+        const madeProgress =
+          event.page.items.length > 0 &&
+          (state.oldestLoadedId === null ||
+            (nextOldestLoadedId !== null && nextOldestLoadedId < state.oldestLoadedId));
         return {
           ...state,
           olderEntries: ordered,
-          oldestLoadedId: ordered[0]?.id ?? state.oldestLoadedId,
-          hasOlder: event.page.next !== undefined,
+          oldestLoadedId: nextOldestLoadedId,
+          hasOlder: event.page.next !== undefined && madeProgress,
           loadingOlder: false,
           error: null,
         };

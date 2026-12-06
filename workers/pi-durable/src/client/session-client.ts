@@ -2,6 +2,7 @@ import type { ModelRef } from "@earendil-works/pi-durable";
 
 import {
   DEFAULT_INITIAL_WINDOW_ENTRIES,
+  MAX_ENTRY_PAGE,
   type ClientCommand,
   type PromptImageInput,
   type ServerEvent,
@@ -362,23 +363,36 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
-  loadOlderEntries(): void {
+  loadOlderEntries(limit: number = HISTORY_PAGE_SIZE): boolean {
     const conversationId = this.#state.activeConversationId;
-    if (conversationId === null || this.#state.loadingOlder || !this.#state.hasOlder) return;
+    if (
+      conversationId === null ||
+      this.#state.loadingOlder ||
+      !this.#state.hasOlder ||
+      this.#socket?.readyState !== WebSocket.OPEN
+    ) {
+      return false;
+    }
     const beforeId = this.#state.oldestLoadedId ?? this.#state.view?.entries[0]?.id;
     if (beforeId === undefined || beforeId <= 1) {
       this.#setState({ ...this.#state, hasOlder: false });
-      return;
+      return false;
     }
+    const clampedLimit = Math.max(1, Math.min(MAX_ENTRY_PAGE, Math.trunc(limit)));
     this.#setState({ ...this.#state, loadingOlder: true });
-    this.#send({
+    const sent = this.#send({
       type: "conversation.entries",
       requestId: crypto.randomUUID(),
       conversationId,
       maxEntryId: beforeId - 1,
       order: "descending",
-      limit: HISTORY_PAGE_SIZE,
+      limit: clampedLimit,
     });
+    if (!sent) {
+      this.#setState({ ...this.#state, loadingOlder: false });
+      return false;
+    }
+    return true;
   }
 
   #wsUrl(): string {
