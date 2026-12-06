@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import { clampThinkingLevel, type Models } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Models, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   configure,
@@ -19,6 +19,7 @@ import { CODING_TOOLS_EXTENSION_NAME, createProjectCodingToolsExtension } from "
 
 export interface ProjectAgentSettings {
   readonly defaultModel?: ModelRef;
+  readonly defaultThinkingLevel?: ModelThinkingLevel;
   readonly systemPrompt?: string;
   /** When omitted or empty, all models from authorized providers are enabled. When non-empty, only listed models are allowed. */
   readonly enabledModels?: readonly ModelRef[];
@@ -110,8 +111,11 @@ export function createChatHarnessOptions(options: {
         defaultModel === undefined
           ? undefined
           : options.models.getModel(defaultModel.provider, defaultModel.modelId);
+      const requestedThinking = settings.defaultThinkingLevel ?? "off";
       const thinkingLevel =
-        resolvedDefault === undefined ? "off" : clampThinkingLevel(resolvedDefault, "off");
+        resolvedDefault === undefined
+          ? requestedThinking
+          : clampThinkingLevel(resolvedDefault, requestedThinking);
       return configure(tx, conversation.id, {
         ...(defaultModel === undefined ? {} : { model: defaultModel }),
         thinkingLevel,

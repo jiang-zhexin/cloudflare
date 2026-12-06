@@ -4,6 +4,7 @@ import { logger } from "hono/logger";
 import { prettyJSON } from "hono/pretty-json";
 import * as v from "valibot";
 
+import { thinkingLevelSchema } from "../shared/protocol.ts";
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
 import clearUserMcpServerOAuth from "../sql/clear_user_mcp_server_oauth.sql";
@@ -157,6 +158,7 @@ const builtinToolsPatchSchema = v.pipe(
 
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
+  defaultThinkingLevel: v.optional(v.nullable(thinkingLevelSchema)),
   systemPrompt: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(20_000)))),
   enabledModels: v.optional(v.nullable(v.pipe(v.array(modelRefSchema), v.maxLength(2000)))),
   builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),

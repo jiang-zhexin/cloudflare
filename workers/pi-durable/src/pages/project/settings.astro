@@ -4,6 +4,7 @@ import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
+import { THINKING_LEVELS } from "@/shared/protocol.ts";
 ---
 
 <Layout title="项目设置 · Zhexin Cloud">
@@ -16,7 +17,7 @@ import Layout from "@/layouts/Layout.astro";
       </p>
       <h1 data-page-title>项目设置</h1>
       <p class="intro">
-        配置项目的默认模型、可用模型范围、System Prompt、模型凭证、内置工具、MCP
+        配置项目的默认模型、默认思考等级、可用模型范围、System Prompt、模型凭证、内置工具、MCP
         授权、执行环境与协作成员。
       </p>
       <noscript>请启用 JavaScript 以管理项目设置。</noscript>
@@ -66,10 +67,69 @@ import Layout from "@/layouts/Layout.astro";
             <div class="card-head">
               <div>
                 <h2>可用模型</h2>
-                <p>启用或禁用本项目对话中可选择的模型。</p>
+                <p>配置新对话默认思考等级，以及启用或禁用本项目对话中可选择的模型。</p>
               </div>
               <span class="badge neutral scope-badge" data-models-scope-badge></span>
             </div>
+
+            <form
+              class="default-thinking-form"
+              data-default-thinking-form
+              aria-labelledby="default-thinking-label"
+            >
+              <div
+                class="field thinking-control"
+                data-default-thinking-control
+                data-thinking-level="off"
+                data-thinking-active="false"
+              >
+                <div class="default-thinking-controls">
+                  <div class="thinking-slider-col">
+                    <div class="thinking-head">
+                      <label id="default-thinking-label" for="default-thinking-slider">
+                        新对话默认思考等级
+                      </label>
+                      <output
+                        class="thinking-value"
+                        for="default-thinking-slider"
+                        data-default-thinking-value
+                      >
+                        off
+                      </output>
+                    </div>
+                    <div class="thinking-slider-wrap">
+                      <input
+                        id="default-thinking-slider"
+                        name="defaultThinkingLevel"
+                        type="range"
+                        class="thinking-slider"
+                        data-default-thinking-slider
+                        min="0"
+                        max={String(THINKING_LEVELS.length - 1)}
+                        step="1"
+                        value="0"
+                        aria-valuetext="默认思考等级：off"
+                        aria-describedby="default-thinking-hint"
+                      />
+                      <div class="thinking-ticks" data-default-thinking-ticks aria-hidden="true">
+                        {THINKING_LEVELS.map((level) => (
+                          <span class="thinking-tick" data-level={level} />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="default-thinking-actions">
+                    <span class="inline-status" data-default-thinking-status role="status"></span>
+                    <button type="submit" class="primary" data-default-thinking-save disabled>
+                      保存
+                    </button>
+                  </div>
+                </div>
+                <p id="default-thinking-hint" class="field-hint" data-default-thinking-hint>
+                  默认思考等级。
+                </p>
+              </div>
+            </form>
 
             <p class="section-status" data-models-empty-state hidden>
               暂未授权任何模型凭证，请先在下方
@@ -967,7 +1027,7 @@ import Layout from "@/layouts/Layout.astro";
     font-weight: 550;
     color: var(--fg-muted);
   }
-  input:not([type="checkbox"], [type="radio"]),
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
   select,
   textarea {
     box-sizing: border-box;
@@ -983,7 +1043,7 @@ import Layout from "@/layouts/Layout.astro";
   textarea {
     resize: vertical;
   }
-  input:not([type="checkbox"], [type="radio"]):focus-visible,
+  input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
   select:focus-visible,
   textarea:focus-visible {
     border-color: var(--ring);
@@ -1011,6 +1071,209 @@ import Layout from "@/layouts/Layout.astro";
   .scope-badge {
     flex: none;
     white-space: nowrap;
+  }
+  .default-thinking-form {
+    margin-block-start: 0.9rem;
+  }
+  .default-thinking-controls {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
+  }
+  .thinking-slider-col {
+    flex: 1 1 14rem;
+    max-inline-size: 20rem;
+    display: grid;
+    gap: 0.25rem;
+  }
+  .thinking-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .default-thinking-actions {
+    margin-inline-start: auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    padding-block-end: 0.05rem;
+  }
+  .thinking-slider-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    inline-size: 100%;
+    --slider-thumb-size: 0.95rem;
+  }
+  .thinking-slider {
+    --slider-track-size: 0.3rem;
+    --slider-thumb-size: 0.95rem;
+    --slider-track-radius: 999px;
+    --slider-thumb-radius: 50%;
+    --slider-track-color: var(--slider-track);
+    --slider-fill-color: var(--accent);
+    --slider-thumb-color: var(--accent);
+    --slider-direction: to right;
+
+    --attr-min: attr(min type(<number>), 0);
+    --attr-max: attr(max type(<number>), 6);
+    --control-value: attr(value type(<number>), 0);
+    --slider-progress: calc(
+      progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%
+    );
+
+    appearance: none;
+    inline-size: 100%;
+    block-size: 1.65rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .thinking-slider-wrap,
+    .thinking-slider {
+      --slider-thumb-size: 1.1rem;
+    }
+    .thinking-slider {
+      block-size: 2rem;
+    }
+  }
+  .thinking-slider:dir(rtl) {
+    --slider-direction: to left;
+  }
+  .thinking-control[data-thinking-active="false"] .thinking-slider {
+    --slider-fill-color: var(--slider-track-color);
+    --slider-thumb-color: var(--fg-muted);
+  }
+  @supports not (opacity: progress(1, 0, 100)) {
+    .thinking-slider {
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) / max(1, var(--attr-max) - var(--attr-min)) * 100%
+      );
+    }
+  }
+  .thinking-slider:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .thinking-slider:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 0.35rem;
+  }
+
+  /* WebKit/Blink range styling (must stay separate from Firefox pseudo-elements). */
+  .thinking-slider::-webkit-slider-runnable-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: linear-gradient(
+      var(--slider-direction),
+      var(--slider-fill-color) var(--slider-progress),
+      var(--slider-track-color) var(--slider-progress)
+    );
+  }
+  .thinking-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+    border: 0;
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+    box-shadow: 0 0 0 2px var(--surface);
+    transition: transform 120ms ease;
+  }
+  .thinking-slider:not(:disabled):hover::-webkit-slider-thumb {
+    transform: scale(1.12);
+  }
+  .thinking-slider:not(:disabled):active::-webkit-slider-thumb {
+    transform: scale(1.18);
+  }
+
+  /* Firefox range styling. */
+  .thinking-slider::-moz-range-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-track-color);
+  }
+  .thinking-slider::-moz-range-progress {
+    block-size: var(--slider-track-size);
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-fill-color);
+  }
+  .thinking-slider::-moz-range-thumb {
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    border: 0;
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+    box-shadow: 0 0 0 2px var(--surface);
+    transition: transform 120ms ease;
+  }
+  .thinking-slider:not(:disabled):hover::-moz-range-thumb {
+    transform: scale(1.12);
+  }
+  .thinking-slider:not(:disabled):active::-moz-range-thumb {
+    transform: scale(1.18);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .thinking-slider::-webkit-slider-thumb {
+      transition: none;
+    }
+    .thinking-slider::-moz-range-thumb {
+      transition: none;
+    }
+  }
+
+  .thinking-ticks {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-inline: calc(var(--slider-thumb-size) / 2 - 2px);
+    margin-block-start: -0.1rem;
+    margin-block-end: 0.1rem;
+    pointer-events: none;
+  }
+  .thinking-tick {
+    inline-size: 4px;
+    block-size: 4px;
+    border-radius: 50%;
+    background: var(--border-strong);
+    transition:
+      background-color var(--control-transition, 0s),
+      transform 120ms ease;
+  }
+  .thinking-tick.is-filled {
+    background: var(--accent-fg);
+  }
+  .thinking-tick.is-current {
+    transform: scale(1.35);
+  }
+  .thinking-value {
+    flex: none;
+    font-size: 0.78rem;
+    font-weight: 550;
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    transition: color var(--control-transition, 0s);
+  }
+  .thinking-control[data-thinking-active="true"] .thinking-value {
+    color: var(--accent-fg);
+    font-weight: 600;
   }
   .models-panel {
     margin-block-start: 0.9rem;

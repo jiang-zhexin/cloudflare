@@ -38,6 +38,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   DEFAULT_INITIAL_WINDOW_ENTRIES,
   InvalidClientCommand,
+  isThinkingLevel,
   MAX_CLIENT_FRAME_CHARACTERS,
   MAX_WINDOW_ENTRIES,
   parseClientCommand,
@@ -48,6 +49,7 @@ import {
   type ProjectEnvGrantSummary,
   type PromptImageInput,
   type ServerEvent,
+  type ThinkingLevel,
 } from "../shared/protocol.ts";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
@@ -133,6 +135,7 @@ type WSMessage = string | ArrayBuffer;
 
 export interface ProjectSettingsSnapshot {
   readonly defaultModel?: ModelRef;
+  readonly defaultThinkingLevel?: ThinkingLevel;
   readonly systemPrompt?: string;
   readonly enabledModels?: readonly ModelRef[];
   readonly builtinTools: Readonly<Record<BuiltinToolId, BuiltinToolConfig>>;
@@ -141,6 +144,7 @@ export interface ProjectSettingsSnapshot {
 
 export interface ProjectSettingsPatch {
   readonly defaultModel?: ModelRef | null | undefined;
+  readonly defaultThinkingLevel?: ThinkingLevel | null | undefined;
   readonly systemPrompt?: string | null | undefined;
   readonly enabledModels?: readonly ModelRef[] | null | undefined;
   readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
@@ -418,8 +422,19 @@ export class Session extends DurableObject<Env> {
       settingsChanged = true;
     }
 
+    let cleanedDefaultThinkingLevel = settings?.defaultThinkingLevel;
+    if (cleanedDefaultThinkingLevel !== undefined) {
+      if (!isThinkingLevel(cleanedDefaultThinkingLevel) || cleanedDefaultThinkingLevel === "off") {
+        cleanedDefaultThinkingLevel = undefined;
+        settingsChanged = true;
+      }
+    }
+
     const normalizedSettings: ProjectAgentSettings = {
       ...(cleanedDefaultModel === undefined ? {} : { defaultModel: cleanedDefaultModel }),
+      ...(cleanedDefaultThinkingLevel === undefined
+        ? {}
+        : { defaultThinkingLevel: cleanedDefaultThinkingLevel }),
       ...(settings?.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt }),
       ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
       ...(cleanedBuiltinTools === undefined ? {} : { builtinTools: cleanedBuiltinTools }),
@@ -601,6 +616,9 @@ export class Session extends DurableObject<Env> {
           ...(this.#settings.defaultModel === undefined
             ? {}
             : { defaultModel: this.#settings.defaultModel }),
+          ...(this.#settings.defaultThinkingLevel === undefined
+            ? {}
+            : { defaultThinkingLevel: this.#settings.defaultThinkingLevel }),
           ...(this.#settings.systemPrompt === undefined
             ? {}
             : { systemPrompt: this.#settings.systemPrompt }),
@@ -624,6 +642,9 @@ export class Session extends DurableObject<Env> {
       ...(this.#settings.defaultModel === undefined
         ? {}
         : { defaultModel: this.#settings.defaultModel }),
+      ...(this.#settings.defaultThinkingLevel === undefined
+        ? {}
+        : { defaultThinkingLevel: this.#settings.defaultThinkingLevel }),
       ...(this.#settings.systemPrompt === undefined
         ? {}
         : { systemPrompt: this.#settings.systemPrompt }),
@@ -686,6 +707,20 @@ export class Session extends DurableObject<Env> {
       nextDefaultModel = undefined;
     }
 
+    let nextDefaultThinkingLevel = this.#settings.defaultThinkingLevel;
+    let defaultThinkingChanged = false;
+    if (patch.defaultThinkingLevel !== undefined) {
+      if (patch.defaultThinkingLevel === null || patch.defaultThinkingLevel === "off") {
+        nextDefaultThinkingLevel = undefined;
+      } else {
+        if (!isThinkingLevel(patch.defaultThinkingLevel)) {
+          throw new Error(`无效的默认思考等级：${String(patch.defaultThinkingLevel)}`);
+        }
+        nextDefaultThinkingLevel = patch.defaultThinkingLevel;
+      }
+      defaultThinkingChanged = true;
+    }
+
     let nextSystemPrompt = this.#settings.systemPrompt;
     if (patch.systemPrompt !== undefined) {
       if (patch.systemPrompt === null || patch.systemPrompt.trim().length === 0) {
@@ -744,6 +779,9 @@ export class Session extends DurableObject<Env> {
 
     const nextSettings: ProjectAgentSettings = {
       ...(nextDefaultModel === undefined ? {} : { defaultModel: nextDefaultModel }),
+      ...(nextDefaultThinkingLevel === undefined
+        ? {}
+        : { defaultThinkingLevel: nextDefaultThinkingLevel }),
       ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
       ...(nextEnabledModels === undefined ? {} : { enabledModels: nextEnabledModels }),
       ...(nextBuiltinTools === undefined ? {} : { builtinTools: nextBuiltinTools }),
@@ -755,7 +793,7 @@ export class Session extends DurableObject<Env> {
     if (builtinToolsChanged) {
       this.#syncBuiltinExtensions();
     }
-    if (defaultEnvChanged) {
+    if (defaultEnvChanged || defaultThinkingChanged) {
       await this.#broadcastSessionSnapshot();
     }
 
@@ -767,7 +805,14 @@ export class Session extends DurableObject<Env> {
         if (root === undefined) return;
         const agent = await tx.doc(AgentDoc, root.id);
         if (agent.model === undefined) {
-          await configure(tx, root.id, { model: nextDefaultModel });
+          const clampedThinking = this.#clampThinkingLevelForModel(
+            nextDefaultModel,
+            agent.thinkingLevel ?? nextDefaultThinkingLevel ?? "off",
+          );
+          await configure(tx, root.id, {
+            model: nextDefaultModel,
+            thinkingLevel: clampedThinking,
+          });
         }
       }, BACKGROUND_CONTEXT);
     }
@@ -1086,7 +1131,7 @@ export class Session extends DurableObject<Env> {
         ) {
           const clampedThinking = this.#clampThinkingLevelForModel(
             effectiveModel,
-            input.thinkingLevel ?? "off",
+            input.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
           );
           await configure(tx, conv.id, {
             ...(input.model === undefined ? {} : { model: input.model }),
@@ -1640,7 +1685,7 @@ export class Session extends DurableObject<Env> {
           const agent = await tx.doc(AgentDoc, id);
           const nextThinkingLevel = this.#clampThinkingLevelForModel(
             command.model,
-            agent.thinkingLevel ?? "off",
+            agent.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
           );
           await configure(tx, id, { model: command.model, thinkingLevel: nextThinkingLevel });
         }, BACKGROUND_CONTEXT);
@@ -1784,6 +1829,7 @@ export class Session extends DurableObject<Env> {
       conversations,
       envGrants,
       ...(defaultEnvGrantId === undefined ? {} : { defaultEnvGrantId }),
+      defaultThinkingLevel: this.#settings.defaultThinkingLevel ?? "off",
     };
   }
 

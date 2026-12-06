@@ -20,15 +20,18 @@ import {
 } from "@/client/config.ts";
 import {
   buildEnabledModelSet,
+  clampThinkingLevelForLevels,
   decodeModelKey,
   encodeModelKey,
   findCatalogModel,
   formatContextWindow,
   getBoundProjectProviders,
+  getModelThinkingLevels,
   isModelEnabledInSet,
   resolveDefaultProjectModel,
   type ProviderModelItem,
 } from "@/client/models.ts";
+import { THINKING_LEVELS, type ThinkingLevel } from "@/shared/protocol.ts";
 
 type ModelStatusFilter = "all" | "enabled" | "disabled";
 
@@ -59,6 +62,9 @@ class ProjectSettings extends HTMLElement {
   #modelsStatusFilter: ModelStatusFilter = "all";
   #savingModels = false;
   #modelsStatusNotice = "";
+  #draftDefaultThinkingLevel: ThinkingLevel = "off";
+  #savingDefaultThinking = false;
+  #defaultThinkingStatusNotice = "";
   #draftBuiltinTools = new Map<string, BuiltinToolConfig>();
   #savingBuiltinTools = false;
   #builtinToolsStatusNotice = "";
@@ -95,6 +101,30 @@ class ProjectSettings extends HTMLElement {
   }
   get #modelsScopeBadge() {
     return this.querySelector<HTMLElement>("[data-models-scope-badge]");
+  }
+  get #defaultThinkingForm() {
+    return this.querySelector<HTMLFormElement>("[data-default-thinking-form]");
+  }
+  get #defaultThinkingControl() {
+    return this.querySelector<HTMLElement>("[data-default-thinking-control]");
+  }
+  get #defaultThinkingSlider() {
+    return this.querySelector<HTMLInputElement>("[data-default-thinking-slider]");
+  }
+  get #defaultThinkingValue() {
+    return this.querySelector<HTMLOutputElement>("[data-default-thinking-value]");
+  }
+  get #defaultThinkingTicks() {
+    return this.querySelector<HTMLElement>("[data-default-thinking-ticks]");
+  }
+  get #defaultThinkingSaveBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-default-thinking-save]");
+  }
+  get #defaultThinkingStatus() {
+    return this.querySelector<HTMLElement>("[data-default-thinking-status]");
+  }
+  get #defaultThinkingHint() {
+    return this.querySelector<HTMLElement>("[data-default-thinking-hint]");
   }
   get #modelsEmptyState() {
     return this.querySelector<HTMLElement>("[data-models-empty-state]");
@@ -352,6 +382,17 @@ class ProjectSettings extends HTMLElement {
       (event) => void this.#onSaveEditEnvGrant(event),
       { signal },
     );
+    this.#defaultThinkingForm?.addEventListener(
+      "submit",
+      (event) => void this.#onSaveDefaultThinking(event),
+      { signal },
+    );
+    this.#defaultThinkingSlider?.addEventListener("input", () => this.#onDefaultThinkingInput(), {
+      signal,
+    });
+    this.#defaultThinkingSlider?.addEventListener("change", () => this.#onDefaultThinkingInput(), {
+      signal,
+    });
     this.#defaultEnvSelect?.addEventListener("change", () => void this.#onChangeDefaultEnv(), {
       signal,
     });
@@ -680,6 +721,7 @@ class ProjectSettings extends HTMLElement {
       this.#userMcpServers = mcpRes.servers;
       this.#userEnvHosts = envHostsRes.hosts;
       this.#resetModelsDraftFromDetail();
+      this.#resetDefaultThinkingFromDetail();
       this.#resetBuiltinToolsDraftFromDetail();
 
       this.#renderAll(signal);
@@ -855,6 +897,7 @@ class ProjectSettings extends HTMLElement {
         this.#modelsScopeBadge.textContent = "未授权凭证";
         this.#modelsScopeBadge.className = "badge neutral scope-badge";
       }
+      this.#renderDefaultThinkingLevel();
       return;
     }
 
@@ -862,6 +905,7 @@ class ProjectSettings extends HTMLElement {
     this.#renderModelsStatusTabs();
     this.#renderModelsList();
     this.#syncModelsSummaryAndFooter();
+    this.#renderDefaultThinkingLevel();
   }
 
   #renderModelsProviderTabs(boundProviders: readonly ProviderCatalogItem[]) {
@@ -1304,6 +1348,7 @@ class ProjectSettings extends HTMLElement {
       const modelLabel = catalogEntry?.model.name ?? modelId;
       this.#modelsStatusNotice = `已将「${modelLabel}」设为默认模型。`;
       this.#renderModelsList();
+      this.#renderDefaultThinkingLevel();
     } catch (error) {
       if (error instanceof UnauthorizedError) return;
       this.#modelsStatusNotice =
@@ -1329,6 +1374,7 @@ class ProjectSettings extends HTMLElement {
       this.#detail = { ...this.#detail, settings };
       this.#modelsStatusNotice = "已取消默认模型，将自动使用字母序首个可用模型。";
       this.#renderModelsList();
+      this.#renderDefaultThinkingLevel();
     } catch (error) {
       if (error instanceof UnauthorizedError) return;
       this.#modelsStatusNotice =
@@ -1337,6 +1383,139 @@ class ProjectSettings extends HTMLElement {
     } finally {
       this.#savingModels = false;
       this.#syncModelsSummaryAndFooter();
+    }
+  }
+
+  #resetDefaultThinkingFromDetail() {
+    this.#draftDefaultThinkingLevel = this.#detail?.settings.defaultThinkingLevel ?? "off";
+    this.#defaultThinkingStatusNotice = "";
+  }
+
+  #isDefaultThinkingDirty(): boolean {
+    const saved = this.#detail?.settings.defaultThinkingLevel ?? "off";
+    return this.#draftDefaultThinkingLevel !== saved;
+  }
+
+  #renderDefaultThinkingLevel() {
+    const control = this.#defaultThinkingControl;
+    const slider = this.#defaultThinkingSlider;
+    const output = this.#defaultThinkingValue;
+    const ticks = this.#defaultThinkingTicks;
+    const saveBtn = this.#defaultThinkingSaveBtn;
+    const status = this.#defaultThinkingStatus;
+    const hint = this.#defaultThinkingHint;
+    if (!slider) return;
+
+    const maxIndex = THINKING_LEVELS.length - 1;
+    const activeIndex = Math.max(0, THINKING_LEVELS.indexOf(this.#draftDefaultThinkingLevel));
+    const level = THINKING_LEVELS[activeIndex] ?? "off";
+
+    slider.min = "0";
+    slider.max = String(maxIndex);
+    slider.step = "1";
+    slider.value = String(activeIndex);
+    slider.disabled = !this.#isOwner || this.#savingDefaultThinking;
+    slider.style.setProperty("--attr-min", "0");
+    slider.style.setProperty("--attr-max", String(maxIndex));
+    slider.style.setProperty("--control-value", String(activeIndex));
+    slider.setAttribute("aria-valuetext", `默认思考等级：${level}`);
+
+    if (output && output.textContent !== level) {
+      output.textContent = level;
+    }
+    if (control) {
+      control.dataset.thinkingLevel = level;
+      control.dataset.thinkingActive = level === "off" ? "false" : "true";
+    }
+    if (ticks) {
+      const children = ticks.children;
+      for (let i = 0; i < children.length; i += 1) {
+        const dot = children[i];
+        if (!(dot instanceof HTMLElement)) continue;
+        dot.classList.toggle("is-filled", level !== "off" && i <= activeIndex);
+        dot.classList.toggle("is-current", i === activeIndex);
+      }
+    }
+
+    const dirty = this.#isDefaultThinkingDirty();
+    if (saveBtn) {
+      saveBtn.disabled = !this.#isOwner || this.#savingDefaultThinking || !dirty;
+    }
+
+    if (status) {
+      if (this.#savingDefaultThinking) {
+        status.textContent = "保存中…";
+      } else if (this.#defaultThinkingStatusNotice) {
+        status.textContent = this.#defaultThinkingStatusNotice;
+      } else if (dirty) {
+        status.textContent = "有未保存的更改。";
+      } else {
+        status.textContent = "";
+      }
+    }
+
+    if (hint) {
+      const resolvedDefault = resolveDefaultProjectModel(this.#providers, this.#detail);
+      if (resolvedDefault) {
+        const supported = getModelThinkingLevels(this.#providers, resolvedDefault.model);
+        const effective = clampThinkingLevelForLevels(supported, this.#draftDefaultThinkingLevel);
+        if (effective !== this.#draftDefaultThinkingLevel) {
+          const catalogEntry = findCatalogModel(
+            this.#providers,
+            resolvedDefault.model.provider,
+            resolvedDefault.model.modelId,
+          );
+          const modelName = catalogEntry?.model.name ?? resolvedDefault.model.modelId;
+          const onlyOff = supported.length === 1 && supported[0] === "off";
+          hint.textContent = onlyOff
+            ? `当前模型（${modelName}）不支持思考模式，新对话将自动使用 off；切换至推理模型时仍会应用 ${this.#draftDefaultThinkingLevel}。`
+            : `当前模型（${modelName}）不支持 ${this.#draftDefaultThinkingLevel}，新对话将自动调整为 ${effective}。`;
+        } else {
+          hint.textContent = "默认思考等级。";
+        }
+      } else {
+        hint.textContent = "默认思考等级。";
+      }
+    }
+  }
+
+  #onDefaultThinkingInput() {
+    if (!this.#isOwner || !this.#defaultThinkingSlider) return;
+    const index = Math.min(
+      THINKING_LEVELS.length - 1,
+      Math.max(0, Number(this.#defaultThinkingSlider.value) || 0),
+    );
+    const level = THINKING_LEVELS[index] ?? "off";
+    this.#draftDefaultThinkingLevel = level;
+    this.#defaultThinkingStatusNotice = "";
+    this.#renderDefaultThinkingLevel();
+  }
+
+  async #onSaveDefaultThinking(event: SubmitEvent) {
+    event.preventDefault();
+    if (!this.#isOwner || this.#savingDefaultThinking || !this.#isDefaultThinkingDirty()) return;
+
+    this.#savingDefaultThinking = true;
+    this.#defaultThinkingStatusNotice = "";
+    this.#renderDefaultThinkingLevel();
+
+    try {
+      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+        defaultThinkingLevel:
+          this.#draftDefaultThinkingLevel === "off" ? null : this.#draftDefaultThinkingLevel,
+      });
+      if (this.#detail) {
+        this.#detail = { ...this.#detail, settings };
+      }
+      this.#resetDefaultThinkingFromDetail();
+      this.#defaultThinkingStatusNotice = "已保存。";
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      this.#defaultThinkingStatusNotice =
+        error instanceof ApiError ? error.message : "保存默认思考等级失败，请重试。";
+    } finally {
+      this.#savingDefaultThinking = false;
+      this.#renderDefaultThinkingLevel();
     }
   }
 

@@ -31,6 +31,10 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+export function isThinkingLevel(value: unknown): value is ThinkingLevel {
+  return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
+}
+
 const positiveInt = v.pipe(
   v.number(),
   v.integer(),
@@ -49,7 +53,7 @@ const modelRefSchema = v.object({
 });
 const envGrantIdSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128));
 const envCwdSchema = v.pipe(v.string(), v.trim(), v.maxLength(1024));
-const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
+export const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 
 export const promptImageSchema = v.object({
   mimeType: v.picklist(SUPPORTED_PROMPT_IMAGE_MIME_TYPES),
@@ -322,6 +326,7 @@ export type ServerEvent =
       readonly conversations: readonly ConversationSummary[];
       readonly envGrants: readonly ProjectEnvGrantSummary[];
       readonly defaultEnvGrantId?: string;
+      readonly defaultThinkingLevel: ThinkingLevel;
     }
   | {
       readonly type: "conversation.view";

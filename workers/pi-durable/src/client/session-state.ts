@@ -27,6 +27,7 @@ import {
   type ProjectEnvGrantSummary,
   type PromptImageMimeType,
   type ServerEvent,
+  type ThinkingLevel,
 } from "@/shared/protocol.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
@@ -131,6 +132,7 @@ export interface SessionSnapshotState {
   readonly conversations: readonly ConversationSummary[];
   readonly envGrants: readonly ProjectEnvGrantSummary[];
   readonly defaultEnvGrantId: string | undefined;
+  readonly defaultThinkingLevel: ThinkingLevel | undefined;
   readonly activeConversationId: number | null;
   readonly pendingConversationId: number | null;
   readonly view: ConversationView | null;
@@ -151,6 +153,7 @@ export function createInitialSessionState(
     conversations: [],
     envGrants: [],
     defaultEnvGrantId: undefined,
+    defaultThinkingLevel: undefined,
     activeConversationId: null,
     pendingConversationId: initialConversationId,
     view: null,
@@ -915,6 +918,7 @@ export function applyServerEvent(
         conversations: event.conversations,
         envGrants: event.envGrants,
         defaultEnvGrantId: event.defaultEnvGrantId,
+        defaultThinkingLevel: event.defaultThinkingLevel,
       };
 
     case "conversation.view": {

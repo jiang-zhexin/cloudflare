@@ -1216,7 +1216,7 @@ class ProjectChat extends HTMLElement {
     }
     const baseThinkingLevel: ThinkingLevel =
       effectiveConversationId === null
-        ? (this.#draftThinkingLevel ?? "off")
+        ? (this.#draftThinkingLevel ?? this.#resolveDefaultThinkingLevel(state))
         : (this.#pendingThinkingLevel ?? serverThinkingLevel);
     const clampedThinkingLevel = clampThinkingLevelForLevels(
       supportedThinkingLevels,
@@ -2716,7 +2716,7 @@ class ProjectChat extends HTMLElement {
     const draftThinkingLevel = isDraft
       ? clampThinkingLevelForLevels(
           getModelThinkingLevels(this.#providers, draftModel),
-          this.#draftThinkingLevel ?? "off",
+          this.#draftThinkingLevel ?? this.#resolveDefaultThinkingLevel(this.#session.state),
         )
       : undefined;
 
@@ -3291,6 +3291,12 @@ class ProjectChat extends HTMLElement {
       ...(item.os ? { os: item.os } : {}),
       ...(item.arch ? { arch: item.arch } : {}),
     }));
+  }
+
+  #resolveDefaultThinkingLevel(state: SessionSnapshotState): ThinkingLevel {
+    return (
+      state.defaultThinkingLevel ?? this.#projectDetail?.settings.defaultThinkingLevel ?? "off"
+    );
   }
 
   #resolveDefaultEnvGrantId(state: SessionSnapshotState): string | undefined {
