@@ -1,4 +1,24 @@
-import type { CredentialStore, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  ApiStreamOptions,
+  ClassifierApi,
+  ClassifierContext,
+  ClassifierModel,
+  ClassifierOptions,
+  CredentialStore,
+  DeferredCancelOptions,
+  DeferredFetchOptions,
+  DeferredHandle,
+  FetchFunction,
+  ImageApi,
+  ImageModel,
+  ImagesContext,
+  ImagesOptions,
+  Model,
+  ModelThinkingLevel,
+  SimpleStreamOptions,
+  TranscriptContext,
+} from "@earendil-works/pi-ai";
 import {
   createModels,
   getSupportedThinkingLevels,
@@ -11,16 +31,90 @@ import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 
-import { OPENAI_PROVIDER_ID, workersOpenAIChatGPTOAuth } from "./openai-chatgpt-oauth.ts";
+import { createWorkersOpenAIChatGPTOAuth, OPENAI_PROVIDER_ID } from "./openai-chatgpt-oauth.ts";
 
-function workersOpenAIProvider(): Provider {
+function workersOpenAIProvider(fetchImpl?: FetchFunction): Provider {
   const base = openaiProvider();
   return {
     ...base,
     auth: {
       ...base.auth,
-      oauth: workersOpenAIChatGPTOAuth,
+      oauth: createWorkersOpenAIChatGPTOAuth(fetchImpl),
     },
+  };
+}
+
+function withDefaultFetch(provider: Provider, fetchImpl: FetchFunction): Provider {
+  return {
+    ...provider,
+    stream<T extends Api>(
+      model: Model<T>,
+      context: TranscriptContext,
+      options?: ApiStreamOptions<T>,
+    ) {
+      return provider.stream(model, context, {
+        ...options,
+        fetch: options?.fetch ?? fetchImpl,
+      } as ApiStreamOptions<T>);
+    },
+    streamSimple(model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) {
+      return provider.streamSimple(model, context, {
+        ...options,
+        fetch: options?.fetch ?? fetchImpl,
+      });
+    },
+    ...(provider.fetchDeferred === undefined
+      ? {}
+      : {
+          fetchDeferred(model: Model<Api>, handle: DeferredHandle, options?: DeferredFetchOptions) {
+            return provider.fetchDeferred!(model, handle, {
+              ...options,
+              fetch: options?.fetch ?? fetchImpl,
+            });
+          },
+        }),
+    ...(provider.cancelDeferred === undefined
+      ? {}
+      : {
+          cancelDeferred(
+            model: Model<Api>,
+            handle: DeferredHandle,
+            options?: DeferredCancelOptions,
+          ) {
+            return provider.cancelDeferred!(model, handle, {
+              ...options,
+              fetch: options?.fetch ?? fetchImpl,
+            });
+          },
+        }),
+    ...(provider.generateImages === undefined
+      ? {}
+      : {
+          generateImages(
+            model: ImageModel<ImageApi>,
+            context: ImagesContext,
+            options?: ImagesOptions,
+          ) {
+            return provider.generateImages!(model, context, {
+              ...options,
+              fetch: options?.fetch ?? fetchImpl,
+            });
+          },
+        }),
+    ...(provider.classify === undefined
+      ? {}
+      : {
+          classify(
+            model: ClassifierModel<ClassifierApi>,
+            context: ClassifierContext,
+            options?: ClassifierOptions,
+          ) {
+            return provider.classify!(model, context, {
+              ...options,
+              fetch: options?.fetch ?? fetchImpl,
+            });
+          },
+        }),
   };
 }
 
@@ -68,10 +162,20 @@ export function getProviderAuthTypes(providerId: string): readonly ProviderAuthT
   return types;
 }
 
-export function createProjectModels(credentials: CredentialStore): MutableModels {
+export function createProjectModels(
+  credentials: CredentialStore,
+  fetchImpl?: FetchFunction,
+): MutableModels {
   const models = createModels({ credentials });
-  for (const factory of providerFactories) {
-    models.setProvider(factory() as Provider);
+  const providers: Provider[] = [
+    workersOpenAIProvider(fetchImpl),
+    anthropicProvider() as Provider,
+    googleProvider() as Provider,
+    deepseekProvider() as Provider,
+    openrouterProvider() as Provider,
+  ];
+  for (const provider of providers) {
+    models.setProvider(fetchImpl === undefined ? provider : withDefaultFetch(provider, fetchImpl));
   }
   return models;
 }

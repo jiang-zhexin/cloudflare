@@ -1,4 +1,4 @@
-import type { OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import type { FetchFunction, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 
 export const OPENAI_PROVIDER_ID = "openai" as const;
 
@@ -215,8 +215,9 @@ async function requestToken(
   body: URLSearchParams,
   operation: "exchange" | "refresh",
   signal?: AbortSignal,
+  fetchImpl: FetchFunction = globalThis.fetch,
 ): Promise<Record<string, unknown>> {
-  const response = await fetch(TOKEN_URL, {
+  const response = await fetchImpl(TOKEN_URL, {
     method: "POST",
     headers: {
       accept: "application/json",
@@ -301,6 +302,7 @@ export async function exchangeOpenAIChatGPTAuthorizationCode(input: {
 export async function refreshOpenAIChatGPTToken(
   credential: OAuthCredential,
   signal?: AbortSignal,
+  fetchImpl: FetchFunction = globalThis.fetch,
 ): Promise<OpenAIChatGPTOAuthCredential> {
   const clientId = typeof credential.clientId === "string" ? credential.clientId.trim() : "";
   if (clientId.length === 0) {
@@ -316,6 +318,7 @@ export async function refreshOpenAIChatGPTToken(
     }),
     "refresh",
     signal,
+    fetchImpl,
   );
 
   const existingAccountId =
@@ -335,19 +338,25 @@ export async function refreshOpenAIChatGPTToken(
  * Uses OpenAI's official Responses API (https://api.openai.com/v1) and avoids pi-ai's
  * dynamic Node.js callback server loader.
  */
-export const workersOpenAIChatGPTOAuth: OAuthAuth = {
-  name: "OpenAI (ChatGPT subscription)",
-  isSubscription: true,
-  loginLabel: "Sign in with ChatGPT",
-  login() {
-    return Promise.reject(
-      new Error("Sign in with ChatGPT login is managed via the workspace HTTP endpoints"),
-    );
-  },
-  refresh(credential, signal) {
-    return refreshOpenAIChatGPTToken(credential, signal);
-  },
-  async toAuth(credential) {
-    return { apiKey: credential.access };
-  },
-};
+export function createWorkersOpenAIChatGPTOAuth(
+  fetchImpl: FetchFunction = globalThis.fetch,
+): OAuthAuth {
+  return {
+    name: "OpenAI (ChatGPT subscription)",
+    isSubscription: true,
+    loginLabel: "Sign in with ChatGPT",
+    login() {
+      return Promise.reject(
+        new Error("Sign in with ChatGPT login is managed via the workspace HTTP endpoints"),
+      );
+    },
+    refresh(credential, signal) {
+      return refreshOpenAIChatGPTToken(credential, signal, fetchImpl);
+    },
+    async toAuth(credential) {
+      return { apiKey: credential.access };
+    },
+  };
+}
+
+export const workersOpenAIChatGPTOAuth: OAuthAuth = createWorkersOpenAIChatGPTOAuth();

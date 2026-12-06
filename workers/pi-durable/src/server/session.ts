@@ -1,5 +1,10 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ImageContent, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
+import type {
+  FetchFunction,
+  ImageContent,
+  ModelThinkingLevel,
+  TextContent,
+} from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
@@ -214,6 +219,15 @@ const TREE_ENTRY_SCAN_PAGE = 200;
 const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
 const RELAY_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
+interface PendingCleanFetch {
+  readonly input: Parameters<FetchFunction>[0];
+  readonly init: Parameters<FetchFunction>[1];
+  readonly signal: AbortSignal | undefined;
+  readonly resolve: (response: Promise<Response>) => void;
+  readonly reject: (reason?: unknown) => void;
+  readonly cleanup: () => void;
+}
+
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
   #models!: MutableModels;
@@ -229,11 +243,65 @@ export class Session extends DurableObject<Env> {
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
   #pendingPrompts: PendingPromptEntry[] = [];
+  readonly #pendingCleanFetches: PendingCleanFetch[] = [];
   #needsResume = false;
   #pendingPromptDrain: Promise<void> = Promise.resolve();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   #alarmWrites: Promise<void> = Promise.resolve();
+
+  /**
+   * Dispatch outbound AI provider / OAuth fetches from the synchronous head of `alarm()`.
+   * In workerd, any inbound browser event (WebSocket message/close, fetch, RPC) replaces
+   * the DO's active `IoContext` with that eyeball request's geo context; routing each
+   * outbound fetch through a fresh alarm tick ensures `globalThis.fetch` always executes
+   * inside a non-eyeball alarm context before any `await`.
+   */
+  readonly #cleanFetch: FetchFunction = ((
+    input: Parameters<FetchFunction>[0],
+    init?: Parameters<FetchFunction>[1],
+  ): Promise<Response> => {
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    if (signal?.aborted) {
+      return Promise.reject(
+        signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
+      );
+    }
+
+    return new Promise<Response>((resolve, reject) => {
+      const onAbort = () => {
+        const index = this.#pendingCleanFetches.indexOf(entry);
+        if (index !== -1) {
+          this.#pendingCleanFetches.splice(index, 1);
+        }
+        reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+      };
+
+      const entry: PendingCleanFetch = {
+        input,
+        init,
+        signal,
+        resolve,
+        reject,
+        cleanup: () => {
+          signal?.removeEventListener("abort", onAbort);
+        },
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#pendingCleanFetches.push(entry);
+
+      const wake: Wake = this.#harness ? this.#harness.wake() : { active: false };
+      void this.#arm(wake).catch((error) => {
+        const index = this.#pendingCleanFetches.indexOf(entry);
+        if (index !== -1) {
+          this.#pendingCleanFetches.splice(index, 1);
+          entry.cleanup();
+          reject(error);
+        }
+      });
+    });
+  }) as FetchFunction;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -258,7 +326,7 @@ export class Session extends DurableObject<Env> {
     this.#pendingPrompts = Array.isArray(pendingPrompts) ? [...pendingPrompts] : [];
 
     const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
-    this.#models = createProjectModels(credentials);
+    this.#models = createProjectModels(credentials, this.#cleanFetch);
 
     let settingsChanged = false;
     let cleanedEnabledModels = settings?.enabledModels;
@@ -677,6 +745,7 @@ export class Session extends DurableObject<Env> {
   async destroy(): Promise<void> {
     this.#pendingPrompts = [];
     this.#needsResume = false;
+    this.#rejectPendingCleanFetches(new Error("Project session destroyed"));
     for (const socket of this.#connections()) {
       await this.#stopView(socket);
       try {
@@ -734,6 +803,16 @@ export class Session extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    // Synchronously dispatch queued outbound fetches BEFORE any `await` so
+    // `globalThis.fetch` always captures this alarm's clean non-eyeball IoContext.
+    const hadPendingFetches = this.#flushPendingCleanFetches();
+    const wake = this.#harness.wake();
+    const wakeDue = wake.at !== undefined && wake.at <= Date.now();
+    if (hadPendingFetches && this.#pendingPrompts.length === 0 && !this.#needsResume && !wakeDue) {
+      await this.#arm(wake);
+      return;
+    }
+
     await this.#drainPendingPrompts();
     this.#needsResume = false;
     await this.#arm({ ...this.#harness.wake(), active: true });
@@ -1811,9 +1890,45 @@ export class Session extends DurableObject<Env> {
     return run;
   }
 
+  #flushPendingCleanFetches(): boolean {
+    if (this.#pendingCleanFetches.length === 0) return false;
+    const batch = this.#pendingCleanFetches.splice(0);
+    for (const entry of batch) {
+      entry.cleanup();
+      if (entry.signal?.aborted) {
+        entry.reject(
+          entry.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
+        );
+        continue;
+      }
+      try {
+        entry.resolve(
+          entry.init === undefined
+            ? globalThis.fetch(entry.input)
+            : globalThis.fetch(entry.input, entry.init),
+        );
+      } catch (error) {
+        entry.reject(error);
+      }
+    }
+    return true;
+  }
+
+  #rejectPendingCleanFetches(error: Error): void {
+    const batch = this.#pendingCleanFetches.splice(0);
+    for (const entry of batch) {
+      entry.cleanup();
+      entry.reject(error);
+    }
+  }
+
   #arm(wake: Wake): Promise<void> {
     const write = this.#alarmWrites.then(async () => {
-      if (this.#pendingPrompts.length > 0 || this.#needsResume) {
+      if (
+        this.#pendingCleanFetches.length > 0 ||
+        this.#pendingPrompts.length > 0 ||
+        this.#needsResume
+      ) {
         await this.ctx.storage.setAlarm(Date.now());
         return;
       }
