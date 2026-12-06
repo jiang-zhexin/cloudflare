@@ -23,6 +23,7 @@ import {
   isSupportedPromptImageMimeType,
   type ConversationSummary,
   type ConversationTreeSnapshot,
+  type ProjectEnvGrantSummary,
   type PromptImageInput,
   type ServerEvent,
 } from "@/shared/protocol.ts";
@@ -116,6 +117,8 @@ export interface ChatMessageItem {
 export interface SessionSnapshotState {
   readonly connection: ConnectionStatus;
   readonly conversations: readonly ConversationSummary[];
+  readonly envGrants: readonly ProjectEnvGrantSummary[];
+  readonly defaultEnvGrantId: string | undefined;
   readonly activeConversationId: number | null;
   readonly pendingConversationId: number | null;
   readonly view: ConversationView | null;
@@ -134,6 +137,8 @@ export function createInitialSessionState(
   return {
     connection: "connecting",
     conversations: [],
+    envGrants: [],
+    defaultEnvGrantId: undefined,
     activeConversationId: null,
     pendingConversationId: initialConversationId,
     view: null,
@@ -838,6 +843,8 @@ export function applyServerEvent(
       return {
         ...state,
         conversations: event.conversations,
+        envGrants: event.envGrants,
+        defaultEnvGrantId: event.defaultEnvGrantId,
       };
 
     case "conversation.view": {

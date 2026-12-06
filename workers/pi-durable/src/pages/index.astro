@@ -2,6 +2,8 @@
 import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
+
+import "@/client/markdown/prose.css";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
 ---
@@ -29,7 +31,7 @@ import Layout from "@/layouts/Layout.astro";
         Pi Durable Workspace
       </p>
       <h1>工作台</h1>
-      <p class="intro">管理你的 AI 对话项目、模型凭证和远程 MCP 服务器。</p>
+      <p class="intro">管理你的 AI 对话项目、模型凭证、远程 MCP 服务器和执行机器。</p>
       <noscript>请启用 JavaScript 以使用工作台。</noscript>
 
       <p class="global-status" data-global-status role="status">
@@ -41,6 +43,7 @@ import Layout from "@/layouts/Layout.astro";
           <a href="#projects">我的项目</a>
           <a href="#credentials">模型凭证</a>
           <a href="#mcp">MCP 服务器</a>
+          <a href="#machines">执行机器</a>
         </nav>
 
         <div class="cards">
@@ -174,6 +177,52 @@ import Layout from "@/layouts/Layout.astro";
                     aria-haspopup="menu"
                     aria-expanded="false"
                     aria-label="MCP 服务器操作"
+                  >
+                    <EllipsisIcon width={16} height={16} aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            </template>
+          </section>
+
+          <section class="card" id="machines">
+            <div class="card-head">
+              <div>
+                <h2>执行机器</h2>
+                <p>通过 pi-env agent 连接你自己的电脑或服务器，可在多个项目中按需授权。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                data-action="open-enroll-env-host"
+                aria-label="连接执行机器"
+                title="连接执行机器"
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p class="section-status" data-env-hosts-status role="status"></p>
+            <ul class="item-list" data-env-host-list></ul>
+
+            <template data-env-host-template>
+              <li class="row item env-host-item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <strong data-env-host-name></strong>
+                    <span class="badge env-status-badge" data-env-host-status></span>
+                    <span class="badge neutral" data-env-host-platform hidden></span>
+                  </div>
+                  <p data-env-host-meta></p>
+                </div>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-action="open-env-host-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-label="执行机器操作"
                   >
                     <EllipsisIcon width={16} height={16} aria-hidden="true" />
                   </button>
@@ -689,6 +738,147 @@ import Layout from "@/layouts/Layout.astro";
             </button>
           </div>
         </div>
+
+        <dialog
+          id="enroll-env-host-dialog"
+          popover="auto"
+          data-enroll-env-dialog
+          aria-labelledby="enroll-env-title"
+        >
+          <h1 id="enroll-env-title" class="dialog-title" data-enroll-env-title>
+            连接执行机器
+          </h1>
+          <div class="dialog-form">
+            <p class="field-hint env-enroll-hint">
+              在目标机器的终端中运行以下命令完成配对并启动后台服务：
+            </p>
+            <div class="md-prose env-cmd-prose">
+              <div class="md-code-block" data-lang="bash">
+                <div class="md-code-head">
+                  <span class="md-code-lang">bash</span>
+                  <button
+                    type="button"
+                    class="md-copy-btn"
+                    data-action="copy-enroll-env-cmd"
+                    data-enroll-env-copy
+                    aria-label="复制 bash 代码"
+                    disabled
+                  >
+                    复制
+                  </button>
+                </div>
+                <pre
+                  class="md-code-pre"
+                  role="region"
+                  aria-label="bash 代码块"
+                ><code data-md-code data-enroll-env-command>正在生成配对命令…</code></pre>
+              </div>
+            </div>
+            <p class="field-hint env-downloads-hint">
+              尚未安装 <code>pi-env</code>？
+              <a
+                class="env-download-link"
+                data-env-download-link
+                href="/downloads/pi-env/pi-env-linux-x64/pi-env"
+                download="pi-env"
+              >
+                下载客户端
+              </a>
+            </p>
+            <p class="field-hint env-enroll-hint" data-enroll-env-hint role="status"></p>
+            <p class="dialog-error" data-enroll-env-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                data-action="regenerate-enroll-env-cmd"
+                data-enroll-env-regenerate
+              >
+                重新生成
+              </button>
+              <button
+                type="button"
+                popovertarget="enroll-env-host-dialog"
+                popovertargetaction="hide"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </dialog>
+
+        <dialog
+          id="rename-env-host-dialog"
+          popover="auto"
+          data-rename-env-dialog
+          aria-labelledby="rename-env-title"
+        >
+          <h1 id="rename-env-title" class="dialog-title">
+            重命名执行机器
+          </h1>
+          <form class="dialog-form" data-rename-env-form>
+            <div class="field">
+              <label for="rename-env-name">机器名称</label>
+              <input id="rename-env-name" name="name" type="text" maxlength="100" required />
+            </div>
+            <p class="dialog-error" data-rename-env-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                popovertarget="rename-env-host-dialog"
+                popovertargetaction="hide"
+              >
+                取消
+              </button>
+              <button type="submit" class="primary">
+                保存名称
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="delete-env-host-dialog"
+          popover="auto"
+          data-delete-env-dialog
+          aria-labelledby="delete-env-title"
+        >
+          <h1 id="delete-env-title" class="dialog-title">
+            撤销并删除此执行机器？
+          </h1>
+          <p class="dialog-body" data-delete-env-copy></p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              popovertarget="delete-env-host-dialog"
+              popovertargetaction="hide"
+              autofocus
+            >
+              取消
+            </button>
+            <button type="button" class="danger-btn" data-action="confirm-delete-env-host">
+              确认撤销并删除
+            </button>
+          </div>
+        </dialog>
+
+        <div id="env-host-actions-menu" class="action-menu" popover="auto" data-env-host-menu>
+          <div
+            class="action-menu-list"
+            {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
+            aria-label="执行机器操作"
+          >
+            <button type="button" class="action-menu-item" data-action="rename-env-host">
+              重命名
+            </button>
+            <button type="button" class="action-menu-item" data-action="reenroll-env-host">
+              重新配对
+            </button>
+            <hr class="action-menu-sep" />
+            <button type="button" class="action-menu-item danger" data-action="delete-env-host">
+              撤销并删除
+            </button>
+          </div>
+        </div>
       </workspace-home>
     </main>
   </div>
@@ -1056,7 +1246,8 @@ import Layout from "@/layouts/Layout.astro";
   .item:first-child {
     margin-block-start: 0;
   }
-  .credential-item {
+  .credential-item,
+  .env-host-item {
     align-items: flex-start;
   }
   .mcp-item {
@@ -1536,6 +1727,72 @@ import Layout from "@/layouts/Layout.astro";
     justify-content: flex-end;
     gap: 0.5rem;
     margin-block-start: 0.5rem;
+  }
+
+  .env-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+  }
+  .env-status-badge::before {
+    content: "";
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 999px;
+    background: var(--fg-subtle);
+  }
+  .env-status-badge[data-online="true"] {
+    background: var(--success-bg);
+    color: var(--success-fg);
+  }
+  .env-status-badge[data-online="true"]::before {
+    background: var(--success-fg);
+  }
+  .env-cmd-prose {
+    min-inline-size: 0;
+  }
+  .env-cmd-prose .md-code-block {
+    margin-block: 0;
+  }
+  .env-cmd-prose button.md-copy-btn {
+    padding: 0.16rem 0.48rem;
+    border: 0;
+    border-radius: 0.32rem;
+    background: transparent;
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 0.74rem;
+  }
+  .env-cmd-prose button.md-copy-btn:not(:disabled):hover {
+    border: 0;
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .env-cmd-prose button.md-copy-btn[data-copied="true"] {
+    color: var(--accent-fg);
+  }
+  .env-cmd-prose button.md-copy-btn:focus-visible {
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .env-enroll-hint,
+  .env-downloads-hint {
+    margin: 0;
+  }
+  .env-download-link {
+    color: var(--accent-fg);
+    font-weight: 550;
+    text-decoration: none;
+  }
+  .env-download-link:hover {
+    text-decoration: underline;
+  }
+  .env-download-link:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 0.2rem;
   }
 
   @media (max-width: 42rem) {

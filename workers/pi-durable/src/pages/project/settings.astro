@@ -1,5 +1,6 @@
 ---
 import ArrowLeftIcon from "@/assets/icons/arrow-left.svg";
+import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
@@ -15,7 +16,8 @@ import Layout from "@/layouts/Layout.astro";
       </p>
       <h1 data-page-title>项目设置</h1>
       <p class="intro">
-        配置项目的默认模型、可用模型范围、System Prompt、模型凭证、内置工具、MCP 授权与协作成员。
+        配置项目的默认模型、可用模型范围、System Prompt、模型凭证、内置工具、MCP
+        授权、执行环境与协作成员。
       </p>
       <noscript>请启用 JavaScript 以管理项目设置。</noscript>
 
@@ -35,6 +37,7 @@ import Layout from "@/layouts/Layout.astro";
           <a href="#credentials">凭证授权</a>
           <a href="#builtin-tools">内置工具</a>
           <a href="#mcp">MCP 授权</a>
+          <a href="#env">执行环境</a>
           <a href="#members">协作成员</a>
           <a href="#danger">危险操作</a>
         </nav>
@@ -374,6 +377,67 @@ import Layout from "@/layouts/Layout.astro";
             </template>
           </section>
 
+          <section class="card" id="env">
+            <div class="card-head">
+              <div>
+                <h2>执行环境</h2>
+                <p>授权你名下的执行机器给本项目，供 AI 在对话中读写文件与执行命令。</p>
+              </div>
+              <button
+                type="button"
+                class="card-add-btn"
+                data-grant-env-trigger
+                popovertarget="grant-env-dialog"
+                aria-label="授权执行机器"
+                title="授权执行机器"
+              >
+                <PlusIcon width={20} height={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div class="env-default-row" data-env-default-row hidden>
+              <div class="field">
+                <label for="default-env-grant-select">新对话默认执行环境</label>
+                <div class="env-default-controls">
+                  <select id="default-env-grant-select" data-default-env-select></select>
+                  <span class="inline-status" data-default-env-status role="status"></span>
+                </div>
+                <p class="field-hint">
+                  新建空白对话时自动选中该环境；发送首条消息后该对话的执行环境将锁定。
+                </p>
+              </div>
+            </div>
+
+            <p class="section-status" data-env-grants-status role="status"></p>
+            <ul class="item-list" data-env-grants></ul>
+
+            <template data-env-grant-template>
+              <li class="row item env-grant-item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <strong data-env-alias></strong>
+                    <span class="badge env-status-badge" data-env-online></span>
+                    <span class="badge neutral" data-env-owner></span>
+                  </div>
+                  <p class="mcp-detail" data-env-detail></p>
+                </div>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-action="open-env-grant-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-label="执行环境操作"
+                    hidden
+                  >
+                    <EllipsisIcon width={16} height={16} aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            </template>
+          </section>
+
           <section class="card" id="members">
             <div class="card-head">
               <div>
@@ -587,6 +651,125 @@ import Layout from "@/layouts/Layout.astro";
             </div>
           </form>
         </dialog>
+
+        <dialog
+          id="grant-env-dialog"
+          popover="auto"
+          data-grant-env-dialog
+          aria-labelledby="grant-env-title"
+        >
+          <h1 id="grant-env-title" class="dialog-title">
+            授权执行机器
+          </h1>
+          <form class="dialog-form" data-grant-env-form>
+            <div class="field" data-grant-env-select-field>
+              <label for="grant-env-host-select">选择你的执行机器</label>
+              <select id="grant-env-host-select" name="hostId" required></select>
+            </div>
+            <div class="field" data-grant-env-alias-field>
+              <label for="grant-env-alias-input">环境显示名称</label>
+              <input
+                id="grant-env-alias-input"
+                name="alias"
+                type="text"
+                placeholder="例如：MacBook · 主仓库"
+                maxlength="100"
+                required
+              />
+            </div>
+            <div class="field" data-grant-env-cwd-field>
+              <label for="grant-env-cwd-input">默认工作目录（可选）</label>
+              <input
+                id="grant-env-cwd-input"
+                name="defaultCwd"
+                type="text"
+                placeholder="例如：/Users/me/code/project（留空使用远端默认目录）"
+                maxlength="1024"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+            <p class="env-security-note" data-grant-env-warning>
+              安全提示：授权后，本项目内的所有协作成员均可通过 AI
+              在该机器上执行命令与读写文件。你可以随时在此撤销授权。
+            </p>
+            <p class="dialog-body" data-grant-env-empty-hint hidden>
+              你还没有连接任何执行机器，请先前往工作台连接后再授权给此项目。
+            </p>
+            <p class="dialog-helper">
+              <a class="text-link" href="/#machines">
+                前往工作台管理我的执行机器 →
+              </a>
+            </p>
+            <p class="dialog-error" data-grant-env-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button type="button" popovertarget="grant-env-dialog" popovertargetaction="hide">
+                取消
+              </button>
+              <button type="submit" class="primary" data-grant-env-submit>
+                确认授权
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog
+          id="edit-env-grant-dialog"
+          popover="auto"
+          data-edit-env-grant-dialog
+          aria-labelledby="edit-env-grant-title"
+        >
+          <h1 id="edit-env-grant-title" class="dialog-title">
+            编辑执行环境
+          </h1>
+          <form class="dialog-form" data-edit-env-grant-form>
+            <div class="field">
+              <label for="edit-env-alias-input">环境显示名称</label>
+              <input id="edit-env-alias-input" name="alias" type="text" maxlength="100" required />
+            </div>
+            <div class="field">
+              <label for="edit-env-cwd-input">默认工作目录（可选）</label>
+              <input
+                id="edit-env-cwd-input"
+                name="defaultCwd"
+                type="text"
+                placeholder="留空使用远端默认目录"
+                maxlength="1024"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+            <p class="dialog-error" data-edit-env-grant-error role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                popovertarget="edit-env-grant-dialog"
+                popovertargetaction="hide"
+              >
+                取消
+              </button>
+              <button type="submit" class="primary">
+                保存更改
+              </button>
+            </div>
+          </form>
+        </dialog>
+
+        <div id="env-grant-actions-menu" class="action-menu" popover="auto" data-env-grant-menu>
+          <div
+            class="action-menu-list"
+            {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
+            aria-label="执行环境操作"
+          >
+            <button type="button" class="action-menu-item" data-action="edit-env-grant">
+              编辑
+            </button>
+            <hr class="action-menu-sep" />
+            <button type="button" class="action-menu-item danger" data-action="revoke-env-grant">
+              撤销
+            </button>
+          </div>
+        </div>
       </project-settings>
     </main>
   </div>
@@ -1154,6 +1337,14 @@ import Layout from "@/layouts/Layout.astro";
   .item:first-child {
     margin-block-start: 0;
   }
+  .item-main {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+  .env-grant-item {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
   .item-title {
     display: flex;
     align-items: center;
@@ -1368,6 +1559,175 @@ import Layout from "@/layouts/Layout.astro";
     display: flex;
     justify-content: flex-end;
     gap: 0.5rem;
+  }
+  .row-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  button.icon-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 2rem;
+    block-size: 2rem;
+    min-block-size: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-muted);
+  }
+  button.icon-btn:not(:disabled):hover,
+  button.icon-btn[aria-expanded="true"] {
+    border: 0;
+    color: var(--fg);
+    background: var(--surface-subtle);
+  }
+  .action-menu {
+    padding: 0.25rem;
+    min-inline-size: 8.5rem;
+    border: 1px solid var(--border);
+    border-radius: 0.55rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow:
+      0 0.5rem 1.25rem oklch(0.15 0.012 65 / 0.16),
+      0 0.125rem 0.35rem oklch(0.15 0.012 65 / 0.08);
+  }
+  .action-menu::backdrop {
+    background: transparent;
+  }
+  @supports (position-area: block-end) {
+    .action-menu {
+      inset: auto;
+      margin: 0.25rem 0 0;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
+    }
+  }
+  @supports not (position-area: block-end) {
+    .action-menu {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .action-menu {
+      opacity: 0;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.14s;
+      transition-behavior: allow-discrete;
+    }
+    @supports selector(:popover-open) {
+      .action-menu {
+        translate: 0 -0.25rem;
+      }
+    }
+    .action-menu:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.1s;
+      @starting-style {
+        opacity: 0;
+        translate: 0 -0.25rem;
+      }
+    }
+  }
+  .action-menu-list {
+    display: grid;
+    gap: 0.08rem;
+  }
+  button.action-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    inline-size: 100%;
+    min-block-size: 0;
+    padding: 0.3rem 0.6rem;
+    border: 0;
+    border-radius: 0.36rem;
+    background: transparent;
+    color: var(--fg);
+    font-size: 0.84rem;
+    line-height: 1.35;
+    text-align: start;
+  }
+  button.action-menu-item:not(:disabled):hover,
+  button.action-menu-item:not(:disabled):focus-visible {
+    border: 0;
+    background: var(--surface-subtle);
+    outline: none;
+  }
+  button.action-menu-item.danger {
+    color: var(--danger-fg);
+  }
+  button.action-menu-item.danger:not(:disabled):hover,
+  button.action-menu-item.danger:not(:disabled):focus-visible {
+    background: var(--danger-bg);
+  }
+  button.action-menu-item[hidden],
+  .action-menu-sep[hidden] {
+    display: none;
+  }
+  .action-menu-sep {
+    margin: 0.15rem 0.3rem;
+    border: 0;
+    border-block-start: 1px solid var(--border);
+  }
+  .env-default-row {
+    margin-block-end: 0.85rem;
+  }
+  .env-default-row[hidden] {
+    display: none;
+  }
+  .env-default-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+  .env-default-controls select {
+    max-inline-size: 24rem;
+  }
+  .env-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+  }
+  .env-status-badge::before {
+    content: "";
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 999px;
+    background: var(--fg-subtle);
+  }
+  .env-status-badge[data-online="true"] {
+    background: var(--success-bg);
+    color: var(--success-fg);
+  }
+  .env-status-badge[data-online="true"]::before {
+    background: var(--success-fg);
+  }
+  .env-security-note {
+    margin: 0;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+    font-size: 0.82rem;
+    line-height: 1.5;
+  }
+  .env-security-note[hidden] {
+    display: none;
   }
 
   @media (max-width: 42rem) {

@@ -59,10 +59,28 @@ export type ProjectDetail = InferResponseType<(typeof rpc.api.projects)[":projec
 export type ProjectMember = ProjectDetail["members"][number];
 export type ProjectBoundCredential = ProjectDetail["credentials"][number];
 export type ProjectMcpGrant = ProjectDetail["mcpGrants"][number];
+export type ProjectEnvGrant = ProjectDetail["envGrants"][number];
 export type BuiltinToolCatalogItem = ProjectDetail["builtinTools"][number];
 export type ProjectSettings = ProjectDetail["settings"];
 export type BuiltinToolConfig = ProjectSettings["builtinTools"][BuiltinToolCatalogItem["id"]];
 export type BuiltinToolExposure = BuiltinToolConfig["exposure"];
+export type UserEnvHost = InferResponseType<
+  (typeof rpc.api)["env-hosts"]["$get"],
+  200
+>["hosts"][number];
+export type CreateEnvEnrollmentCodeInput = InferRequestType<
+  (typeof rpc.api)["env-hosts"]["enrollment-codes"]["$post"]
+>["json"];
+export type EnvEnrollmentCodeResult = InferResponseType<
+  (typeof rpc.api)["env-hosts"]["enrollment-codes"]["$post"],
+  201
+>;
+export type CreateProjectEnvGrantInput = InferRequestType<
+  (typeof rpc.api.projects)[":projectId"]["env-grants"]["$post"]
+>["json"];
+export type UpdateProjectEnvGrantInput = InferRequestType<
+  (typeof rpc.api.projects)[":projectId"]["env-grants"][":grantId"]["$patch"]
+>["json"];
 export type UserMcpServer = InferResponseType<
   (typeof rpc.api)["mcp-servers"]["$get"],
   200
@@ -320,6 +338,79 @@ export const apiClient = {
   > {
     return unwrap(
       rpc.api.projects[":projectId"]["mcp-servers"][":grantId"].$delete({
+        param: { projectId, grantId },
+      }),
+    );
+  },
+
+  listEnvHosts(
+    signal?: AbortSignal,
+  ): Promise<InferResponseType<(typeof rpc.api)["env-hosts"]["$get"], 200>> {
+    return unwrap(rpc.api["env-hosts"].$get(undefined, signal ? { init: { signal } } : undefined));
+  },
+
+  createEnvEnrollmentCode(
+    json: CreateEnvEnrollmentCodeInput = {},
+  ): Promise<EnvEnrollmentCodeResult> {
+    return unwrap(rpc.api["env-hosts"]["enrollment-codes"].$post({ json }));
+  },
+
+  updateEnvHost(
+    hostId: string,
+    name: string,
+  ): Promise<InferResponseType<(typeof rpc.api)["env-hosts"][":hostId"]["$patch"], 200>> {
+    return unwrap(rpc.api["env-hosts"][":hostId"].$patch({ param: { hostId }, json: { name } }));
+  },
+
+  deleteEnvHost(
+    hostId: string,
+  ): Promise<InferResponseType<(typeof rpc.api)["env-hosts"][":hostId"]["$delete"], 200>> {
+    return unwrap(rpc.api["env-hosts"][":hostId"].$delete({ param: { hostId } }));
+  },
+
+  grantProjectEnv(
+    projectId: string,
+    json: CreateProjectEnvGrantInput,
+  ): Promise<
+    InferResponseType<(typeof rpc.api.projects)[":projectId"]["env-grants"]["$post"], 201>
+  > {
+    return unwrap(
+      rpc.api.projects[":projectId"]["env-grants"].$post({
+        param: { projectId },
+        json,
+      }),
+    );
+  },
+
+  updateProjectEnvGrant(
+    projectId: string,
+    grantId: string,
+    json: UpdateProjectEnvGrantInput,
+  ): Promise<
+    InferResponseType<
+      (typeof rpc.api.projects)[":projectId"]["env-grants"][":grantId"]["$patch"],
+      200
+    >
+  > {
+    return unwrap(
+      rpc.api.projects[":projectId"]["env-grants"][":grantId"].$patch({
+        param: { projectId, grantId },
+        json,
+      }),
+    );
+  },
+
+  revokeProjectEnvGrant(
+    projectId: string,
+    grantId: string,
+  ): Promise<
+    InferResponseType<
+      (typeof rpc.api.projects)[":projectId"]["env-grants"][":grantId"]["$delete"],
+      200
+    >
+  > {
+    return unwrap(
+      rpc.api.projects[":projectId"]["env-grants"][":grantId"].$delete({
         param: { projectId, grantId },
       }),
     );

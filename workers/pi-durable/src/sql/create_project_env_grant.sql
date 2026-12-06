@@ -1,0 +1,29 @@
+insert into "project_env_grant" (
+  "id",
+  "project_id",
+  "host_id",
+  "alias",
+  "default_cwd",
+  "granted_by",
+  "granted_by_name",
+  "created_at"
+)
+values (
+  :id,
+  :project_id,
+  :host_id,
+  :alias,
+  :default_cwd,
+  :granted_by,
+  :granted_by_name,
+  :created_at
+)
+returning
+  "id",
+  "project_id",
+  "host_id",
+  "alias",
+  "default_cwd",
+  "granted_by",
+  "granted_by_name",
+  "created_at"

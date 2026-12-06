@@ -175,6 +175,7 @@ export class PiSessionClient extends EventTarget {
     model?: ModelRef,
     thinkingLevel?: ThinkingLevel,
     images?: readonly PromptImageInput[],
+    env?: { readonly grantId: string | null; readonly cwd?: string | null },
   ): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -195,6 +196,8 @@ export class PiSessionClient extends EventTarget {
         requestId,
         ...(model === undefined ? {} : { model }),
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        ...(env === undefined ? {} : { envGrantId: env.grantId }),
+        ...(env?.cwd === undefined ? {} : { envCwd: env.cwd }),
         ...(trimmed.length > 0 ? { content: trimmed } : {}),
         ...(imageList === undefined ? {} : { images: imageList }),
       });
@@ -209,6 +212,24 @@ export class PiSessionClient extends EventTarget {
       conversationId,
       ...(trimmed.length > 0 ? { content: trimmed } : {}),
       ...(imageList === undefined ? {} : { images: imageList }),
+    });
+  }
+
+  setConversationEnv(envGrantId: string | null, envCwd?: string | null): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null) return false;
+    return this.#send({
+      type: "conversation.env",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      envGrantId,
+      ...(envCwd === undefined ? {} : { envCwd }),
     });
   }
 
@@ -247,6 +268,7 @@ export class PiSessionClient extends EventTarget {
     readonly title?: string;
     readonly initialPrompt?: string;
     readonly initialImages?: readonly PromptImageInput[];
+    readonly clearEnv?: boolean;
   }): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -271,6 +293,7 @@ export class PiSessionClient extends EventTarget {
       ...(options.title === undefined ? {} : { title: options.title }),
       ...(options.initialPrompt === undefined ? {} : { initialPrompt: options.initialPrompt }),
       ...(initialImages === undefined ? {} : { initialImages }),
+      ...(options.clearEnv ? { clearEnv: true } : {}),
     });
     if (!sent) {
       this.#awaitingNewRequestId = null;

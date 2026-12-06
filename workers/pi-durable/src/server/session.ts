@@ -35,9 +35,12 @@ import {
   type ConversationSummary,
   type ConversationTreeBranch,
   type ConversationTreeSnapshot,
+  type ProjectEnvGrantSummary,
   type PromptImageInput,
   type ServerEvent,
 } from "../shared/protocol.ts";
+import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
+import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
 import {
   buildProjectBuiltinExtensions,
   isBuiltinToolExposure,
@@ -49,6 +52,12 @@ import {
 } from "./builtin-tools.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore } from "./credentials.ts";
+import {
+  ConversationEnvDoc,
+  ProjectEnvManager,
+  type createProjectCodingToolsExtension,
+} from "./env-client.ts";
+import { INTERNAL_ENV_CHANNEL_ID_HEADER, INTERNAL_ENV_HOST_ID_HEADER } from "./env-gateway.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -110,6 +119,7 @@ export interface ProjectSettingsSnapshot {
   readonly systemPrompt?: string;
   readonly enabledModels?: readonly ModelRef[];
   readonly builtinTools: Readonly<Record<BuiltinToolId, BuiltinToolConfig>>;
+  readonly defaultEnvGrantId?: string;
 }
 
 export interface ProjectSettingsPatch {
@@ -117,6 +127,7 @@ export interface ProjectSettingsPatch {
   readonly systemPrompt?: string | null | undefined;
   readonly enabledModels?: readonly ModelRef[] | null | undefined;
   readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
+  readonly defaultEnvGrantId?: string | null | undefined;
 }
 
 const modelRefKey = (model: ModelRef): string => `${model.provider}\0${model.modelId}`;
@@ -202,6 +213,7 @@ function buildAttributedUserInput(
 
 const TREE_ENTRY_SCAN_PAGE = 200;
 const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
+const RELAY_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
@@ -209,6 +221,8 @@ export class Session extends DurableObject<Env> {
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
   #mcpClients!: McpClientManager;
+  #envManager!: ProjectEnvManager;
+  #codingToolsExtension!: ReturnType<typeof createProjectCodingToolsExtension>;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
@@ -295,6 +309,9 @@ export class Session extends DurableObject<Env> {
       ...(settings?.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt }),
       ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
       ...(cleanedBuiltinTools === undefined ? {} : { builtinTools: cleanedBuiltinTools }),
+      ...(settings?.defaultEnvGrantId === undefined
+        ? {}
+        : { defaultEnvGrantId: settings.defaultEnvGrantId }),
     };
     if (settingsChanged) {
       await this.ctx.storage.put(SETTINGS_STORAGE_KEY, normalizedSettings);
@@ -302,6 +319,7 @@ export class Session extends DurableObject<Env> {
     this.#settings = normalizedSettings;
     this.#registry = createRegistry();
     this.#mcpClients = new McpClientManager(this.env.DB);
+    this.#envManager = new ProjectEnvManager(this.env, () => this.#projectId);
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,
       remote: () => this.env.CODEMODE_SANDBOX.getByName(crypto.randomUUID()),
@@ -311,18 +329,20 @@ export class Session extends DurableObject<Env> {
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     let harness: Harness;
     try {
-      const chatOptions = createChatHarnessOptions({
+      const { harnessOptions, codingToolsExtension } = createChatHarnessOptions({
         models: this.#models,
         sandbox,
         registry: this.#registry,
         getSettings: () => this.#settings,
+        resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
       });
+      this.#codingToolsExtension = codingToolsExtension;
       this.#syncBuiltinExtensions();
       await this.#syncMcpExtensions();
       harness = await Harness.open(
         storage,
         {
-          ...chatOptions,
+          ...harnessOptions,
           onReport: ({ error, ...report }) =>
             reportError("Harness reported a failure", error, report),
           onWake: (wake) => void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed")),
@@ -331,12 +351,14 @@ export class Session extends DurableObject<Env> {
       );
     } catch (error) {
       await sandbox.close().catch(() => undefined);
+      this.#envManager.closeAll();
       throw error;
     }
 
     void harness.closed.then((end) => {
       void sandbox.close().catch(() => undefined);
       void this.#mcpClients.close().catch(() => undefined);
+      this.#envManager.closeAll();
       if (end.kind === "failed") this.ctx.abort("Harness failed");
     });
 
@@ -448,6 +470,44 @@ export class Session extends DurableObject<Env> {
     await this.#syncMcpExtensions(true);
   }
 
+  async syncEnvGrants(projectId: string, closedHostIds?: readonly string[]): Promise<void> {
+    await this.#ensureProjectId(projectId);
+    if (closedHostIds !== undefined) {
+      for (const hostId of closedHostIds) {
+        this.#envManager.closeHost(hostId);
+      }
+    }
+    if (this.#settings.defaultEnvGrantId !== undefined) {
+      const existing = await getProjectEnvGrant.run(this.env.DB, {
+        id: this.#settings.defaultEnvGrantId,
+        project_id: projectId,
+      });
+      if (existing === null) {
+        const nextSettings: ProjectAgentSettings = {
+          ...(this.#settings.defaultModel === undefined
+            ? {}
+            : { defaultModel: this.#settings.defaultModel }),
+          ...(this.#settings.systemPrompt === undefined
+            ? {}
+            : { systemPrompt: this.#settings.systemPrompt }),
+          ...(this.#settings.enabledModels === undefined
+            ? {}
+            : { enabledModels: this.#settings.enabledModels }),
+          ...(this.#settings.builtinTools === undefined
+            ? {}
+            : { builtinTools: this.#settings.builtinTools }),
+        };
+        await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
+        this.#settings = nextSettings;
+      }
+    }
+    await this.#broadcastSessionSnapshot();
+  }
+
+  rejectEnvChannel(connectionId: string, code?: number): void {
+    this.#envManager.rejectChannel(connectionId, code);
+  }
+
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
     if (projectId !== undefined) await this.#ensureProjectId(projectId);
     return {
@@ -461,6 +521,9 @@ export class Session extends DurableObject<Env> {
         ? {}
         : { enabledModels: this.#settings.enabledModels }),
       builtinTools: resolveAllBuiltinToolSettings(this.#settings.builtinTools),
+      ...(this.#settings.defaultEnvGrantId === undefined
+        ? {}
+        : { defaultEnvGrantId: this.#settings.defaultEnvGrantId }),
     };
   }
 
@@ -551,17 +614,39 @@ export class Session extends DurableObject<Env> {
       builtinToolsChanged = true;
     }
 
+    let nextDefaultEnvGrantId = this.#settings.defaultEnvGrantId;
+    let defaultEnvChanged = false;
+    if (patch.defaultEnvGrantId !== undefined) {
+      if (patch.defaultEnvGrantId === null || patch.defaultEnvGrantId.trim().length === 0) {
+        nextDefaultEnvGrantId = undefined;
+      } else {
+        const grant = await getProjectEnvGrant.run(this.env.DB, {
+          id: patch.defaultEnvGrantId.trim(),
+          project_id: projectId,
+        });
+        if (grant === null) {
+          throw new Error("所选默认执行环境不存在或未授权给该项目。");
+        }
+        nextDefaultEnvGrantId = grant.id;
+      }
+      defaultEnvChanged = true;
+    }
+
     const nextSettings: ProjectAgentSettings = {
       ...(nextDefaultModel === undefined ? {} : { defaultModel: nextDefaultModel }),
       ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
       ...(nextEnabledModels === undefined ? {} : { enabledModels: nextEnabledModels }),
       ...(nextBuiltinTools === undefined ? {} : { builtinTools: nextBuiltinTools }),
+      ...(nextDefaultEnvGrantId === undefined ? {} : { defaultEnvGrantId: nextDefaultEnvGrantId }),
     };
 
     await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
     this.#settings = nextSettings;
     if (builtinToolsChanged) {
       this.#syncBuiltinExtensions();
+    }
+    if (defaultEnvChanged) {
+      await this.#broadcastSessionSnapshot();
     }
 
     // If root conversation already exists with no model configured yet, apply the newly set default model.
@@ -605,6 +690,7 @@ export class Session extends DurableObject<Env> {
         // Socket may already be closing.
       }
     }
+    this.#envManager.closeAll();
     await this.#mcpClients.close();
     await this.#harness.close(BACKGROUND_CONTEXT);
     await this.#sandbox.close().catch(() => undefined);
@@ -615,6 +701,12 @@ export class Session extends DurableObject<Env> {
   // --- Cloudflare Durable Object handlers ---
 
   override async fetch(request: Request): Promise<Response> {
+    const envChannelId = request.headers.get(INTERNAL_ENV_CHANNEL_ID_HEADER);
+    const envHostId = request.headers.get(INTERNAL_ENV_HOST_ID_HEADER);
+    if (envChannelId && envHostId) {
+      return this.#envManager.acceptChannel(envChannelId, envHostId, request);
+    }
+
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }
@@ -760,6 +852,31 @@ export class Session extends DurableObject<Env> {
         this.#assertModelSupportsImages(effectiveModel);
       }
 
+      const requestedGrantId =
+        input.envGrantId === undefined
+          ? (this.#settings.defaultEnvGrantId ?? null)
+          : input.envGrantId;
+      let resolvedEnvGrant: { readonly id: string; readonly defaultCwd: string } | undefined;
+      if (requestedGrantId !== null) {
+        const projectId = this.#projectId;
+        if (projectId === undefined) {
+          throw new Error("项目未初始化，无法绑定执行环境。");
+        }
+        const grant = await getProjectEnvGrant.run(this.env.DB, {
+          id: requestedGrantId,
+          project_id: projectId,
+        });
+        if (grant === null) {
+          throw new Error("所选执行环境不存在或已被撤销，请重新选择。");
+        }
+        resolvedEnvGrant = { id: grant.id, defaultCwd: grant.default_cwd };
+      }
+
+      const resolvedCwd =
+        resolvedEnvGrant === undefined
+          ? undefined
+          : input.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
+
       const result = await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
         const existing = doc.receipt;
@@ -767,15 +884,31 @@ export class Session extends DurableObject<Env> {
           return { conversationId: existing.conversationId, created: false };
         }
         const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
-        if (input.model !== undefined || input.thinkingLevel !== undefined) {
+        if (
+          input.model !== undefined ||
+          input.thinkingLevel !== undefined ||
+          resolvedEnvGrant !== undefined
+        ) {
           const clampedThinking = this.#clampThinkingLevelForModel(
             effectiveModel,
             input.thinkingLevel ?? "off",
           );
           await configure(tx, conv.id, {
             ...(input.model === undefined ? {} : { model: input.model }),
-            thinkingLevel: clampedThinking,
+            ...(input.model === undefined && input.thinkingLevel === undefined
+              ? {}
+              : { thinkingLevel: clampedThinking }),
+            ...(resolvedEnvGrant === undefined
+              ? {}
+              : {
+                  extensions: { add: [this.#codingToolsExtension] },
+                  ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
+                }),
           });
+        }
+        if (resolvedEnvGrant !== undefined) {
+          const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
+          envDoc.grantId = resolvedEnvGrant.id;
         }
         doc.receipt = {
           command: "prompt.submit",
@@ -787,6 +920,23 @@ export class Session extends DurableObject<Env> {
       conversation = await this.#requireConversation(result.conversationId);
     } else {
       conversation = await this.#requireConversation(input.conversationId as ConversationId);
+      const boundGrantId = await this.#harness.commit(async (tx) => {
+        const envDoc = await tx.doc(ConversationEnvDoc, conversation.id);
+        return envDoc.grantId;
+      }, BACKGROUND_CONTEXT);
+      if (boundGrantId !== undefined) {
+        const projectId = this.#projectId;
+        const grant =
+          projectId === undefined
+            ? null
+            : await getProjectEnvGrant.run(this.env.DB, {
+                id: boundGrantId,
+                project_id: projectId,
+              });
+        if (grant === null) {
+          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉为无环境新对话。");
+        }
+      }
       if (images.length > 0) {
         const effectiveModel = await this.#resolveConversationEffectiveModel(conversation.id);
         this.#assertModelSupportsImages(effectiveModel);
@@ -905,23 +1055,45 @@ export class Session extends DurableObject<Env> {
       }
 
       const sourceAgent = await tx.doc(AgentDoc, sourceId);
+      const sourceEnv = await tx.doc(ConversationEnvDoc, sourceId);
       const copiedModel = sourceAgent.model;
       const copiedThinking = sourceAgent.thinkingLevel;
+      const copiedGrantId = input.clearEnv ? undefined : sourceEnv.grantId;
+      const copiedCwd = input.clearEnv ? undefined : sourceAgent.cwd;
 
       let forkedRecord: ConversationRecord;
       if (targetAt !== undefined) {
         forkedRecord = await tx.forkConversation(targetParentId, targetAt, {
           ownership: { kind: "ownerless" },
         });
+        if (input.clearEnv) {
+          const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
+          delete forkedEnv.grantId;
+          await configure(tx, forkedRecord.id, { extensions: null, cwd: null });
+        }
       } else {
         forkedRecord = await tx.createConversation({
           ownership: { kind: "ownerless" },
         });
-        if (copiedModel !== undefined || copiedThinking !== undefined) {
+        if (
+          copiedModel !== undefined ||
+          copiedThinking !== undefined ||
+          copiedGrantId !== undefined
+        ) {
           await configure(tx, forkedRecord.id, {
             ...(copiedModel === undefined ? {} : { model: copiedModel }),
             ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
+            ...(copiedGrantId === undefined
+              ? {}
+              : {
+                  extensions: { add: [this.#codingToolsExtension] },
+                  ...(copiedCwd === undefined ? {} : { cwd: copiedCwd }),
+                }),
           });
+        }
+        if (copiedGrantId !== undefined) {
+          const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
+          forkedEnv.grantId = copiedGrantId;
         }
       }
 
@@ -1252,6 +1424,63 @@ export class Session extends DurableObject<Env> {
         return;
       }
 
+      case "conversation.env": {
+        const id = command.conversationId as ConversationId;
+        await this.#requireConversation(id);
+        if (this.#pendingPrompts.some((item) => item.conversationId === id)) {
+          throw new Error("对话已开始，无法切换执行环境。");
+        }
+
+        let resolvedGrant: { readonly id: string; readonly defaultCwd: string } | undefined;
+        if (command.envGrantId !== null) {
+          const projectId = this.#projectId;
+          if (projectId === undefined) {
+            throw new Error("项目未初始化，无法绑定执行环境。");
+          }
+          const grant = await getProjectEnvGrant.run(this.env.DB, {
+            id: command.envGrantId,
+            project_id: projectId,
+          });
+          if (grant === null) {
+            throw new Error("所选执行环境不存在或已被撤销。");
+          }
+          resolvedGrant = { id: grant.id, defaultCwd: grant.default_cwd };
+        }
+
+        const resolvedCwd =
+          resolvedGrant === undefined
+            ? undefined
+            : command.envCwd?.trim() || resolvedGrant.defaultCwd.trim() || undefined;
+
+        await this.#harness.commit(async (tx) => {
+          const latest = await tx.latestEntryId(id);
+          if (latest !== undefined) {
+            throw new Error("对话已开始，执行环境已锁定。如需切换环境，请新建或分叉对话。");
+          }
+          const envDoc = await tx.doc(ConversationEnvDoc, id);
+          if (resolvedGrant === undefined) {
+            delete envDoc.grantId;
+            await configure(tx, id, { extensions: null, cwd: null });
+          } else {
+            envDoc.grantId = resolvedGrant.id;
+            await configure(tx, id, {
+              extensions: { add: [this.#codingToolsExtension] },
+              cwd: resolvedCwd ?? null,
+            });
+          }
+        }, BACKGROUND_CONTEXT);
+
+        await this.#broadcastSessionSnapshot();
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: id,
+        });
+        return;
+      }
+
       case "conversation.abort": {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
@@ -1282,17 +1511,66 @@ export class Session extends DurableObject<Env> {
   }
 
   async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
-    this.#send(socket, {
-      type: "session.snapshot",
-      conversations: await this.#sessionSnapshot(),
-    });
+    const payload = await this.#buildSessionSnapshotEvent();
+    this.#send(socket, payload);
   }
 
   async #broadcastSessionSnapshot(): Promise<void> {
-    this.#broadcast({
+    const payload = await this.#buildSessionSnapshotEvent();
+    this.#broadcast(payload);
+  }
+
+  async #buildSessionSnapshotEvent(): Promise<Extract<ServerEvent, { type: "session.snapshot" }>> {
+    const [conversations, envGrants] = await Promise.all([
+      this.#sessionSnapshot(),
+      this.#listProjectEnvGrantsWithStatus(),
+    ]);
+    const defaultEnvGrantId =
+      this.#settings.defaultEnvGrantId !== undefined &&
+      envGrants.some((grant) => grant.id === this.#settings.defaultEnvGrantId)
+        ? this.#settings.defaultEnvGrantId
+        : undefined;
+    return {
       type: "session.snapshot",
-      conversations: await this.#sessionSnapshot(),
-    });
+      conversations,
+      envGrants,
+      ...(defaultEnvGrantId === undefined ? {} : { defaultEnvGrantId }),
+    };
+  }
+
+  async #listProjectEnvGrantsWithStatus(): Promise<readonly ProjectEnvGrantSummary[]> {
+    const projectId = this.#projectId;
+    if (projectId === undefined) return [];
+    const rows = await listProjectEnvGrants.run(this.env.DB, { project_id: projectId });
+    if (rows.length === 0) return [];
+
+    const uniqueHostIds = [...new Set(rows.map((row) => row.host_id))];
+    const statuses = await Promise.all(
+      uniqueHostIds.map(async (hostId) => {
+        try {
+          const status = await this.env.ENV_RELAYS.getByName(hostId, {
+            locationHint: RELAY_LOCATION_HINT,
+          }).getStatus();
+          return [hostId, status.online] as const;
+        } catch {
+          return [hostId, false] as const;
+        }
+      }),
+    );
+    const onlineByHostId = new Map(statuses);
+
+    return rows.map((row) => ({
+      id: row.id,
+      hostId: row.host_id,
+      alias: row.alias,
+      hostName: row.host_name,
+      defaultCwd: row.default_cwd,
+      grantedBy: row.granted_by,
+      grantedByName: row.granted_by_name,
+      online: onlineByHostId.get(row.host_id) ?? false,
+      ...(row.host_os ? { os: row.host_os } : {}),
+      ...(row.host_arch ? { arch: row.host_arch } : {}),
+    }));
   }
 
   async #scanAllConversations(tx: Tx): Promise<readonly ConversationRecord[]> {
@@ -1309,7 +1587,21 @@ export class Session extends DurableObject<Env> {
   #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
     return this.#harness.commit(async (tx) => {
       const allRecords = await this.#scanAllConversations(tx);
-      return resolveTreeTopology(allRecords, this.#conversationMeta).summaries;
+      const summaries = resolveTreeTopology(allRecords, this.#conversationMeta).summaries;
+      const enriched: ConversationSummary[] = [];
+      for (const summary of summaries) {
+        const cid = summary.id as ConversationId;
+        const [envDoc, agentDoc] = await Promise.all([
+          tx.doc(ConversationEnvDoc, cid),
+          tx.doc(AgentDoc, cid),
+        ]);
+        enriched.push({
+          ...summary,
+          ...(envDoc.grantId === undefined ? {} : { envGrantId: envDoc.grantId }),
+          ...(agentDoc.cwd === undefined ? {} : { envCwd: agentDoc.cwd }),
+        });
+      }
+      return enriched;
     }, BACKGROUND_CONTEXT);
   }
 

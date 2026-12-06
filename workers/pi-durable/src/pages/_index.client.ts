@@ -6,10 +6,91 @@ import {
   type ProjectListItem,
   type ProviderCatalogItem,
   type UserCredential,
+  type UserEnvHost,
   type UserMcpServer,
   type UserProfile,
 } from "@/client/api.ts";
 import { AUTH_ORIGIN, formatDateTime, parseAvatarUrl } from "@/client/config.ts";
+import { copyCodeFromButton, highlightCodeElement } from "@/client/markdown/index.ts";
+
+interface NavigatorUADataLike {
+  readonly platform?: string;
+  getHighEntropyValues?(hints: readonly string[]): Promise<{
+    readonly platform?: string;
+    readonly architecture?: string;
+  }>;
+}
+
+interface PiEnvDownloadTarget {
+  readonly href: string;
+  readonly filename: string;
+  readonly label: string;
+}
+
+async function detectPiEnvDownload(): Promise<PiEnvDownloadTarget> {
+  const nav = navigator as Navigator & { readonly userAgentData?: NavigatorUADataLike };
+  let rawPlatform = nav.userAgentData?.platform ?? "";
+  let rawArch = "";
+
+  try {
+    const hints = await nav.userAgentData?.getHighEntropyValues?.(["platform", "architecture"]);
+    if (hints?.platform) rawPlatform = hints.platform;
+    if (hints?.architecture) rawArch = hints.architecture;
+  } catch {
+    // Fall back to userAgent / platform strings below.
+  }
+
+  const ua = navigator.userAgent;
+  const fallbackPlatform = `${rawPlatform} ${navigator.platform ?? ""} ${ua}`.toLowerCase();
+  const archSource = `${rawArch} ${ua} ${navigator.platform ?? ""}`.toLowerCase();
+
+  let os: "android" | "darwin" | "linux" | "windows";
+  if (fallbackPlatform.includes("android")) {
+    os = "android";
+  } else if (fallbackPlatform.includes("win")) {
+    os = "windows";
+  } else if (fallbackPlatform.includes("mac") || fallbackPlatform.includes("darwin")) {
+    os = "darwin";
+  } else {
+    os = "linux";
+  }
+
+  let arch: "arm64" | "x64";
+  const normalizedArch = rawArch.toLowerCase();
+  if (normalizedArch === "arm" || normalizedArch === "arm64" || normalizedArch === "aarch64") {
+    arch = "arm64";
+  } else if (
+    normalizedArch === "x86" ||
+    normalizedArch === "x64" ||
+    normalizedArch === "x86_64" ||
+    normalizedArch === "amd64"
+  ) {
+    arch = "x64";
+  } else if (os === "android") {
+    arch = /x86_64|amd64|x64|x86/.test(archSource) ? "x64" : "arm64";
+  } else if (os === "darwin") {
+    arch = "arm64";
+  } else {
+    arch = /arm64|aarch64|\bwoa\b/.test(archSource) ? "arm64" : "x64";
+  }
+
+  const filename = os === "windows" ? "pi-env.exe" : "pi-env";
+  const osLabel =
+    os === "darwin"
+      ? "macOS"
+      : os === "windows"
+        ? "Windows"
+        : os === "android"
+          ? "Android"
+          : "Linux";
+  const archLabel = arch === "arm64" ? "ARM64" : "x64";
+
+  return {
+    href: `/downloads/pi-env/pi-env-${os}-${arch}/${filename}`,
+    filename,
+    label: `${osLabel} ${archLabel}`,
+  };
+}
 
 class WorkspaceHome extends HTMLElement {
   #controller?: AbortController;
@@ -17,15 +98,24 @@ class WorkspaceHome extends HTMLElement {
   #providers: readonly ProviderCatalogItem[] = [];
   #credentials: UserCredential[] = [];
   #mcpServers: UserMcpServer[] = [];
+  #envHosts: UserEnvHost[] = [];
   #projects: ProjectListItem[] = [];
   #editingCredentialId: string | null = null;
   #deletingCredentialId: string | null = null;
   #editingMcpServerId: string | null = null;
   #deletingMcpServerId: string | null = null;
+  #renamingEnvHostId: string | null = null;
+  #deletingEnvHostId: string | null = null;
+  #enrollingTargetHostId: string | null = null;
+  #enrollPollTimer: number | null = null;
+  #enrollRequestSeq = 0;
+  #enrollBaselineIds = new Set<string>();
   #menuCredentialId: string | null = null;
   #menuMcpServerId: string | null = null;
+  #menuEnvHostId: string | null = null;
   #credentialMenuTrigger: HTMLButtonElement | null = null;
   #mcpMenuTrigger: HTMLButtonElement | null = null;
+  #envHostMenuTrigger: HTMLButtonElement | null = null;
   #pointerMenuTrigger: HTMLButtonElement | null = null;
   #enterMenuOnOpen = new WeakSet<HTMLElement>();
   #busyMcpLabels = new Map<string, string>();
@@ -36,6 +126,57 @@ class WorkspaceHome extends HTMLElement {
   }
   get #mcpMenu() {
     return this.querySelector<HTMLElement>("[data-mcp-menu]");
+  }
+  get #envHostMenu() {
+    return this.querySelector<HTMLElement>("[data-env-host-menu]");
+  }
+  get #envHostsStatus() {
+    return this.querySelector<HTMLElement>("[data-env-hosts-status]");
+  }
+  get #envHostList() {
+    return this.querySelector<HTMLUListElement>("[data-env-host-list]");
+  }
+  get #envHostTemplate() {
+    return this.querySelector<HTMLTemplateElement>("[data-env-host-template]");
+  }
+  get #enrollEnvDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-enroll-env-dialog]");
+  }
+  get #enrollEnvTitle() {
+    return this.querySelector<HTMLElement>("[data-enroll-env-title]");
+  }
+  get #enrollEnvCommand() {
+    return this.querySelector<HTMLElement>("[data-enroll-env-command]");
+  }
+  get #enrollEnvCopyBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-enroll-env-copy]");
+  }
+  get #enrollEnvHint() {
+    return this.querySelector<HTMLElement>("[data-enroll-env-hint]");
+  }
+  get #enrollEnvError() {
+    return this.querySelector<HTMLElement>("[data-enroll-env-error]");
+  }
+  get #enrollEnvRegenerateBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-enroll-env-regenerate]");
+  }
+  get #enrollEnvDownloadLink() {
+    return this.querySelector<HTMLAnchorElement>("[data-env-download-link]");
+  }
+  get #renameEnvDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-rename-env-dialog]");
+  }
+  get #renameEnvForm() {
+    return this.querySelector<HTMLFormElement>("[data-rename-env-form]");
+  }
+  get #renameEnvError() {
+    return this.querySelector<HTMLElement>("[data-rename-env-error]");
+  }
+  get #deleteEnvDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-delete-env-dialog]");
+  }
+  get #deleteEnvCopy() {
+    return this.querySelector<HTMLElement>("[data-delete-env-copy]");
   }
 
   get #globalStatus() {
@@ -279,14 +420,58 @@ class WorkspaceHome extends HTMLElement {
       },
       { signal },
     );
+    this.#enrollEnvDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "closed") {
+          this.#enrollRequestSeq += 1;
+          this.#stopEnrollPolling();
+          this.#enrollingTargetHostId = null;
+        }
+      },
+      { signal },
+    );
+    this.#renameEnvForm?.addEventListener("submit", (event) => void this.#onRenameEnvHost(event), {
+      signal,
+    });
+    this.#renameEnvDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "closed") {
+          this.#renamingEnvHostId = null;
+        }
+      },
+      { signal },
+    );
+    this.#deleteEnvDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "closed") {
+          this.#deletingEnvHostId = null;
+        }
+      },
+      { signal },
+    );
     this.#setupActionMenu(this.#credentialMenu, "credential", signal);
     this.#setupActionMenu(this.#mcpMenu, "mcp", signal);
+    this.#setupActionMenu(this.#envHostMenu, "env", signal);
     this.addEventListener("pointerdown", (event) => this.#onPointerDown(event), { signal });
     this.addEventListener("keydown", (event) => this.#onKeyDown(event), { signal });
     document.addEventListener("focusin", (event) => this.#onDocumentFocusIn(event), { signal });
     this.addEventListener("click", (event) => void this.#onClick(event), { signal });
 
+    void this.#applyDetectedEnvDownload(signal);
     void this.#load(signal);
+  }
+
+  async #applyDetectedEnvDownload(signal: AbortSignal) {
+    const link = this.#enrollEnvDownloadLink;
+    if (!link) return;
+    const target = await detectPiEnvDownload();
+    if (signal.aborted) return;
+    link.href = target.href;
+    link.download = target.filename;
+    link.title = `下载 pi-env（${target.label}）`;
   }
 
   #menuVisibleItems(group: HTMLElement): HTMLButtonElement[] {
@@ -299,7 +484,11 @@ class WorkspaceHome extends HTMLElement {
     );
   }
 
-  #setupActionMenu(menu: HTMLElement | null, kind: "credential" | "mcp", signal: AbortSignal) {
+  #setupActionMenu(
+    menu: HTMLElement | null,
+    kind: "credential" | "mcp" | "env",
+    signal: AbortSignal,
+  ) {
     if (!menu) return;
     const group = menu.querySelector<HTMLElement>('[focusgroup~="menu"]');
     const hasNativeFocusGroup = "focusGroup" in HTMLElement.prototype;
@@ -357,7 +546,12 @@ class WorkspaceHome extends HTMLElement {
       "toggle",
       (event) => {
         const isOpen = (event as ToggleEvent).newState === "open";
-        const trigger = kind === "credential" ? this.#credentialMenuTrigger : this.#mcpMenuTrigger;
+        const trigger =
+          kind === "credential"
+            ? this.#credentialMenuTrigger
+            : kind === "mcp"
+              ? this.#mcpMenuTrigger
+              : this.#envHostMenuTrigger;
         if (isOpen) {
           trigger?.setAttribute("aria-expanded", "true");
           if (trigger && !CSS.supports("position-area", "block-end")) {
@@ -377,9 +571,12 @@ class WorkspaceHome extends HTMLElement {
         if (kind === "credential") {
           this.#credentialMenuTrigger = null;
           this.#menuCredentialId = null;
-        } else {
+        } else if (kind === "mcp") {
           this.#mcpMenuTrigger = null;
           this.#menuMcpServerId = null;
+        } else {
+          this.#envHostMenuTrigger = null;
+          this.#menuEnvHostId = null;
         }
       },
       { signal },
@@ -404,14 +601,18 @@ class WorkspaceHome extends HTMLElement {
 
   #openActionMenu(
     menu: HTMLElement | null,
-    kind: "credential" | "mcp",
+    kind: "credential" | "mcp" | "env",
     trigger: HTMLButtonElement,
     targetId: string,
     enterMenu: boolean,
   ) {
     if (!menu) return;
     const currentTrigger =
-      kind === "credential" ? this.#credentialMenuTrigger : this.#mcpMenuTrigger;
+      kind === "credential"
+        ? this.#credentialMenuTrigger
+        : kind === "mcp"
+          ? this.#mcpMenuTrigger
+          : this.#envHostMenuTrigger;
     if (menu.matches(":popover-open") && currentTrigger === trigger) {
       if (enterMenu) {
         const group = menu.querySelector<HTMLElement>('[focusgroup~="menu"]');
@@ -431,9 +632,12 @@ class WorkspaceHome extends HTMLElement {
     if (kind === "credential") {
       this.#credentialMenuTrigger = trigger;
       this.#menuCredentialId = targetId;
-    } else {
+    } else if (kind === "mcp") {
       this.#mcpMenuTrigger = trigger;
       this.#menuMcpServerId = targetId;
+    } else {
+      this.#envHostMenuTrigger = trigger;
+      this.#menuEnvHostId = targetId;
     }
 
     if (enterMenu) {
@@ -443,7 +647,12 @@ class WorkspaceHome extends HTMLElement {
     }
 
     if (CSS.supports("position-area", "block-end") && !("source" in ToggleEvent.prototype)) {
-      const anchorName = kind === "credential" ? "--cred-menu-anchor" : "--mcp-menu-anchor";
+      const anchorName =
+        kind === "credential"
+          ? "--cred-menu-anchor"
+          : kind === "mcp"
+            ? "--mcp-menu-anchor"
+            : "--env-menu-anchor";
       trigger.style.setProperty("anchor-name", anchorName);
       menu.style.setProperty("position-anchor", anchorName);
     }
@@ -454,7 +663,7 @@ class WorkspaceHome extends HTMLElement {
   #onPointerDown(event: PointerEvent) {
     if (!(event.target instanceof Element)) return;
     const trigger = event.target.closest<HTMLButtonElement>(
-      'button[data-action="open-credential-menu"], button[data-action="open-mcp-menu"]',
+      'button[data-action="open-credential-menu"], button[data-action="open-mcp-menu"], button[data-action="open-env-host-menu"]',
     );
     this.#pointerMenuTrigger = trigger;
   }
@@ -462,7 +671,7 @@ class WorkspaceHome extends HTMLElement {
   #onKeyDown(event: KeyboardEvent) {
     if (event.key !== "ArrowDown" || !(event.target instanceof Element)) return;
     const trigger = event.target.closest<HTMLButtonElement>(
-      'button[data-action="open-credential-menu"], button[data-action="open-mcp-menu"]',
+      'button[data-action="open-credential-menu"], button[data-action="open-mcp-menu"], button[data-action="open-env-host-menu"]',
     );
     if (!trigger) return;
     event.preventDefault();
@@ -470,6 +679,8 @@ class WorkspaceHome extends HTMLElement {
       this.#openCredentialMenu(trigger, true);
     } else if (trigger.dataset.action === "open-mcp-menu") {
       this.#openMcpMenu(trigger, true);
+    } else if (trigger.dataset.action === "open-env-host-menu") {
+      this.#openEnvHostMenu(trigger, true);
     }
   }
 
@@ -490,6 +701,21 @@ class WorkspaceHome extends HTMLElement {
     ) {
       this.#mcpMenu.hidePopover();
     }
+    if (
+      this.#envHostMenu?.matches(":popover-open") &&
+      !this.#envHostMenu.contains(target) &&
+      target !== this.#envHostMenuTrigger
+    ) {
+      this.#envHostMenu.hidePopover();
+    }
+  }
+
+  #openEnvHostMenu(trigger: HTMLButtonElement, enterMenu: boolean) {
+    const id = trigger.dataset.envHostId;
+    const host = this.#envHosts.find((item) => item.id === id);
+    const menu = this.#envHostMenu;
+    if (!host || !menu) return;
+    this.#openActionMenu(menu, "env", trigger, host.id, enterMenu);
   }
 
   #openCredentialMenu(trigger: HTMLButtonElement, enterMenu: boolean) {
@@ -534,8 +760,16 @@ class WorkspaceHome extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.#stopEnrollPolling();
     this.#abortOAuthFlow();
     this.#controller?.abort();
+  }
+
+  #stopEnrollPolling() {
+    if (this.#enrollPollTimer !== null) {
+      window.clearInterval(this.#enrollPollTimer);
+      this.#enrollPollTimer = null;
+    }
   }
 
   #abortOAuthFlow() {
@@ -706,12 +940,13 @@ class WorkspaceHome extends HTMLElement {
 
   async #load(signal: AbortSignal) {
     try {
-      const [me, providersRes, projectsRes, credsRes, mcpRes] = await Promise.all([
+      const [me, providersRes, projectsRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
         apiClient.getMe(signal),
         apiClient.listProviders(signal),
         apiClient.listProjects(signal),
         apiClient.listCredentials(signal),
         apiClient.listMcpServers(signal),
+        apiClient.listEnvHosts(signal),
       ]);
       if (signal.aborted) return;
 
@@ -719,12 +954,14 @@ class WorkspaceHome extends HTMLElement {
       this.#projects = projectsRes.projects;
       this.#credentials = credsRes.credentials;
       this.#mcpServers = mcpRes.servers;
+      this.#envHosts = envHostsRes.hosts;
 
       this.#renderUserChip(me, signal);
       this.#renderProviderOptions();
       this.#renderProjects();
       this.#renderCredentials();
       this.#renderMcpServers();
+      this.#renderEnvHosts();
       this.#consumeMcpOAuthNotice();
       this.#setGlobalStatus("");
       this.hidden = false;
@@ -956,6 +1193,81 @@ class WorkspaceHome extends HTMLElement {
         const fromKeyboard = this.#pointerMenuTrigger !== button;
         this.#pointerMenuTrigger = null;
         this.#openMcpMenu(button, fromKeyboard);
+        break;
+      }
+      case "open-env-host-menu": {
+        const fromKeyboard = this.#pointerMenuTrigger !== button;
+        this.#pointerMenuTrigger = null;
+        this.#openEnvHostMenu(button, fromKeyboard);
+        break;
+      }
+      case "open-enroll-env-host": {
+        this.#openEnrollEnvDialog(null);
+        break;
+      }
+      case "reenroll-env-host": {
+        const id = button.dataset.envHostId ?? this.#menuEnvHostId ?? undefined;
+        this.#envHostMenu?.hidePopover();
+        const host = this.#envHosts.find((item) => item.id === id);
+        if (!host) return;
+        this.#openEnrollEnvDialog(host);
+        break;
+      }
+      case "regenerate-enroll-env-cmd": {
+        void this.#generateEnrollCode();
+        break;
+      }
+      case "copy-enroll-env-cmd": {
+        await copyCodeFromButton(button);
+        break;
+      }
+      case "rename-env-host": {
+        const id = button.dataset.envHostId ?? this.#menuEnvHostId ?? undefined;
+        this.#envHostMenu?.hidePopover();
+        const host = this.#envHosts.find((item) => item.id === id);
+        if (!host || !this.#renameEnvDialog || !this.#renameEnvForm) return;
+        this.#renamingEnvHostId = host.id;
+        const input = this.#renameEnvForm.querySelector<HTMLInputElement>("#rename-env-name");
+        if (input) input.value = host.name;
+        if (this.#renameEnvError) {
+          this.#renameEnvError.hidden = true;
+          this.#renameEnvError.textContent = "";
+        }
+        this.#renameEnvDialog.showPopover();
+        input?.focus();
+        break;
+      }
+      case "delete-env-host": {
+        const id = button.dataset.envHostId ?? this.#menuEnvHostId ?? undefined;
+        this.#envHostMenu?.hidePopover();
+        const host = this.#envHosts.find((item) => item.id === id);
+        if (!host || !this.#deleteEnvDialog) return;
+        this.#deletingEnvHostId = host.id;
+        if (this.#deleteEnvCopy) {
+          this.#deleteEnvCopy.textContent = `确认撤销并删除「${host.name}」？该机器的连接令牌将立即失效，所有项目授权也会自动移除，且操作不可撤销。`;
+        }
+        this.#deleteEnvDialog.showPopover();
+        break;
+      }
+      case "confirm-delete-env-host": {
+        const id = this.#deletingEnvHostId;
+        if (!id) return;
+        button.disabled = true;
+        try {
+          await apiClient.deleteEnvHost(id);
+          this.#envHosts = this.#envHosts.filter((item) => item.id !== id);
+          this.#renderEnvHosts();
+          this.#deleteEnvDialog?.hidePopover();
+        } catch (error) {
+          if (error instanceof UnauthorizedError) return;
+          this.#deleteEnvDialog?.hidePopover();
+          if (this.#envHostsStatus) {
+            this.#envHostsStatus.textContent =
+              error instanceof ApiError ? error.message : "删除执行机器失败，请稍后重试。";
+          }
+        } finally {
+          button.disabled = false;
+        }
         break;
       }
       case "edit-credential": {
@@ -1575,6 +1887,215 @@ class WorkspaceHome extends HTMLElement {
         this.#editError.textContent =
           error instanceof ApiError ? error.message : "更新凭证失败，请重试。";
         this.#editError.hidden = false;
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  #renderEnvHosts() {
+    const list = this.#envHostList;
+    const template = this.#envHostTemplate;
+    if (!list || !template) return;
+
+    list.replaceChildren();
+    if (this.#envHosts.length === 0) {
+      if (this.#envHostsStatus) {
+        this.#envHostsStatus.textContent = "暂未连接执行机器，点击右上角 + 生成配对命令。";
+      }
+      return;
+    }
+    if (this.#envHostsStatus) this.#envHostsStatus.textContent = "";
+
+    const fragment = document.createDocumentFragment();
+    for (const host of this.#envHosts) {
+      const node = template.content.cloneNode(true) as DocumentFragment;
+      const nameEl = node.querySelector<HTMLElement>("[data-env-host-name]");
+      const statusEl = node.querySelector<HTMLElement>("[data-env-host-status]");
+      const platformEl = node.querySelector<HTMLElement>("[data-env-host-platform]");
+      const metaEl = node.querySelector<HTMLElement>("[data-env-host-meta]");
+      const menuBtn = node.querySelector<HTMLButtonElement>('[data-action="open-env-host-menu"]');
+
+      if (nameEl) nameEl.textContent = host.name;
+      if (statusEl) {
+        statusEl.textContent = host.online ? "在线" : "离线";
+        statusEl.dataset.online = host.online ? "true" : "false";
+      }
+      if (platformEl) {
+        if (host.os || host.arch) {
+          platformEl.textContent = [host.os, host.arch].filter(Boolean).join(" / ");
+          platformEl.hidden = false;
+        } else {
+          platformEl.hidden = true;
+        }
+      }
+      if (metaEl) {
+        const parts: string[] = [];
+        parts.push(host.grantCount > 0 ? `已授权 ${host.grantCount} 个项目` : "尚未授权给任何项目");
+        if (host.online && host.connectedAt) {
+          parts.push(`本次上线 ${formatDateTime(host.connectedAt)}`);
+        } else if (host.lastConnectedAt) {
+          parts.push(`最近在线 ${formatDateTime(host.lastConnectedAt)}`);
+        } else {
+          parts.push(`配对于 ${formatDateTime(host.createdAt)}`);
+        }
+        metaEl.textContent = parts.join(" · ");
+      }
+      if (menuBtn) {
+        menuBtn.dataset.envHostId = host.id;
+        menuBtn.setAttribute("aria-label", `执行机器「${host.name}」操作`);
+      }
+
+      fragment.appendChild(node);
+    }
+    list.appendChild(fragment);
+  }
+
+  #openEnrollEnvDialog(targetHost: UserEnvHost | null) {
+    const dialog = this.#enrollEnvDialog;
+    if (!dialog) return;
+
+    this.#stopEnrollPolling();
+    this.#enrollingTargetHostId = targetHost?.id ?? null;
+    this.#enrollBaselineIds = new Set(this.#envHosts.map((item) => item.id));
+
+    if (this.#enrollEnvTitle) {
+      this.#enrollEnvTitle.textContent = targetHost
+        ? `重新配对「${targetHost.name}」`
+        : "连接执行机器";
+    }
+
+    dialog.showPopover();
+    void this.#generateEnrollCode();
+  }
+
+  async #generateEnrollCode() {
+    const seq = ++this.#enrollRequestSeq;
+    const targetHostId = this.#enrollingTargetHostId;
+    this.#stopEnrollPolling();
+
+    if (this.#enrollEnvCommand) {
+      delete this.#enrollEnvCommand.dataset.highlightSig;
+      delete this.#enrollEnvCommand.dataset.highlighted;
+      this.#enrollEnvCommand.textContent = "正在生成配对命令…";
+    }
+    if (this.#enrollEnvCopyBtn) {
+      this.#enrollEnvCopyBtn.disabled = true;
+      delete this.#enrollEnvCopyBtn.dataset.copied;
+      this.#enrollEnvCopyBtn.textContent = "复制";
+    }
+    if (this.#enrollEnvRegenerateBtn) this.#enrollEnvRegenerateBtn.disabled = true;
+    if (this.#enrollEnvHint) this.#enrollEnvHint.textContent = "";
+    if (this.#enrollEnvError) {
+      this.#enrollEnvError.hidden = true;
+      this.#enrollEnvError.textContent = "";
+    }
+
+    try {
+      const payload = targetHostId ? { targetHostId } : {};
+      const result = await apiClient.createEnvEnrollmentCode(payload);
+      if (seq !== this.#enrollRequestSeq) return;
+
+      if (this.#enrollEnvCommand) {
+        highlightCodeElement(this.#enrollEnvCommand, result.command, "bash");
+      }
+      if (this.#enrollEnvCopyBtn) {
+        this.#enrollEnvCopyBtn.disabled = false;
+        this.#enrollEnvCopyBtn.focus();
+      }
+      if (this.#enrollEnvHint) {
+        this.#enrollEnvHint.textContent = `等待机器连接…（有效期至 ${formatDateTime(result.expiresAt)}）`;
+      }
+
+      this.#startEnrollPolling(result.expiresAt);
+    } catch (error) {
+      if (seq !== this.#enrollRequestSeq || error instanceof UnauthorizedError) return;
+      if (this.#enrollEnvCommand) this.#enrollEnvCommand.textContent = "";
+      if (this.#enrollEnvError) {
+        this.#enrollEnvError.textContent =
+          error instanceof ApiError ? error.message : "生成配对命令失败，请重试。";
+        this.#enrollEnvError.hidden = false;
+      }
+    } finally {
+      if (seq === this.#enrollRequestSeq && this.#enrollEnvRegenerateBtn) {
+        this.#enrollEnvRegenerateBtn.disabled = false;
+      }
+    }
+  }
+
+  #startEnrollPolling(expiresAt: number) {
+    this.#stopEnrollPolling();
+    const targetId = this.#enrollingTargetHostId;
+    const baselineConnectedAt = targetId
+      ? (this.#envHosts.find((item) => item.id === targetId)?.connectedAt ?? null)
+      : null;
+
+    this.#enrollPollTimer = window.setInterval(() => {
+      if (Date.now() > expiresAt) {
+        this.#stopEnrollPolling();
+        if (this.#enrollEnvHint) {
+          this.#enrollEnvHint.textContent = "配对码已过期，请点击「重新生成」。";
+        }
+        return;
+      }
+      void this.#pollEnvHostsAfterEnroll(targetId, baselineConnectedAt);
+    }, 3000);
+  }
+
+  async #pollEnvHostsAfterEnroll(targetId: string | null, baselineConnectedAt: number | null) {
+    try {
+      const { hosts } = await apiClient.listEnvHosts(this.#controller?.signal);
+      this.#envHosts = hosts;
+      this.#renderEnvHosts();
+
+      const matched = targetId
+        ? hosts.find(
+            (item) =>
+              item.id === targetId && item.online && item.connectedAt !== baselineConnectedAt,
+          )
+        : hosts.find((item) => !this.#enrollBaselineIds.has(item.id));
+
+      if (matched) {
+        this.#stopEnrollPolling();
+        if (this.#enrollEnvHint) {
+          this.#enrollEnvHint.textContent = `已成功配对「${matched.name}」${matched.online ? "并上线" : ""}！`;
+        }
+      }
+    } catch {
+      // Ignore transient poll errors.
+    }
+  }
+
+  async #onRenameEnvHost(event: SubmitEvent) {
+    event.preventDefault();
+    const id = this.#renamingEnvHostId;
+    const form = this.#renameEnvForm;
+    if (!id || !form) return;
+
+    const formData = new FormData(form);
+    const name = String(formData.get("name") ?? "").trim();
+    if (!name) return;
+
+    const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    if (this.#renameEnvError) {
+      this.#renameEnvError.hidden = true;
+      this.#renameEnvError.textContent = "";
+    }
+
+    try {
+      const { host } = await apiClient.updateEnvHost(id, name);
+      this.#envHosts = this.#envHosts.map((item) =>
+        item.id === id ? { ...item, name: host.name, updatedAt: host.updatedAt } : item,
+      );
+      this.#renderEnvHosts();
+      this.#renameEnvDialog?.hidePopover();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      if (this.#renameEnvError) {
+        this.#renameEnvError.textContent =
+          error instanceof ApiError ? error.message : "重命名失败，请重试。";
+        this.#renameEnvError.hidden = false;
       }
     } finally {
       if (submitBtn) submitBtn.disabled = false;

@@ -8,6 +8,7 @@ import {
   type ProjectDetail,
   type ProviderCatalogItem,
   type UserCredential,
+  type UserEnvHost,
   type UserMcpServer,
   type UserProfile,
 } from "@/client/api.ts";
@@ -44,6 +45,12 @@ class ProjectSettings extends HTMLElement {
   #providers: readonly ProviderCatalogItem[] = [];
   #userCredentials: UserCredential[] = [];
   #userMcpServers: UserMcpServer[] = [];
+  #userEnvHosts: UserEnvHost[] = [];
+  #editingEnvGrantId: string | null = null;
+  #envGrantMenuTrigger: HTMLButtonElement | null = null;
+  #menuEnvGrantId: string | null = null;
+  #pointerMenuTrigger: HTMLButtonElement | null = null;
+  #enterMenuOnOpen = new WeakSet<HTMLElement>();
 
   #draftScopeMode: "unrestricted" | "scoped" = "unrestricted";
   #draftEnabledKeys = new Set<string>();
@@ -241,6 +248,69 @@ class ProjectSettings extends HTMLElement {
   get #deleteCopy() {
     return this.querySelector<HTMLElement>("[data-delete-project-copy]");
   }
+  get #envDefaultRow() {
+    return this.querySelector<HTMLElement>("[data-env-default-row]");
+  }
+  get #defaultEnvSelect() {
+    return this.querySelector("[data-default-env-select]") as HTMLSelectElement | null;
+  }
+  get #defaultEnvStatus() {
+    return this.querySelector<HTMLElement>("[data-default-env-status]");
+  }
+  get #envGrantsStatus() {
+    return this.querySelector<HTMLElement>("[data-env-grants-status]");
+  }
+  get #envGrantsList() {
+    return this.querySelector<HTMLUListElement>("[data-env-grants]");
+  }
+  get #envGrantTemplate() {
+    return this.querySelector<HTMLTemplateElement>("[data-env-grant-template]");
+  }
+  get #grantEnvDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-grant-env-dialog]");
+  }
+  get #grantEnvForm() {
+    return this.querySelector<HTMLFormElement>("[data-grant-env-form]");
+  }
+  get #grantEnvSelectField() {
+    return this.querySelector<HTMLElement>("[data-grant-env-select-field]");
+  }
+  get #grantEnvHostSelect() {
+    return this.querySelector("#grant-env-host-select") as HTMLSelectElement | null;
+  }
+  get #grantEnvAliasField() {
+    return this.querySelector<HTMLElement>("[data-grant-env-alias-field]");
+  }
+  get #grantEnvAliasInput() {
+    return this.querySelector<HTMLInputElement>("#grant-env-alias-input");
+  }
+  get #grantEnvCwdField() {
+    return this.querySelector<HTMLElement>("[data-grant-env-cwd-field]");
+  }
+  get #grantEnvWarning() {
+    return this.querySelector<HTMLElement>("[data-grant-env-warning]");
+  }
+  get #grantEnvEmptyHint() {
+    return this.querySelector<HTMLElement>("[data-grant-env-empty-hint]");
+  }
+  get #grantEnvError() {
+    return this.querySelector<HTMLElement>("[data-grant-env-error]");
+  }
+  get #grantEnvSubmitBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-grant-env-submit]");
+  }
+  get #editEnvGrantDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-edit-env-grant-dialog]");
+  }
+  get #editEnvGrantForm() {
+    return this.querySelector<HTMLFormElement>("[data-edit-env-grant-form]");
+  }
+  get #editEnvGrantError() {
+    return this.querySelector<HTMLElement>("[data-edit-env-grant-error]");
+  }
+  get #envGrantMenu() {
+    return this.querySelector<HTMLElement>("[data-env-grant-menu]");
+  }
 
   connectedCallback() {
     this.#controller?.abort();
@@ -274,6 +344,51 @@ class ProjectSettings extends HTMLElement {
     this.#grantMcpForm?.addEventListener("submit", (event) => void this.#onGrantMcp(event), {
       signal,
     });
+    this.#grantEnvForm?.addEventListener("submit", (event) => void this.#onGrantEnv(event), {
+      signal,
+    });
+    this.#editEnvGrantForm?.addEventListener(
+      "submit",
+      (event) => void this.#onSaveEditEnvGrant(event),
+      { signal },
+    );
+    this.#defaultEnvSelect?.addEventListener("change", () => void this.#onChangeDefaultEnv(), {
+      signal,
+    });
+    this.#grantEnvHostSelect?.addEventListener(
+      "change",
+      () => {
+        const aliasInput = this.#grantEnvAliasInput;
+        if (!aliasInput || aliasInput.value.trim().length > 0) return;
+        const selected = this.#userEnvHosts.find((h) => h.id === this.#grantEnvHostSelect?.value);
+        if (selected) aliasInput.value = selected.name;
+      },
+      { signal },
+    );
+    this.#grantEnvDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if (this.#grantEnvError) {
+          this.#grantEnvError.hidden = true;
+          this.#grantEnvError.textContent = "";
+        }
+        if ((event as ToggleEvent).newState === "open") {
+          this.#grantEnvForm?.reset();
+          this.#renderGrantEnvOptions();
+          this.#grantEnvHostSelect?.focus();
+        }
+      },
+      { signal },
+    );
+    this.#editEnvGrantDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "closed") {
+          this.#editingEnvGrantId = null;
+        }
+      },
+      { signal },
+    );
     this.#grantMcpDialog?.addEventListener(
       "toggle",
       (event) => {
@@ -349,9 +464,190 @@ class ProjectSettings extends HTMLElement {
       (event) => void this.#onSaveBuiltinTools(event),
       { signal },
     );
+    this.#setupEnvGrantMenu(signal);
+    this.addEventListener("pointerdown", (event) => this.#onPointerDown(event), { signal });
+    this.addEventListener("keydown", (event) => this.#onKeyDown(event), { signal });
+    document.addEventListener("focusin", (event) => this.#onDocumentFocusIn(event), { signal });
     this.addEventListener("click", (event) => void this.#onClick(event), { signal });
 
     void this.#load(signal);
+  }
+
+  #menuVisibleItems(group: HTMLElement): HTMLButtonElement[] {
+    return [...group.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (item) =>
+        item.closest("[focusgroup]") === group &&
+        !item.hidden &&
+        !item.disabled &&
+        item.getAttribute("aria-disabled") !== "true",
+    );
+  }
+
+  #setupEnvGrantMenu(signal: AbortSignal) {
+    const menu = this.#envGrantMenu;
+    if (!menu) return;
+    const group = menu.querySelector<HTMLElement>('[focusgroup~="menu"]');
+    const hasNativeFocusGroup = "focusGroup" in HTMLElement.prototype;
+    const canHover = matchMedia("(hover: hover)");
+
+    if (group) {
+      if (!hasNativeFocusGroup) {
+        group.setAttribute("role", "menu");
+        for (const item of group.querySelectorAll<HTMLButtonElement>("button:not([role])")) {
+          item.setAttribute("role", "menuitem");
+        }
+      }
+      group.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key === "Tab") {
+            menu.hidePopover();
+            return;
+          }
+          const handlesArrows =
+            !hasNativeFocusGroup && (event.key === "ArrowDown" || event.key === "ArrowUp");
+          const handlesEdge = event.key === "Home" || event.key === "End";
+          if (!handlesArrows && !handlesEdge) return;
+
+          const items = this.#menuVisibleItems(group);
+          if (items.length === 0) return;
+          const current = items.indexOf(document.activeElement as HTMLButtonElement);
+          const next =
+            event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? items.length - 1
+                : current < 0
+                  ? 0
+                  : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          items[next]?.focus({ preventScroll: true });
+        },
+        { capture: true, signal },
+      );
+      group.addEventListener(
+        "pointermove",
+        (event) => {
+          if (!canHover.matches || !(event.target instanceof Element)) return;
+          const item = event.target.closest<HTMLButtonElement>("button.action-menu-item");
+          if (!item || item.disabled || item.hidden || document.activeElement === item) return;
+          item.focus({ preventScroll: true });
+        },
+        { signal },
+      );
+    }
+
+    menu.addEventListener(
+      "toggle",
+      (event) => {
+        const isOpen = (event as ToggleEvent).newState === "open";
+        const trigger = this.#envGrantMenuTrigger;
+        if (isOpen) {
+          trigger?.setAttribute("aria-expanded", "true");
+          if (trigger && !CSS.supports("position-area", "block-end")) {
+            this.#positionActionMenuFallback(menu, trigger);
+          }
+          if (this.#enterMenuOnOpen.delete(menu) && group) {
+            this.#menuVisibleItems(group)[0]?.focus({ preventScroll: true });
+          }
+          return;
+        }
+
+        trigger?.setAttribute("aria-expanded", "false");
+        trigger?.style.removeProperty("anchor-name");
+        menu.style.removeProperty("position-anchor");
+        menu.style.removeProperty("left");
+        menu.style.removeProperty("top");
+        this.#envGrantMenuTrigger = null;
+        this.#menuEnvGrantId = null;
+      },
+      { signal },
+    );
+  }
+
+  #positionActionMenuFallback(menu: HTMLElement, trigger: HTMLElement) {
+    const rect = trigger.getBoundingClientRect();
+    const gap = 4;
+    const pad = 8;
+    const menuWidth = menu.offsetWidth || 140;
+    const menuHeight = menu.offsetHeight || 100;
+    const left = Math.max(
+      pad,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - pad),
+    );
+    const fitsBelow = rect.bottom + gap + menuHeight <= window.innerHeight - pad;
+    const top = fitsBelow ? rect.bottom + gap : Math.max(pad, rect.top - gap - menuHeight);
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
+  #openEnvGrantMenu(trigger: HTMLButtonElement, enterMenu: boolean) {
+    const menu = this.#envGrantMenu;
+    const grantId = trigger.dataset.grantId;
+    if (!menu || !grantId) return;
+
+    if (menu.matches(":popover-open") && this.#envGrantMenuTrigger === trigger) {
+      if (enterMenu) {
+        const group = menu.querySelector<HTMLElement>('[focusgroup~="menu"]');
+        if (group) this.#menuVisibleItems(group)[0]?.focus({ preventScroll: true });
+        return;
+      }
+      menu.hidePopover();
+      return;
+    }
+
+    if (menu.matches(":popover-open")) {
+      this.#envGrantMenuTrigger?.setAttribute("aria-expanded", "false");
+      this.#envGrantMenuTrigger?.style.removeProperty("anchor-name");
+      menu.hidePopover();
+    }
+
+    this.#envGrantMenuTrigger = trigger;
+    this.#menuEnvGrantId = grantId;
+
+    if (enterMenu) {
+      this.#enterMenuOnOpen.add(menu);
+    } else {
+      this.#enterMenuOnOpen.delete(menu);
+    }
+
+    if (CSS.supports("position-area", "block-end") && !("source" in ToggleEvent.prototype)) {
+      trigger.style.setProperty("anchor-name", "--env-grant-menu-anchor");
+      menu.style.setProperty("position-anchor", "--env-grant-menu-anchor");
+    }
+
+    (menu.showPopover as (options?: { source?: HTMLElement }) => void)({ source: trigger });
+  }
+
+  #onPointerDown(event: PointerEvent) {
+    if (!(event.target instanceof Element)) return;
+    const trigger = event.target.closest<HTMLButtonElement>(
+      'button[data-action="open-env-grant-menu"]',
+    );
+    this.#pointerMenuTrigger = trigger;
+  }
+
+  #onKeyDown(event: KeyboardEvent) {
+    if (event.key !== "ArrowDown" || !(event.target instanceof Element)) return;
+    const trigger = event.target.closest<HTMLButtonElement>(
+      'button[data-action="open-env-grant-menu"]',
+    );
+    if (!trigger) return;
+    event.preventDefault();
+    this.#openEnvGrantMenu(trigger, true);
+  }
+
+  #onDocumentFocusIn(event: FocusEvent) {
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    if (
+      this.#envGrantMenu?.matches(":popover-open") &&
+      !this.#envGrantMenu.contains(target) &&
+      target !== this.#envGrantMenuTrigger
+    ) {
+      this.#envGrantMenu.hidePopover();
+    }
   }
 
   disconnectedCallback() {
@@ -367,12 +663,13 @@ class ProjectSettings extends HTMLElement {
 
   async #load(signal: AbortSignal) {
     try {
-      const [me, detail, providersRes, credsRes, mcpRes] = await Promise.all([
+      const [me, detail, providersRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
         apiClient.getMe(signal),
         apiClient.getProject(this.#projectId, signal),
         apiClient.listProviders(signal),
         apiClient.listCredentials(signal),
         apiClient.listMcpServers(signal),
+        apiClient.listEnvHosts(signal),
       ]);
       if (signal.aborted) return;
 
@@ -381,6 +678,7 @@ class ProjectSettings extends HTMLElement {
       this.#providers = providersRes.providers;
       this.#userCredentials = credsRes.credentials;
       this.#userMcpServers = mcpRes.servers;
+      this.#userEnvHosts = envHostsRes.hosts;
       this.#resetModelsDraftFromDetail();
       this.#resetBuiltinToolsDraftFromDetail();
 
@@ -432,6 +730,8 @@ class ProjectSettings extends HTMLElement {
     this.#renderBuiltinTools();
     this.#renderMcpGrants();
     this.#renderGrantMcpOptions();
+    this.#renderEnvGrants();
+    this.#renderGrantEnvOptions();
     this.#renderMembers(signal);
   }
 
@@ -1791,6 +2091,70 @@ class ProjectSettings extends HTMLElement {
         break;
       }
 
+      case "open-env-grant-menu": {
+        const fromKeyboard = this.#pointerMenuTrigger !== button;
+        this.#pointerMenuTrigger = null;
+        this.#openEnvGrantMenu(button, fromKeyboard);
+        break;
+      }
+
+      case "edit-env-grant": {
+        const grantId = button.dataset.grantId ?? this.#menuEnvGrantId ?? undefined;
+        this.#envGrantMenu?.hidePopover();
+        const grant = this.#detail?.envGrants.find((item) => item.id === grantId);
+        if (!grant || !this.#editEnvGrantDialog || !this.#editEnvGrantForm) return;
+        this.#editingEnvGrantId = grant.id;
+        const aliasInput =
+          this.#editEnvGrantForm.querySelector<HTMLInputElement>("#edit-env-alias-input");
+        const cwdInput =
+          this.#editEnvGrantForm.querySelector<HTMLInputElement>("#edit-env-cwd-input");
+        if (aliasInput) aliasInput.value = grant.alias;
+        if (cwdInput) cwdInput.value = grant.defaultCwd;
+        if (this.#editEnvGrantError) {
+          this.#editEnvGrantError.hidden = true;
+          this.#editEnvGrantError.textContent = "";
+        }
+        this.#editEnvGrantDialog.showPopover();
+        aliasInput?.focus();
+        break;
+      }
+
+      case "revoke-env-grant": {
+        const grantId = button.dataset.grantId ?? this.#menuEnvGrantId ?? undefined;
+        this.#envGrantMenu?.hidePopover();
+        if (!grantId) return;
+
+        button.disabled = true;
+        if (this.#envGrantsStatus) this.#envGrantsStatus.textContent = "";
+        try {
+          await apiClient.revokeProjectEnvGrant(this.#projectId, grantId);
+          if (this.#detail) {
+            const { defaultEnvGrantId: prevDefaultEnvGrantId, ...restSettings } =
+              this.#detail.settings;
+            const keepDefault =
+              prevDefaultEnvGrantId !== undefined && prevDefaultEnvGrantId !== grantId;
+            this.#detail = {
+              ...this.#detail,
+              envGrants: this.#detail.envGrants.filter((item) => item.id !== grantId),
+              settings: {
+                ...restSettings,
+                ...(keepDefault ? { defaultEnvGrantId: prevDefaultEnvGrantId } : {}),
+              },
+            };
+            this.#renderEnvGrants();
+          }
+        } catch (error) {
+          if (error instanceof UnauthorizedError) return;
+          if (this.#envGrantsStatus) {
+            this.#envGrantsStatus.textContent =
+              error instanceof ApiError ? error.message : "撤销执行环境授权失败。";
+          }
+        } finally {
+          button.disabled = false;
+        }
+        break;
+      }
+
       case "remove-member": {
         const userId = button.dataset.userId;
         if (!userId) return;
@@ -1800,14 +2164,26 @@ class ProjectSettings extends HTMLElement {
         try {
           await apiClient.removeProjectMember(this.#projectId, userId);
           if (this.#detail) {
+            const nextEnvGrants = this.#detail.envGrants.filter((g) => g.grantedBy !== userId);
+            const { defaultEnvGrantId: prevDefaultEnvGrantId, ...restSettings } =
+              this.#detail.settings;
+            const stillHasDefault =
+              prevDefaultEnvGrantId !== undefined &&
+              nextEnvGrants.some((g) => g.id === prevDefaultEnvGrantId);
             this.#detail = {
               ...this.#detail,
               members: this.#detail.members.filter((m) => m.userId !== userId),
               mcpGrants: this.#detail.mcpGrants.filter((g) => g.grantedBy !== userId),
+              envGrants: nextEnvGrants,
+              settings: {
+                ...restSettings,
+                ...(stillHasDefault ? { defaultEnvGrantId: prevDefaultEnvGrantId } : {}),
+              },
             };
             this.#renderMembers(this.#controller.signal);
             this.#renderMcpGrants();
             this.#renderGrantMcpOptions();
+            this.#renderEnvGrants();
           }
         } catch (error) {
           if (error instanceof UnauthorizedError) return;
@@ -1845,6 +2221,246 @@ class ProjectSettings extends HTMLElement {
         }
         break;
       }
+    }
+  }
+
+  #renderGrantEnvOptions() {
+    const select = this.#grantEnvHostSelect;
+    const selectField = this.#grantEnvSelectField;
+    const aliasField = this.#grantEnvAliasField;
+    const cwdField = this.#grantEnvCwdField;
+    const warning = this.#grantEnvWarning;
+    const emptyHint = this.#grantEnvEmptyHint;
+    const submitBtn = this.#grantEnvSubmitBtn;
+    if (!select) return;
+
+    const hasHosts = this.#userEnvHosts.length > 0;
+    if (selectField) selectField.hidden = !hasHosts;
+    if (aliasField) aliasField.hidden = !hasHosts;
+    if (cwdField) cwdField.hidden = !hasHosts;
+    if (warning) warning.hidden = !hasHosts;
+    if (emptyHint) emptyHint.hidden = hasHosts;
+    if (submitBtn) {
+      submitBtn.hidden = !hasHosts;
+      submitBtn.disabled = !hasHosts;
+    }
+
+    if (!hasHosts) {
+      select.replaceChildren();
+      return;
+    }
+
+    const options = this.#userEnvHosts.map((host) => {
+      const opt = document.createElement("option");
+      opt.value = host.id;
+      const platform = [host.os, host.arch].filter(Boolean).join("/");
+      const status = host.online ? "在线" : "离线";
+      opt.textContent = platform
+        ? `${host.name} (${status} · ${platform})`
+        : `${host.name} (${status})`;
+      return opt;
+    });
+    select.replaceChildren(...options);
+    const firstHost = this.#userEnvHosts[0];
+    if (firstHost) {
+      select.value = firstHost.id;
+      if (this.#grantEnvAliasInput && this.#grantEnvAliasInput.value.trim().length === 0) {
+        this.#grantEnvAliasInput.value = firstHost.name;
+      }
+    }
+  }
+
+  #renderEnvGrants() {
+    const list = this.#envGrantsList;
+    const template = this.#envGrantTemplate;
+    const detail = this.#detail;
+    if (!list || !template || !detail) return;
+
+    const currentUserId = this.#me?.id;
+    const nodes = detail.envGrants.map((grant) => {
+      const fragment = template.content.cloneNode(true) as DocumentFragment;
+      const aliasEl = fragment.querySelector<HTMLElement>("[data-env-alias]");
+      const onlineEl = fragment.querySelector<HTMLElement>("[data-env-online]");
+      const ownerEl = fragment.querySelector<HTMLElement>("[data-env-owner]");
+      const detailEl = fragment.querySelector<HTMLElement>("[data-env-detail]");
+      const menuBtn = fragment.querySelector<HTMLButtonElement>(
+        'button[data-action="open-env-grant-menu"]',
+      );
+
+      if (aliasEl) aliasEl.textContent = grant.alias;
+      if (onlineEl) {
+        onlineEl.textContent = grant.online ? "在线" : "离线";
+        onlineEl.dataset.online = grant.online ? "true" : "false";
+      }
+      if (ownerEl) ownerEl.textContent = `授权人：${grant.grantedByName}`;
+      if (detailEl) {
+        const parts: string[] = [];
+        if (grant.hostName && grant.hostName !== grant.alias) {
+          parts.push(`机器：${grant.hostName}`);
+        }
+        if (grant.os || grant.arch) {
+          parts.push([grant.os, grant.arch].filter(Boolean).join("/"));
+        }
+        parts.push(grant.defaultCwd ? `默认目录：${grant.defaultCwd}` : "默认目录：远端主目录");
+        parts.push(`授权于 ${formatDateTime(grant.createdAt)}`);
+        detailEl.textContent = parts.join(" · ");
+      }
+
+      const canManage = this.#isOwner || grant.grantedBy === currentUserId;
+      if (menuBtn) {
+        menuBtn.dataset.grantId = grant.id;
+        menuBtn.hidden = !canManage;
+      }
+      return fragment;
+    });
+
+    list.replaceChildren(...nodes);
+    if (this.#envGrantsStatus) {
+      this.#envGrantsStatus.textContent =
+        detail.envGrants.length === 0
+          ? "暂未授权任何执行机器，点击右上角 + 授权你名下的机器。"
+          : "";
+    }
+
+    const defaultRow = this.#envDefaultRow;
+    const defaultSelect = this.#defaultEnvSelect;
+    if (defaultRow && defaultSelect) {
+      defaultRow.hidden = detail.envGrants.length === 0;
+      const options: HTMLOptionElement[] = [];
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "不使用（仅纯对话）";
+      options.push(noneOpt);
+      for (const grant of detail.envGrants) {
+        const opt = document.createElement("option");
+        opt.value = grant.id;
+        opt.textContent = `${grant.alias}（${grant.online ? "在线" : "离线"}）`;
+        options.push(opt);
+      }
+      defaultSelect.replaceChildren(...options);
+      defaultSelect.value = detail.settings.defaultEnvGrantId ?? "";
+      defaultSelect.disabled = !this.#isOwner;
+    }
+  }
+
+  async #onGrantEnv(event: SubmitEvent) {
+    event.preventDefault();
+    const form = this.#grantEnvForm;
+    if (!form) return;
+
+    const formData = new FormData(form);
+    const hostId = String(formData.get("hostId") ?? "").trim();
+    const alias = String(formData.get("alias") ?? "").trim();
+    const defaultCwd = String(formData.get("defaultCwd") ?? "").trim();
+    if (!hostId || !alias) return;
+
+    const btn = this.#grantEnvSubmitBtn;
+    if (btn) btn.disabled = true;
+    if (this.#grantEnvError) {
+      this.#grantEnvError.hidden = true;
+      this.#grantEnvError.textContent = "";
+    }
+
+    try {
+      const { grant } = await apiClient.grantProjectEnv(this.#projectId, {
+        hostId,
+        alias,
+        ...(defaultCwd.length > 0 ? { defaultCwd } : {}),
+      });
+      if (this.#detail) {
+        this.#detail = {
+          ...this.#detail,
+          envGrants: [...this.#detail.envGrants, grant].toSorted((a, b) =>
+            a.alias.localeCompare(b.alias),
+          ),
+        };
+        this.#renderEnvGrants();
+      }
+      this.#grantEnvDialog?.hidePopover();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      if (this.#grantEnvError) {
+        this.#grantEnvError.textContent =
+          error instanceof ApiError ? error.message : "授权执行机器失败，请重试。";
+        this.#grantEnvError.hidden = false;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async #onSaveEditEnvGrant(event: SubmitEvent) {
+    event.preventDefault();
+    const grantId = this.#editingEnvGrantId;
+    const form = this.#editEnvGrantForm;
+    if (!grantId || !form) return;
+
+    const formData = new FormData(form);
+    const alias = String(formData.get("alias") ?? "").trim();
+    const defaultCwd = String(formData.get("defaultCwd") ?? "").trim();
+    if (!alias) return;
+
+    const btn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    if (this.#editEnvGrantError) {
+      this.#editEnvGrantError.hidden = true;
+      this.#editEnvGrantError.textContent = "";
+    }
+
+    try {
+      const { grant } = await apiClient.updateProjectEnvGrant(this.#projectId, grantId, {
+        alias,
+        defaultCwd,
+      });
+      if (this.#detail) {
+        this.#detail = {
+          ...this.#detail,
+          envGrants: this.#detail.envGrants
+            .map((item) =>
+              item.id === grantId
+                ? { ...item, alias: grant.alias, defaultCwd: grant.defaultCwd }
+                : item,
+            )
+            .toSorted((a, b) => a.alias.localeCompare(b.alias)),
+        };
+        this.#renderEnvGrants();
+      }
+      this.#editEnvGrantDialog?.hidePopover();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      if (this.#editEnvGrantError) {
+        this.#editEnvGrantError.textContent =
+          error instanceof ApiError ? error.message : "保存修改失败，请重试。";
+        this.#editEnvGrantError.hidden = false;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async #onChangeDefaultEnv() {
+    if (!this.#isOwner || !this.#defaultEnvSelect) return;
+    const value = this.#defaultEnvSelect.value.trim();
+    this.#defaultEnvSelect.disabled = true;
+    if (this.#defaultEnvStatus) this.#defaultEnvStatus.textContent = "保存中…";
+
+    try {
+      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+        defaultEnvGrantId: value.length > 0 ? value : null,
+      });
+      if (this.#detail) {
+        this.#detail = { ...this.#detail, settings };
+      }
+      if (this.#defaultEnvStatus) this.#defaultEnvStatus.textContent = "已保存。";
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      if (this.#defaultEnvStatus) {
+        this.#defaultEnvStatus.textContent =
+          error instanceof ApiError ? error.message : "保存默认执行环境失败。";
+      }
+      this.#defaultEnvSelect.value = this.#detail?.settings.defaultEnvGrantId ?? "";
+    } finally {
+      this.#defaultEnvSelect.disabled = !this.#isOwner;
     }
   }
 }

@@ -1,3 +1,4 @@
+import type { Context } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type Models } from "@earendil-works/pi-ai";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
@@ -5,13 +6,16 @@ import {
   createRegistry,
   defineExtension,
   section,
+  type EnvTarget,
   type HarnessOptions,
   type ModelRef,
   type Registry,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 
 import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
+import { CODING_TOOLS_EXTENSION_NAME, createProjectCodingToolsExtension } from "./env-client.ts";
 
 export interface ProjectAgentSettings {
   readonly defaultModel?: ModelRef;
@@ -20,18 +24,24 @@ export interface ProjectAgentSettings {
   readonly enabledModels?: readonly ModelRef[];
   /** Per-project overrides for built-in tools; omitted tools inherit their catalog defaults. */
   readonly builtinTools?: BuiltinToolSettingsMap;
+  /** Optional default project_env_grant.id pre-selected for newly created blank conversations. */
+  readonly defaultEnvGrantId?: string;
 }
 
 const DEFAULT_SYSTEM_PROMPT =
   "You are a concise, helpful assistant. User messages may begin with a display name in brackets; treat it as speaker attribution. Authorized MCP servers are exposed to codemode under mcp__<server>_<user> namespaces; prefer the current speaker's namespace unless asked to use another member's server.";
 
-/** Application-owned, platform-independent chat composition with durable codemode and dynamic MCP extensions. */
+/** Application-owned, platform-independent chat composition with durable codemode, coding tools, and dynamic MCP extensions. */
 export function createChatHarnessOptions(options: {
   readonly models: Models;
   readonly sandbox: CodemodeSandboxBase;
   readonly registry?: Registry;
   readonly getSettings: () => ProjectAgentSettings;
-}): HarnessOptions {
+  readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
+}): {
+  readonly harnessOptions: HarnessOptions;
+  readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
+} {
   const chatExtension = defineExtension({
     name: "chat",
     sections: [
@@ -39,6 +49,14 @@ export function createChatHarnessOptions(options: {
         "preamble",
         () => options.getSettings().systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT,
         { tag: false },
+      ),
+      section(
+        "environment",
+        (input) => {
+          if (input.env === undefined) return undefined;
+          return `Remote execution environment is connected.\nWorking directory: ${input.env.cwd}\nYou can inspect files and run commands using read, write, edit, and bash.`;
+        },
+        { tag: true },
       ),
       section(
         "clock",
@@ -54,14 +72,25 @@ export function createChatHarnessOptions(options: {
     models: false,
   });
 
+  const codingToolsExtension = createProjectCodingToolsExtension();
+
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
+  registry.install(codingToolsExtension);
 
-  return {
+  const harnessOptions: HarnessOptions = {
     models: options.models,
     registry,
-    // Omit settings.extensions so dynamically installed/uninstalled MCP extensions take effect immediately.
+    // Dynamically include every installed extension except coding-tools by default;
+    // conversations bound to a remote execution environment opt in via AgentDoc.extensions = { add: [codingToolsExtension] }.
+    settings: () => ({
+      extensions: registry
+        .snapshot()
+        .installed()
+        .filter((ext) => ext.name !== CODING_TOOLS_EXTENSION_NAME),
+    }),
+    env: (target, context) => options.resolveEnv(target, context),
     conversationCreated: (tx, conversation) => {
       if (conversation.owner !== undefined || conversation.parent !== undefined) return undefined;
       const settings = options.getSettings();
@@ -89,4 +118,6 @@ export function createChatHarnessOptions(options: {
       });
     },
   };
+
+  return { harnessOptions, codingToolsExtension };
 }

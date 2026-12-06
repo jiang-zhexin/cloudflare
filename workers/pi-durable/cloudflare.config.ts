@@ -17,11 +17,12 @@ export const worker = defineWorker({
     },
   },
   assets: {
-    runWorkerFirst: ["/api/*"],
+    runWorkerFirst: ["/api/*", "/v1/*"],
     htmlHandling: "drop-trailing-slash",
   },
   exports: {
     Session: exports.durableObject({ storage: "sqlite" }),
+    EnvRelay: exports.durableObject({ storage: "sqlite" }),
   },
 });
 
@@ -34,7 +35,8 @@ export default defineConfig({
         exportName: "CodemodeSandbox",
         worker: CodemodeSandboxWorker,
       }),
-      SESSIONS: bindings.durableObject({ exportName: "Session", worker }),
+      SESSIONS: bindings.durableObject({ exportName: "Session" as const, worker }),
+      ENV_RELAYS: bindings.durableObject({ exportName: "EnvRelay" as const, worker }),
       DB: bindings.d1({ name: "pi-durable", id: "bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0" }),
     },
   },

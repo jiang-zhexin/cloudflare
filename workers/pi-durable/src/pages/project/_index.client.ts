@@ -50,6 +50,7 @@ import {
   type ChatMessageItem,
   type InlineBranchGroup,
   type NestedToolCallView,
+  type SessionSnapshotState,
   type ThinkingView,
   type ToolCallStatus,
   type ToolCallView,
@@ -59,6 +60,7 @@ import {
   MAX_PROMPT_IMAGES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
   type ConversationSummary,
+  type ProjectEnvGrantSummary,
   type ThinkingLevel,
 } from "@/shared/protocol.ts";
 
@@ -135,6 +137,9 @@ class ProjectChat extends HTMLElement {
   #draftModel: ModelRef | undefined;
   #pendingModel: ModelRef | undefined;
   #draftThinkingLevel: ThinkingLevel | undefined;
+  #draftEnvGrantId: string | null | undefined = undefined;
+  #draftEnvCwd: string | undefined = undefined;
+  #activeEnvRevoked = false;
   #activeThinkingLevels: readonly ThinkingLevel[] = ["off"];
   #renderedTicksKey = "";
   #sliderDragging = false;
@@ -279,6 +284,39 @@ class ProjectChat extends HTMLElement {
   }
   get #sendBtn() {
     return this.querySelector<HTMLButtonElement>("[data-send-btn]");
+  }
+  get #envRevokedBar() {
+    return this.querySelector<HTMLElement>("[data-env-revoked-bar]");
+  }
+  get #envTrigger() {
+    return this.querySelector<HTMLButtonElement>("[data-env-trigger]");
+  }
+  get #envTriggerDot() {
+    return this.querySelector<HTMLElement>("[data-env-trigger-dot]");
+  }
+  get #envTriggerLabel() {
+    return this.querySelector<HTMLElement>("[data-env-trigger-label]");
+  }
+  get #envPopover() {
+    return this.querySelector<HTMLElement>("[data-env-popover]");
+  }
+  get #envPopoverTitle() {
+    return this.querySelector<HTMLElement>("[data-env-popover-title]");
+  }
+  get #envPopoverHint() {
+    return this.querySelector<HTMLElement>("[data-env-popover-hint]");
+  }
+  get #envPopoverOptions() {
+    return this.querySelector<HTMLElement>("[data-env-popover-options]");
+  }
+  get #envPopoverCwdWrap() {
+    return this.querySelector<HTMLElement>("[data-env-popover-cwd-wrap]");
+  }
+  get #envPopoverCwdInput() {
+    return this.querySelector<HTMLInputElement>("[data-env-popover-cwd-input]");
+  }
+  get #envPopoverReadonly() {
+    return this.querySelector<HTMLElement>("[data-env-popover-readonly]");
   }
   get #convMenu() {
     return this.querySelector<HTMLElement>("[data-conv-menu]");
@@ -465,6 +503,16 @@ class ProjectChat extends HTMLElement {
     window.addEventListener("pointerup", releaseSliderDrag, { signal });
     window.addEventListener("pointercancel", releaseSliderDrag, { signal });
     this.#thinkingSlider?.addEventListener("blur", releaseSliderDrag, { signal });
+    this.#envPopover?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "open") {
+          this.#renderEnvPopover();
+        }
+      },
+      { signal },
+    );
+    this.#envPopoverCwdInput?.addEventListener("change", () => this.#onEnvCwdCommit(), { signal });
     this.#composerForm?.addEventListener("submit", (event) => this.#onSubmit(event), { signal });
     this.#imageInput?.addEventListener(
       "change",
@@ -780,6 +828,8 @@ class ProjectChat extends HTMLElement {
     this.#draftModel = undefined;
     this.#pendingModel = undefined;
     this.#draftThinkingLevel = undefined;
+    this.#draftEnvGrantId = undefined;
+    this.#draftEnvCwd = undefined;
     this.#pendingThinkingLevel = undefined;
     this.#previewThinkingLevel = undefined;
     this.#sliderDragging = false;
@@ -815,6 +865,8 @@ class ProjectChat extends HTMLElement {
       this.#draftModel = undefined;
       this.#pendingModel = undefined;
       this.#draftThinkingLevel = undefined;
+      this.#draftEnvGrantId = undefined;
+      this.#draftEnvCwd = undefined;
       this.#pendingThinkingLevel = undefined;
       this.#previewThinkingLevel = undefined;
       this.#sliderDragging = false;
@@ -1075,6 +1127,7 @@ class ProjectChat extends HTMLElement {
       clampedThinkingLevel,
       isLoadingConversation || needsModel || activeModelDisabled,
     );
+    this.#syncEnvControl(state, effectiveConversationId, isLoadingConversation);
 
     if (this.#setupBanner && this.#setupBannerText) {
       if (needsKey) {
@@ -2088,7 +2141,10 @@ class ProjectChat extends HTMLElement {
 
     if (this.#sendBtn) {
       this.#sendBtn.disabled =
-        isLoadingConversation || this.#compressingImageCount > 0 || (hasImages && unsupported);
+        isLoadingConversation ||
+        this.#compressingImageCount > 0 ||
+        (hasImages && unsupported) ||
+        this.#activeEnvRevoked;
     }
   }
 
@@ -2291,6 +2347,14 @@ class ProjectChat extends HTMLElement {
         )
       : undefined;
 
+    const draftEnv = isDraft ? this.#resolveDraftEnvSelection() : undefined;
+
+    if (!isDraft && this.#activeEnvRevoked) {
+      this.#localRuntimeError = "该对话绑定的执行环境已被撤销，请点击上方按钮分叉为无环境新对话。";
+      this.#renderSession();
+      return;
+    }
+
     this.#localRuntimeError = null;
     if (
       this.#session.submitPrompt(
@@ -2298,6 +2362,7 @@ class ProjectChat extends HTMLElement {
         draftModel,
         draftThinkingLevel,
         imagePayloads.length > 0 ? imagePayloads : undefined,
+        draftEnv,
       )
     ) {
       input.value = "";
@@ -2785,7 +2850,339 @@ class ProjectChat extends HTMLElement {
       case "abort-run":
         this.#session.abort();
         break;
+      case "select-env-grant": {
+        const rawId = actionEl.dataset.grantId ?? "";
+        const nextGrantId = rawId.length > 0 ? rawId : null;
+        this.#applyEnvSelection(nextGrantId);
+        break;
+      }
+      case "fork-clear-env": {
+        const convId = this.#session.state.activeConversationId;
+        if (convId === null) return;
+        this.#setPendingForkEdit(null);
+        this.#session.forkConversation({
+          conversationId: convId,
+          mode: "fork",
+          clearEnv: true,
+        });
+        this.#chatInput?.focus();
+        break;
+      }
     }
+  }
+
+  #resolveAvailableEnvGrants(state: SessionSnapshotState): readonly ProjectEnvGrantSummary[] {
+    if (state.envGrants.length > 0 || state.connection === "connected") {
+      return state.envGrants;
+    }
+    return (this.#projectDetail?.envGrants ?? []).map((item) => ({
+      id: item.id,
+      hostId: item.hostId,
+      alias: item.alias,
+      hostName: item.hostName,
+      defaultCwd: item.defaultCwd,
+      grantedBy: item.grantedBy,
+      grantedByName: item.grantedByName,
+      online: item.online,
+      ...(item.os ? { os: item.os } : {}),
+      ...(item.arch ? { arch: item.arch } : {}),
+    }));
+  }
+
+  #resolveDefaultEnvGrantId(state: SessionSnapshotState): string | undefined {
+    const grants = this.#resolveAvailableEnvGrants(state);
+    const candidate = state.defaultEnvGrantId ?? this.#projectDetail?.settings.defaultEnvGrantId;
+    if (candidate && grants.some((item) => item.id === candidate)) {
+      return candidate;
+    }
+    return undefined;
+  }
+
+  #resolveDraftEnvSelection():
+    | { readonly grantId: string | null; readonly cwd?: string | null }
+    | undefined {
+    if (!this.#session) return undefined;
+    const state = this.#session.state;
+    const grants = this.#resolveAvailableEnvGrants(state);
+    if (grants.length === 0) return undefined;
+
+    let grantId: string | null;
+    if (this.#draftEnvGrantId === undefined) {
+      grantId = this.#resolveDefaultEnvGrantId(state) ?? null;
+    } else if (
+      this.#draftEnvGrantId !== null &&
+      !grants.some((item) => item.id === this.#draftEnvGrantId)
+    ) {
+      grantId = null;
+    } else {
+      grantId = this.#draftEnvGrantId;
+    }
+
+    if (grantId === null) {
+      return { grantId: null };
+    }
+    const cwd = this.#draftEnvCwd?.trim();
+    return cwd ? { grantId, cwd } : { grantId };
+  }
+
+  #getConversationEnvStatus(state: SessionSnapshotState, effectiveConversationId: number | null) {
+    const grants = this.#resolveAvailableEnvGrants(state);
+    const activeSummary =
+      effectiveConversationId === null
+        ? undefined
+        : state.conversations.find((item) => item.id === effectiveConversationId);
+
+    const hasEntries =
+      effectiveConversationId !== null &&
+      state.activeConversationId === effectiveConversationId &&
+      (state.olderEntries.length > 0 ||
+        (state.view?.entries.length ?? 0) > 0 ||
+        state.view?.before !== undefined);
+
+    const locked = effectiveConversationId !== null && hasEntries;
+
+    let grantId: string | null;
+    let cwd: string | undefined;
+    if (effectiveConversationId === null) {
+      const draft = this.#resolveDraftEnvSelection();
+      grantId = draft?.grantId ?? null;
+      cwd = draft?.cwd ?? undefined;
+    } else {
+      grantId = activeSummary?.envGrantId ?? null;
+      cwd = activeSummary?.envCwd;
+    }
+
+    const grant = grantId === null ? undefined : grants.find((item) => item.id === grantId);
+    const revoked = grantId !== null && grant === undefined;
+
+    return {
+      grants,
+      locked,
+      grantId,
+      grant,
+      revoked,
+      cwd: cwd?.trim() || grant?.defaultCwd || "",
+      rawCwd: cwd ?? "",
+    };
+  }
+
+  #syncEnvControl(
+    state: SessionSnapshotState,
+    effectiveConversationId: number | null,
+    isLoadingConversation: boolean,
+  ) {
+    const trigger = this.#envTrigger;
+    const dot = this.#envTriggerDot;
+    const label = this.#envTriggerLabel;
+    const revokedBar = this.#envRevokedBar;
+    if (!trigger || !dot || !label) return;
+
+    const info = this.#getConversationEnvStatus(state, effectiveConversationId);
+    this.#activeEnvRevoked = info.revoked && effectiveConversationId !== null;
+
+    if (revokedBar) {
+      revokedBar.hidden = !this.#activeEnvRevoked;
+    }
+
+    const shouldShow = info.grants.length > 0 || info.grantId !== null;
+    trigger.hidden = !shouldShow;
+    trigger.disabled = isLoadingConversation;
+    if (!shouldShow) {
+      if (this.#envPopover?.matches(":popover-open")) {
+        this.#envPopover.hidePopover();
+      }
+      return;
+    }
+
+    if (info.revoked) {
+      trigger.dataset.state = "revoked";
+      dot.dataset.status = "revoked";
+      label.textContent = "环境已撤销";
+      trigger.title = "当前对话绑定的执行环境已被撤销";
+    } else if (info.grant) {
+      trigger.dataset.state = "active";
+      dot.dataset.status = info.grant.online ? "online" : "offline";
+      label.textContent = info.grant.alias;
+      const cwdSuffix = info.cwd ? ` · ${info.cwd}` : "";
+      trigger.title = `${info.grant.alias}（${info.grant.online ? "在线" : "离线"}）${cwdSuffix}${info.locked ? " · 已锁定" : ""}`;
+    } else {
+      trigger.dataset.state = "none";
+      dot.dataset.status = "none";
+      label.textContent = info.locked ? "无环境（已锁定）" : "无环境";
+      trigger.title = info.locked
+        ? "当前对话未绑定执行环境（对话开始后已锁定）"
+        : "选择执行环境（发送首条消息后锁定）";
+    }
+
+    if (this.#envPopover?.matches(":popover-open")) {
+      this.#renderEnvPopover();
+    }
+  }
+
+  #renderEnvPopover() {
+    if (!this.#session) return;
+    const state = this.#session.state;
+    const effectiveConversationId = state.pendingConversationId ?? state.activeConversationId;
+    const info = this.#getConversationEnvStatus(state, effectiveConversationId);
+
+    const titleEl = this.#envPopoverTitle;
+    const hintEl = this.#envPopoverHint;
+    const optionsEl = this.#envPopoverOptions;
+    const cwdWrap = this.#envPopoverCwdWrap;
+    const cwdInput = this.#envPopoverCwdInput;
+    const readonlyEl = this.#envPopoverReadonly;
+    if (!optionsEl || !readonlyEl) return;
+
+    if (info.locked) {
+      if (titleEl) titleEl.textContent = "当前对话执行环境";
+      if (hintEl) hintEl.textContent = "已锁定";
+      optionsEl.hidden = true;
+      if (cwdWrap) cwdWrap.hidden = true;
+      readonlyEl.hidden = false;
+      readonlyEl.replaceChildren();
+
+      const addRow = (k: string, v: string) => {
+        const row = document.createElement("div");
+        row.className = "env-ro-row";
+        const keySpan = document.createElement("span");
+        keySpan.textContent = k;
+        const valSpan = document.createElement("span");
+        valSpan.className = "env-ro-val";
+        valSpan.textContent = v;
+        row.appendChild(keySpan);
+        row.appendChild(valSpan);
+        readonlyEl.appendChild(row);
+      };
+
+      if (info.revoked) {
+        addRow("状态", "已撤销（不可用）");
+      } else if (info.grant) {
+        addRow("环境", info.grant.alias);
+        addRow("机器", info.grant.hostName);
+        if (info.grant.os || info.grant.arch) {
+          addRow("系统", [info.grant.os, info.grant.arch].filter(Boolean).join(" / "));
+        }
+        addRow("连接状态", info.grant.online ? "在线" : "离线");
+        addRow("授权人", info.grant.grantedByName);
+        addRow("工作目录", info.cwd || "远端默认目录");
+      } else {
+        addRow("环境", "不使用（纯对话模式）");
+      }
+
+      const note = document.createElement("p");
+      note.className = "env-ro-note";
+      note.textContent = "对话开始后执行环境已锁定，如需切换环境请新建或分叉对话。";
+      readonlyEl.appendChild(note);
+      return;
+    }
+
+    if (titleEl) titleEl.textContent = "选择执行环境";
+    if (hintEl) hintEl.textContent = "发首条消息后锁定";
+    readonlyEl.hidden = true;
+    optionsEl.hidden = false;
+
+    const fragment = document.createDocumentFragment();
+    const makeOption = (
+      grantId: string | null,
+      name: string,
+      meta: string,
+      dotStatus: "online" | "offline" | "none",
+      selected: boolean,
+    ) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "env-option-btn";
+      btn.dataset.action = "select-env-grant";
+      btn.dataset.grantId = grantId ?? "";
+      btn.setAttribute("aria-pressed", String(selected));
+
+      const main = document.createElement("span");
+      main.className = "env-option-main";
+
+      const nameRow = document.createElement("span");
+      nameRow.className = "env-option-name";
+      const dotSpan = document.createElement("span");
+      dotSpan.className = "env-dot";
+      dotSpan.dataset.status = dotStatus;
+      dotSpan.setAttribute("aria-hidden", "true");
+      nameRow.appendChild(dotSpan);
+      nameRow.appendChild(document.createTextNode(name));
+
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "env-option-meta";
+      metaSpan.textContent = meta;
+
+      main.appendChild(nameRow);
+      main.appendChild(metaSpan);
+      btn.appendChild(main);
+      return btn;
+    };
+
+    fragment.appendChild(
+      makeOption(
+        null,
+        "不使用（纯对话）",
+        "不启用文件读写与命令执行工具",
+        "none",
+        info.grantId === null,
+      ),
+    );
+
+    for (const grant of info.grants) {
+      const metaParts = [grant.online ? "在线" : "离线", `授权人：${grant.grantedByName}`];
+      if (grant.defaultCwd) metaParts.push(grant.defaultCwd);
+      fragment.appendChild(
+        makeOption(
+          grant.id,
+          grant.alias,
+          metaParts.join(" · "),
+          grant.online ? "online" : "offline",
+          info.grantId === grant.id,
+        ),
+      );
+    }
+
+    optionsEl.replaceChildren(fragment);
+
+    if (cwdWrap && cwdInput) {
+      const hasSelectedEnv = info.grant !== undefined;
+      cwdWrap.hidden = !hasSelectedEnv;
+      if (hasSelectedEnv) {
+        cwdInput.placeholder = info.grant?.defaultCwd || "留空使用远端默认目录";
+        if (document.activeElement !== cwdInput) {
+          cwdInput.value = info.rawCwd;
+        }
+      }
+    }
+  }
+
+  #applyEnvSelection(grantId: string | null) {
+    if (!this.#session) return;
+    const state = this.#session.state;
+    const activeId = state.activeConversationId;
+    if (activeId === null) {
+      this.#draftEnvGrantId = grantId;
+      this.#draftEnvCwd = undefined;
+      this.#renderSession();
+      this.#renderEnvPopover();
+      return;
+    }
+    this.#session.setConversationEnv(grantId, null);
+  }
+
+  #onEnvCwdCommit() {
+    if (!this.#session || !this.#envPopoverCwdInput) return;
+    const raw = this.#envPopoverCwdInput.value.trim();
+    const state = this.#session.state;
+    const activeId = state.activeConversationId;
+    if (activeId === null) {
+      this.#draftEnvCwd = raw.length > 0 ? raw : undefined;
+      this.#renderSession();
+      return;
+    }
+    const info = this.#getConversationEnvStatus(state, activeId);
+    if (info.locked || info.grantId === null) return;
+    this.#session.setConversationEnv(info.grantId, raw.length > 0 ? raw : null);
   }
 }
 

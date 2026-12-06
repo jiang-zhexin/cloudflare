@@ -45,6 +45,8 @@ const modelRefSchema = v.object({
   provider: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
   modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
 });
+const envGrantIdSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128));
+const envCwdSchema = v.pipe(v.string(), v.trim(), v.maxLength(1024));
 const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 
 export const promptImageSchema = v.object({
@@ -119,6 +121,7 @@ const clientCommandSchema = v.pipe(
       ),
       initialPrompt: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
       initialImages: v.optional(promptImagesSchema),
+      clearEnv: v.optional(v.boolean()),
     }),
     v.object({
       type: v.literal("conversation.tree"),
@@ -140,8 +143,17 @@ const clientCommandSchema = v.pipe(
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
       thinkingLevel: v.optional(thinkingLevelSchema),
+      envGrantId: v.optional(v.nullable(envGrantIdSchema)),
+      envCwd: v.optional(v.nullable(envCwdSchema)),
       content: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
       images: v.optional(promptImagesSchema),
+    }),
+    v.object({
+      type: v.literal("conversation.env"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      envGrantId: v.nullable(envGrantIdSchema),
+      envCwd: v.optional(v.nullable(envCwdSchema)),
     }),
     v.object({
       type: v.literal("conversation.model"),
@@ -198,12 +210,27 @@ export interface ConversationParentRef {
   readonly at: number;
 }
 
+export interface ProjectEnvGrantSummary {
+  readonly id: string;
+  readonly hostId: string;
+  readonly alias: string;
+  readonly hostName: string;
+  readonly defaultCwd: string;
+  readonly grantedBy: string;
+  readonly grantedByName: string;
+  readonly online: boolean;
+  readonly os?: string;
+  readonly arch?: string;
+}
+
 export interface ConversationSummary {
   readonly id: number;
   readonly title?: string;
   readonly parent?: ConversationParentRef;
   readonly rootId: number;
   readonly standalone?: boolean;
+  readonly envGrantId?: string;
+  readonly envCwd?: string;
 }
 
 export interface ConversationTreeNode {
@@ -271,6 +298,8 @@ export type ServerEvent =
   | {
       readonly type: "session.snapshot";
       readonly conversations: readonly ConversationSummary[];
+      readonly envGrants: readonly ProjectEnvGrantSummary[];
+      readonly defaultEnvGrantId?: string;
     }
   | {
       readonly type: "conversation.view";
