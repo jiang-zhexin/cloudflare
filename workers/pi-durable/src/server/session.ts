@@ -9,6 +9,7 @@ import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/mo
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
   AgentDoc,
+  type AgentState,
   configure,
   createRegistry,
   type Conversation,
@@ -20,6 +21,7 @@ import {
   defineDocFamily,
   type EntryId,
   type EntryRecord,
+  type Extension,
   Harness,
   InboxDoc,
   LiveDoc,
@@ -66,8 +68,10 @@ import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore } from "./credentials.ts";
 import {
   ConversationEnvDoc,
+  POWERSHELL_TOOL_EXTENSION_NAME,
   ProjectEnvManager,
   type createProjectCodingToolsExtension,
+  type createProjectPowerShellToolExtension,
 } from "./env-client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env-crypto.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
@@ -263,6 +267,12 @@ function buildAttributedUserInput(
   return [textBlock, ...imageBlocks];
 }
 
+function hasAgentExtension(extensions: AgentState["extensions"], name: string): boolean {
+  if (extensions === undefined) return false;
+  if (Array.isArray(extensions)) return extensions.includes(name);
+  return extensions.add?.includes(name) === true && extensions.remove?.includes(name) !== true;
+}
+
 const TREE_ENTRY_SCAN_PAGE = 200;
 const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
 const RELAY_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
@@ -284,6 +294,7 @@ export class Session extends DurableObject<Env> {
   #mcpClients!: McpClientManager;
   #envManager!: ProjectEnvManager;
   #codingToolsExtension!: ReturnType<typeof createProjectCodingToolsExtension>;
+  #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
   #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
@@ -470,16 +481,18 @@ export class Session extends DurableObject<Env> {
         get: (conversationId) => this.#getLockedEnvContext(conversationId),
         set: (conversationId, snapshot) => this.#setLockedEnvContext(conversationId, snapshot),
       };
-      const { harnessOptions, codingToolsExtension } = createChatHarnessOptions({
-        models: this.#models,
-        sandbox,
-        registry: this.#registry,
-        getSettings: () => this.#settings,
-        resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
-        getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
-        envContextStore,
-      });
+      const { harnessOptions, codingToolsExtension, powershellToolExtension } =
+        createChatHarnessOptions({
+          models: this.#models,
+          sandbox,
+          registry: this.#registry,
+          getSettings: () => this.#settings,
+          resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
+          getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
+          envContextStore,
+        });
       this.#codingToolsExtension = codingToolsExtension;
+      this.#powershellToolExtension = powershellToolExtension;
       this.#syncBuiltinExtensions();
       await this.#syncMcpExtensions();
       harness = await Harness.open(
@@ -1094,6 +1107,12 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  #buildEnvExtensions(hasPowerShell: boolean): readonly Extension[] {
+    return hasPowerShell
+      ? [this.#codingToolsExtension, this.#powershellToolExtension]
+      : [this.#codingToolsExtension];
+  }
+
   async #resolveConversationEffectiveModel(
     conversationId: ConversationId,
   ): Promise<ModelRef | undefined> {
@@ -1135,7 +1154,13 @@ export class Session extends DurableObject<Env> {
         input.envGrantId === undefined
           ? (this.#settings.defaultEnvGrantId ?? null)
           : input.envGrantId;
-      let resolvedEnvGrant: { readonly id: string; readonly defaultCwd: string } | undefined;
+      let resolvedEnvGrant:
+        | {
+            readonly id: string;
+            readonly defaultCwd: string;
+            readonly hasPowerShell: boolean;
+          }
+        | undefined;
       if (requestedGrantId !== null) {
         const projectId = this.#projectId;
         if (projectId === undefined) {
@@ -1148,13 +1173,19 @@ export class Session extends DurableObject<Env> {
         if (grant === null) {
           throw new Error("所选执行环境不存在或已被撤销，请重新选择。");
         }
-        resolvedEnvGrant = { id: grant.id, defaultCwd: grant.default_cwd };
+        const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
+        resolvedEnvGrant = {
+          id: grant.id,
+          defaultCwd: grant.default_cwd,
+          hasPowerShell: hostOs === "windows",
+        };
       }
 
       const resolvedCwd =
         resolvedEnvGrant === undefined
           ? undefined
           : input.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
+      const resolvedPowerShell = resolvedEnvGrant?.hasPowerShell === true;
 
       const result = await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
@@ -1180,7 +1211,7 @@ export class Session extends DurableObject<Env> {
             ...(resolvedEnvGrant === undefined
               ? {}
               : {
-                  extensions: { add: [this.#codingToolsExtension] },
+                  extensions: { add: this.#buildEnvExtensions(resolvedPowerShell) },
                   ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
                 }),
           });
@@ -1199,21 +1230,39 @@ export class Session extends DurableObject<Env> {
       conversation = await this.#requireConversation(result.conversationId);
     } else {
       conversation = await this.#requireConversation(input.conversationId as ConversationId);
-      const boundGrantId = await this.#harness.commit(async (tx) => {
+      const boundState = await this.#harness.commit(async (tx) => {
         const envDoc = await tx.doc(ConversationEnvDoc, conversation.id);
-        return envDoc.grantId;
+        const agent = await tx.doc(AgentDoc, conversation.id);
+        return {
+          grantId: envDoc.grantId,
+          hasPowerShellExtension: hasAgentExtension(
+            agent.extensions,
+            POWERSHELL_TOOL_EXTENSION_NAME,
+          ),
+        };
       }, BACKGROUND_CONTEXT);
-      if (boundGrantId !== undefined) {
+      if (boundState.grantId !== undefined) {
         const projectId = this.#projectId;
         const grant =
           projectId === undefined
             ? null
             : await getProjectEnvGrant.run(this.env.DB, {
-                id: boundGrantId,
+                id: boundState.grantId,
                 project_id: projectId,
               });
         if (grant === null) {
           throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉为无环境新对话。");
+        }
+        const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
+        if (hostOs !== undefined) {
+          const wantPowerShell = hostOs === "windows";
+          if (wantPowerShell !== boundState.hasPowerShellExtension) {
+            await this.#harness.commit(async (tx) => {
+              await configure(tx, conversation.id, {
+                extensions: { add: this.#buildEnvExtensions(wantPowerShell) },
+              });
+            }, BACKGROUND_CONTEXT);
+          }
         }
       }
       if (images.length > 0) {
@@ -1347,6 +1396,9 @@ export class Session extends DurableObject<Env> {
       const copiedThinking = sourceAgent.thinkingLevel;
       const copiedGrantId = input.clearEnv ? undefined : sourceEnv.grantId;
       const copiedCwd = input.clearEnv ? undefined : sourceAgent.cwd;
+      const copiedHasPowerShell =
+        !input.clearEnv &&
+        hasAgentExtension(sourceAgent.extensions, POWERSHELL_TOOL_EXTENSION_NAME);
 
       let forkedRecord: ConversationRecord;
       if (targetAt !== undefined) {
@@ -1373,7 +1425,7 @@ export class Session extends DurableObject<Env> {
             ...(copiedGrantId === undefined
               ? {}
               : {
-                  extensions: { add: [this.#codingToolsExtension] },
+                  extensions: { add: this.#buildEnvExtensions(copiedHasPowerShell) },
                   ...(copiedCwd === undefined ? {} : { cwd: copiedCwd }),
                 }),
           });
@@ -1767,7 +1819,13 @@ export class Session extends DurableObject<Env> {
         await this.#requireConversation(id);
         await this.#ensureViewsRestoredForConversation(id, socket);
 
-        let resolvedGrant: { readonly id: string; readonly defaultCwd: string } | undefined;
+        let resolvedGrant:
+          | {
+              readonly id: string;
+              readonly defaultCwd: string;
+              readonly hasPowerShell: boolean;
+            }
+          | undefined;
         if (command.envGrantId !== null) {
           const projectId = this.#projectId;
           if (projectId === undefined) {
@@ -1780,13 +1838,19 @@ export class Session extends DurableObject<Env> {
           if (grant === null) {
             throw new Error("所选执行环境不存在或已被撤销。");
           }
-          resolvedGrant = { id: grant.id, defaultCwd: grant.default_cwd };
+          const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
+          resolvedGrant = {
+            id: grant.id,
+            defaultCwd: grant.default_cwd,
+            hasPowerShell: hostOs === "windows",
+          };
         }
 
         const resolvedCwd =
           resolvedGrant === undefined
             ? undefined
             : command.envCwd?.trim() || resolvedGrant.defaultCwd.trim() || undefined;
+        const resolvedPowerShell = resolvedGrant?.hasPowerShell === true;
 
         await this.#harness.commit(async (tx) => {
           const latest = await tx.latestEntryId(id);
@@ -1801,7 +1865,7 @@ export class Session extends DurableObject<Env> {
           } else {
             envDoc.grantId = resolvedGrant.id;
             await configure(tx, id, {
-              extensions: { add: [this.#codingToolsExtension] },
+              extensions: { add: this.#buildEnvExtensions(resolvedPowerShell) },
               cwd: resolvedCwd ?? null,
             });
           }

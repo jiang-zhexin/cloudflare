@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, type EnvTarget } from "@earendil-works/pi-durable";
+import { defineDoc, defineExtension, type EnvTarget } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { createCodingTools } from "@earendil-works/pi-durable/tools";
+import { createCodingTools, createPowerShellTool } from "@earendil-works/pi-durable/tools";
 import {
   Connection,
   RemoteExecutionEnv,
@@ -19,9 +19,11 @@ import {
 } from "./env-relay.ts";
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
+export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
 
 const CHANNEL_OPEN_TIMEOUT_MS = 25_000;
 const CONNECTION_IDLE_TIMEOUT_MS = 30_000;
+const HOST_INFO_PROBE_TIMEOUT_MS = 5_000;
 const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
 export type ConversationEnvState = {
@@ -40,6 +42,13 @@ export const ConversationEnvDoc = defineDoc<ConversationEnvState>({
 
 export function createProjectCodingToolsExtension() {
   return createCodingTools();
+}
+
+export function createProjectPowerShellToolExtension() {
+  return defineExtension({
+    name: POWERSHELL_TOOL_EXTENSION_NAME,
+    tools: [createPowerShellTool()],
+  });
 }
 
 interface PendingChannelOpen {
@@ -183,6 +192,39 @@ export class ProjectEnvManager {
     };
     this.#resolvedMeta.set(trackedEnv, resolved);
     return resolved;
+  }
+
+  async resolveHostOsForGrant(grant: {
+    readonly host_id: string;
+    readonly host_user_id: string;
+    readonly host_os: string | null;
+    readonly host_hostname: string | null;
+  }): Promise<string | undefined> {
+    if (grant.host_os) return grant.host_os;
+    const entry = this.#getOrCreatePoolEntry(grant.host_id, grant.host_user_id);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), HOST_INFO_PROBE_TIMEOUT_MS);
+    this.#beginActivity(entry);
+    try {
+      const remoteInfo = await entry.connection.info(controller.signal);
+      if (remoteInfo.os) {
+        void updateEnvHostInfo
+          .run(this.#env.DB, {
+            id: grant.host_id,
+            os: remoteInfo.os,
+            arch: remoteInfo.arch,
+            hostname: grant.host_hostname ?? null,
+            updated_at: Date.now(),
+          })
+          .catch(() => undefined);
+      }
+      return remoteInfo.os || undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+      this.#endActivity(entry);
+    }
   }
 
   closeHost(hostId: string): void {

@@ -21,6 +21,8 @@ import {
   CODING_TOOLS_EXTENSION_NAME,
   ConversationEnvDoc,
   createProjectCodingToolsExtension,
+  createProjectPowerShellToolExtension,
+  POWERSHELL_TOOL_EXTENSION_NAME,
   type ResolvedConversationEnv,
 } from "./env-client.ts";
 import { MCP_EXTENSION_PREFIX } from "./mcp.ts";
@@ -58,6 +60,7 @@ export function createChatHarnessOptions(options: {
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
+  readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
 } {
   const inFlightEnvContext = new Map<ConversationId, Promise<LockedEnvPromptContext | undefined>>();
 
@@ -178,22 +181,27 @@ export function createChatHarnessOptions(options: {
   });
 
   const codingToolsExtension = createProjectCodingToolsExtension();
+  const powershellToolExtension = createProjectPowerShellToolExtension();
 
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
   registry.install(codingToolsExtension);
+  registry.install(powershellToolExtension);
 
   const harnessOptions: HarnessOptions = {
     models: options.models,
     registry,
-    // Dynamically include every installed extension except coding-tools by default;
-    // conversations bound to a remote execution environment opt in via AgentDoc.extensions = { add: [codingToolsExtension] }.
+    // Dynamically include every installed extension except env opt-in extensions by default;
+    // conversations bound to a remote execution environment opt in via AgentDoc.extensions.
     settings: () => ({
       extensions: registry
         .snapshot()
         .installed()
-        .filter((ext) => ext.name !== CODING_TOOLS_EXTENSION_NAME),
+        .filter(
+          (ext) =>
+            ext.name !== CODING_TOOLS_EXTENSION_NAME && ext.name !== POWERSHELL_TOOL_EXTENSION_NAME,
+        ),
     }),
     env: (target, context) => options.resolveEnv(target, context),
     conversationCreated: (tx, conversation) => {
@@ -227,5 +235,5 @@ export function createChatHarnessOptions(options: {
     },
   };
 
-  return { harnessOptions, codingToolsExtension };
+  return { harnessOptions, codingToolsExtension, powershellToolExtension };
 }
