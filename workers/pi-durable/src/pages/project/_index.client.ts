@@ -1724,7 +1724,7 @@ class ProjectChat extends HTMLElement {
       }
       if (bodyEl) {
         bodyEl.hidden = item.text.length === 0;
-        const useMarkdown = item.role === "assistant" && !item.isError;
+        const useMarkdown = (item.role === "assistant" || item.role === "user") && !item.isError;
         if (useMarkdown) {
           bodyEl.classList.add("md-prose");
           let renderer = this.#markdownRenderers.get(item.key);
