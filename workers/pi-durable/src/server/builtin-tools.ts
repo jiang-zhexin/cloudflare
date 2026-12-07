@@ -1,4 +1,5 @@
 import type { JsonValue } from "@earendil-works/chord/json";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   defineExtension,
   defineTool,
@@ -7,6 +8,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, lit, map, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 
+import { createScheduleTool, type createScheduleRuntimeExtension } from "./schedule.ts";
 import { withToolPrompt } from "./system-prompt.ts";
 
 export type BuiltinToolExposure = "direct" | "codemode";
@@ -18,7 +20,7 @@ export interface BuiltinToolConfig {
 
 export type BuiltinToolSettingsMap = Readonly<Record<string, BuiltinToolConfig>>;
 
-export const BUILTIN_TOOL_IDS = ["fetch"] as const;
+export const BUILTIN_TOOL_IDS = ["fetch", "schedule"] as const;
 export type BuiltinToolId = (typeof BUILTIN_TOOL_IDS)[number];
 
 export interface BuiltinToolCatalogItem {
@@ -36,6 +38,13 @@ export const BUILTIN_TOOLS_CATALOG: readonly BuiltinToolCatalogItem[] = [
     id: "fetch",
     name: "fetch",
     description: "Fetch API 工具。",
+    defaultEnabled: true,
+    defaultExposure: "direct",
+  },
+  {
+    id: "schedule",
+    name: "schedule",
+    description: "定时唤醒工作流的工具。",
     defaultEnabled: true,
     defaultExposure: "direct",
   },
@@ -643,8 +652,16 @@ export function createFetchTool(exposure: BuiltinToolExposure) {
   );
 }
 
+export interface ProjectBuiltinExtensionDeps {
+  readonly schedule?: {
+    readonly sandbox: CodemodeSandboxBase;
+    readonly runnerTask: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
+  };
+}
+
 export function buildProjectBuiltinExtensions(
   overrides?: BuiltinToolSettingsMap,
+  deps?: ProjectBuiltinExtensionDeps,
 ): readonly Extension[] {
   const extensions: Extension[] = [];
   for (const item of BUILTIN_TOOLS_CATALOG) {
@@ -659,6 +676,22 @@ export function buildProjectBuiltinExtensions(
             tools: [createFetchTool(config.exposure)],
           }),
         );
+        break;
+      case "schedule":
+        if (deps?.schedule !== undefined) {
+          extensions.push(
+            defineExtension({
+              name: buildBuiltinExtensionName(item.id),
+              tools: [
+                createScheduleTool({
+                  exposure: config.exposure,
+                  sandbox: deps.schedule.sandbox,
+                  runnerTask: deps.schedule.runnerTask,
+                }),
+              ],
+            }),
+          );
+        }
         break;
     }
   }

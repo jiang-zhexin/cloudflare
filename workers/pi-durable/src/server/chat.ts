@@ -27,6 +27,7 @@ import {
 } from "./env-client.ts";
 import { MCP_EXTENSION_PREFIX } from "./mcp.ts";
 import { loadRemotePromptContext, type LockedEnvPromptContext } from "./remote-context.ts";
+import { createScheduleRuntimeExtension } from "./schedule.ts";
 import {
   buildPreamble,
   buildRulesSection,
@@ -61,6 +62,7 @@ export function createChatHarnessOptions(options: {
   readonly harnessOptions: HarnessOptions;
   readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
   readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
+  readonly scheduleRunnerTask: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
 } {
   const inFlightEnvContext = new Map<ConversationId, Promise<LockedEnvPromptContext | undefined>>();
 
@@ -182,12 +184,15 @@ export function createChatHarnessOptions(options: {
 
   const codingToolsExtension = createProjectCodingToolsExtension();
   const powershellToolExtension = createProjectPowerShellToolExtension();
+  const { extension: scheduleRuntimeExtension, runnerTask: scheduleRunnerTask } =
+    createScheduleRuntimeExtension(options.sandbox);
 
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
   registry.install(codingToolsExtension);
   registry.install(powershellToolExtension);
+  registry.install(scheduleRuntimeExtension);
 
   const harnessOptions: HarnessOptions = {
     models: options.models,
@@ -235,5 +240,10 @@ export function createChatHarnessOptions(options: {
     },
   };
 
-  return { harnessOptions, codingToolsExtension, powershellToolExtension };
+  return {
+    harnessOptions,
+    codingToolsExtension,
+    powershellToolExtension,
+    scheduleRunnerTask,
+  };
 }

@@ -88,6 +88,7 @@ import {
 } from "./media.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
 import type { LockedEnvPromptContext } from "./remote-context.ts";
+import type { createScheduleRuntimeExtension } from "./schedule.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import type { ConversationEnvContextStore } from "./system-prompt.ts";
 import {
@@ -295,6 +296,7 @@ export class Session extends DurableObject<Env> {
   #envManager!: ProjectEnvManager;
   #codingToolsExtension!: ReturnType<typeof createProjectCodingToolsExtension>;
   #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
+  #scheduleRunnerTask!: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
   #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
@@ -481,7 +483,7 @@ export class Session extends DurableObject<Env> {
         get: (conversationId) => this.#getLockedEnvContext(conversationId),
         set: (conversationId, snapshot) => this.#setLockedEnvContext(conversationId, snapshot),
       };
-      const { harnessOptions, codingToolsExtension, powershellToolExtension } =
+      const { harnessOptions, codingToolsExtension, powershellToolExtension, scheduleRunnerTask } =
         createChatHarnessOptions({
           models: this.#models,
           sandbox,
@@ -493,6 +495,7 @@ export class Session extends DurableObject<Env> {
         });
       this.#codingToolsExtension = codingToolsExtension;
       this.#powershellToolExtension = powershellToolExtension;
+      this.#scheduleRunnerTask = scheduleRunnerTask;
       this.#syncBuiltinExtensions();
       await this.#syncMcpExtensions();
       harness = await Harness.open(
@@ -562,7 +565,12 @@ export class Session extends DurableObject<Env> {
   }
 
   #syncBuiltinExtensions(): void {
-    const nextExtensions = buildProjectBuiltinExtensions(this.#settings.builtinTools);
+    const nextExtensions = buildProjectBuiltinExtensions(this.#settings.builtinTools, {
+      schedule: {
+        sandbox: this.#sandbox,
+        runnerTask: this.#scheduleRunnerTask,
+      },
+    });
     const nextNames = new Set(nextExtensions.map((extension) => extension.name));
 
     for (const existingName of this.#installedBuiltinExtensions) {
@@ -1642,7 +1650,7 @@ export class Session extends DurableObject<Env> {
         for (const targetId of idsToDelete) {
           const cid = targetId as ConversationId;
           const conv = await this.#harness.conversation(cid, BACKGROUND_CONTEXT);
-          await conv?.abort(BACKGROUND_CONTEXT).catch(() => undefined);
+          await conv?.abort(BACKGROUND_CONTEXT, { background: true }).catch(() => undefined);
           const key = String(targetId);
           nextMeta[key] = { ...nextMeta[key], deleted: true };
         }
