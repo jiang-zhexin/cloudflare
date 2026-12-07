@@ -29,7 +29,8 @@
     "marked": "^18.4.0",
     "reylo": "^0.10.0",
     "shiki": "^4.6.0",
-    "valibot": "^1.6.0"
+    "valibot": "^1.6.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.0",

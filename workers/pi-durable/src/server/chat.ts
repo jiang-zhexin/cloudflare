@@ -6,21 +6,38 @@ import {
   createRegistry,
   defineExtension,
   section,
+  type ConversationId,
   type EnvTarget,
   type HarnessOptions,
   type ModelRef,
+  type PromptInput,
   type Registry,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 
 import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
-import { CODING_TOOLS_EXTENSION_NAME, createProjectCodingToolsExtension } from "./env-client.ts";
+import {
+  CODING_TOOLS_EXTENSION_NAME,
+  ConversationEnvDoc,
+  createProjectCodingToolsExtension,
+  type ResolvedConversationEnv,
+} from "./env-client.ts";
+import { MCP_EXTENSION_PREFIX } from "./mcp.ts";
+import { loadRemotePromptContext, type LockedEnvPromptContext } from "./remote-context.ts";
+import {
+  buildPreamble,
+  buildRulesSection,
+  buildToolsSection,
+  formatCwdSection,
+  renderProjectContextSection,
+  renderSkillsSection,
+  type ConversationEnvContextStore,
+} from "./system-prompt.ts";
 
 export interface ProjectAgentSettings {
   readonly defaultModel?: ModelRef;
   readonly defaultThinkingLevel?: ModelThinkingLevel;
-  readonly systemPrompt?: string;
   /** When omitted or empty, all models from authorized providers are enabled. When non-empty, only listed models are allowed. */
   readonly enabledModels?: readonly ModelRef[];
   /** Per-project overrides for built-in tools; omitted tools inherit their catalog defaults. */
@@ -29,9 +46,6 @@ export interface ProjectAgentSettings {
   readonly defaultEnvGrantId?: string;
 }
 
-const DEFAULT_SYSTEM_PROMPT =
-  "You are a concise, helpful assistant. User messages may begin with a display name in brackets; treat it as speaker attribution. Authorized MCP servers are exposed to codemode under mcp__<server>_<user> namespaces; prefer the current speaker's namespace unless asked to use another member's server.";
-
 /** Application-owned, platform-independent chat composition with durable codemode, coding tools, and dynamic MCP extensions. */
 export function createChatHarnessOptions(options: {
   readonly models: Models;
@@ -39,31 +53,121 @@ export function createChatHarnessOptions(options: {
   readonly registry?: Registry;
   readonly getSettings: () => ProjectAgentSettings;
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
+  readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
+  readonly envContextStore: ConversationEnvContextStore;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
 } {
+  const inFlightEnvContext = new Map<ConversationId, Promise<LockedEnvPromptContext | undefined>>();
+
+  const hasBoundEnv = async (input: PromptInput, context: Context): Promise<boolean> => {
+    const envDoc = await input.read.snapshot(ConversationEnvDoc, input.conversationId, context);
+    return Boolean(envDoc?.grantId);
+  };
+
+  const resolveLockedEnvContext = async (
+    input: PromptInput,
+    context: Context,
+  ): Promise<LockedEnvPromptContext | undefined> => {
+    if (!(await hasBoundEnv(input, context))) {
+      return undefined;
+    }
+
+    const existing = await options.envContextStore.get(input.conversationId);
+    if (existing !== undefined) {
+      return existing;
+    }
+
+    const env = input.env;
+    if (env === undefined) {
+      return undefined;
+    }
+
+    const inflight = inFlightEnvContext.get(input.conversationId);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+
+    const meta = options.getEnvMeta(env);
+    if (meta === undefined) {
+      return {
+        cwd: env.cwd,
+        contextFiles: [],
+        skills: [],
+      };
+    }
+
+    const loadPromise = loadRemotePromptContext(env, meta.remoteInfo, context)
+      .then(async (locked) => {
+        await options.envContextStore.set(input.conversationId, locked);
+        return locked;
+      })
+      .finally(() => {
+        if (inFlightEnvContext.get(input.conversationId) === loadPromise) {
+          inFlightEnvContext.delete(input.conversationId);
+        }
+      });
+
+    inFlightEnvContext.set(input.conversationId, loadPromise);
+    return loadPromise;
+  };
+
   const chatExtension = defineExtension({
     name: "chat",
     sections: [
       section(
         "preamble",
-        () => options.getSettings().systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT,
-        { tag: false },
+        async (input, context) => buildPreamble(await hasBoundEnv(input, context)),
+        {
+          tag: false,
+        },
       ),
+      section("tools", (input) => buildToolsSection(input.agent.tools), { tag: true }),
       section(
-        "environment",
-        (input) => {
-          if (input.env === undefined) return undefined;
-          return `Remote execution environment is connected.\nWorking directory: ${input.env.cwd}\nYou can inspect files and run commands using read, write, edit, and bash.`;
+        "rules",
+        async (input, context) => {
+          const hasEnv = await hasBoundEnv(input, context);
+          const hasMcp = input.agent.extensions.some((ext) =>
+            ext.name.startsWith(MCP_EXTENSION_PREFIX),
+          );
+          return buildRulesSection({
+            declaredTools: input.agent.tools,
+            hasEnv,
+            hasMcp,
+          });
         },
         { tag: true },
       ),
       section(
-        "clock",
-        // Minute precision avoids appending a system-prompt delta on every request.
-        () => `Current time: ${new Date().toISOString().slice(0, 16)}Z.`,
-        { tag: false },
+        "project_context",
+        async (input, context) => {
+          const locked = await resolveLockedEnvContext(input, context);
+          return locked === undefined
+            ? undefined
+            : renderProjectContextSection(locked.contextFiles);
+        },
+        { tag: true },
+      ),
+      section(
+        "skills",
+        async (input, context) => {
+          const locked = await resolveLockedEnvContext(input, context);
+          if (locked === undefined) return undefined;
+          return renderSkillsSection(locked.skills, {
+            declaredTools: input.agent.tools,
+            callableTools: input.agent.callable,
+          });
+        },
+        { tag: true },
+      ),
+      section(
+        "cwd",
+        async (input, context) => {
+          const locked = await resolveLockedEnvContext(input, context);
+          return locked === undefined ? undefined : formatCwdSection(locked.cwd);
+        },
+        { tag: true },
       ),
     ],
   });

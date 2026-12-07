@@ -97,6 +97,7 @@ export class ProjectEnvManager {
   readonly #getProjectId: () => string | undefined;
   readonly #pendingOpens = new Set<PendingChannelOpen>();
   readonly #pool = new Map<string, HostConnectionPoolEntry>();
+  readonly #resolvedMeta = new WeakMap<ExecutionEnv, ResolvedConversationEnv>();
 
   constructor(env: Env, getProjectId: () => string | undefined) {
     this.#env = env;
@@ -109,6 +110,10 @@ export class ProjectEnvManager {
   ): Promise<ExecutionEnv | undefined> {
     const resolved = await this.resolveDetailedEnvForTarget(target, context);
     return resolved?.env;
+  }
+
+  getResolvedEnvMeta(env: ExecutionEnv): ResolvedConversationEnv | undefined {
+    return this.#resolvedMeta.get(env);
   }
 
   async resolveDetailedEnvForTarget(
@@ -167,7 +172,7 @@ export class ProjectEnvManager {
       () => this.#endActivity(entry),
     );
 
-    return {
+    const resolved: ResolvedConversationEnv = {
       env: trackedEnv,
       grantId: grant.id,
       hostId: grant.host_id,
@@ -176,6 +181,8 @@ export class ProjectEnvManager {
       cwd: resolvedCwd,
       remoteInfo,
     };
+    this.#resolvedMeta.set(trackedEnv, resolved);
+    return resolved;
   }
 
   closeHost(hostId: string): void {

@@ -159,7 +159,6 @@ const builtinToolsPatchSchema = v.pipe(
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
   defaultThinkingLevel: v.optional(v.nullable(thinkingLevelSchema)),
-  systemPrompt: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(20_000)))),
   enabledModels: v.optional(v.nullable(v.pipe(v.array(modelRefSchema), v.maxLength(2000)))),
   builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),
   defaultEnvGrantId: v.optional(v.nullable(v.pipe(v.string(), v.trim(), v.maxLength(128)))),

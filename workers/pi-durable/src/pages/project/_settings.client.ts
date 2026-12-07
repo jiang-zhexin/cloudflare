@@ -90,15 +90,6 @@ class ProjectSettings extends HTMLElement {
   get #renameStatus() {
     return this.querySelector<HTMLElement>("[data-rename-status]");
   }
-  get #agentForm() {
-    return this.querySelector<HTMLFormElement>("[data-agent-form]");
-  }
-  get #agentStatus() {
-    return this.querySelector<HTMLElement>("[data-agent-status]");
-  }
-  get #systemPromptInput() {
-    return this.querySelector<HTMLTextAreaElement>("#system-prompt-input");
-  }
   get #modelsScopeBadge() {
     return this.querySelector<HTMLElement>("[data-models-scope-badge]");
   }
@@ -360,9 +351,6 @@ class ProjectSettings extends HTMLElement {
     }
 
     this.#renameForm?.addEventListener("submit", (event) => void this.#onRename(event), {
-      signal,
-    });
-    this.#agentForm?.addEventListener("submit", (event) => void this.#onSaveAgent(event), {
       signal,
     });
     this.#bindCredForm?.addEventListener("submit", (event) => void this.#onBindCredential(event), {
@@ -747,11 +735,6 @@ class ProjectSettings extends HTMLElement {
     if (nameInput) {
       nameInput.value = detail.project.name;
       nameInput.disabled = !this.#isOwner;
-    }
-
-    if (this.#systemPromptInput) {
-      this.#systemPromptInput.value = detail.settings.systemPrompt ?? "";
-      this.#systemPromptInput.disabled = !this.#isOwner;
     }
 
     for (const el of this.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
@@ -2018,37 +2001,6 @@ class ProjectSettings extends HTMLElement {
       if (this.#renameStatus) {
         this.#renameStatus.textContent =
           error instanceof ApiError ? error.message : "保存失败，请重试。";
-      }
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  async #onSaveAgent(event: SubmitEvent) {
-    event.preventDefault();
-    if (!this.#isOwner || !this.#agentForm) return;
-
-    const formData = new FormData(this.#agentForm);
-    const rawPrompt = String(formData.get("systemPrompt") ?? "");
-    const systemPrompt = rawPrompt.trim().length > 0 ? rawPrompt : null;
-
-    const btn = this.#agentForm.querySelector<HTMLButtonElement>('button[type="submit"]');
-    if (btn) btn.disabled = true;
-    if (this.#agentStatus) this.#agentStatus.textContent = "";
-
-    try {
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        systemPrompt,
-      });
-      if (this.#detail) {
-        this.#detail = { ...this.#detail, settings };
-      }
-      if (this.#agentStatus) this.#agentStatus.textContent = "提示词已保存。";
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      if (this.#agentStatus) {
-        this.#agentStatus.textContent =
-          error instanceof ApiError ? error.message : "保存提示词失败，请重试。";
       }
     } finally {
       if (btn) btn.disabled = false;

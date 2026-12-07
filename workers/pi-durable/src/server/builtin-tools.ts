@@ -7,6 +7,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, lit, map, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 
+import { withToolPrompt } from "./system-prompt.ts";
+
 export type BuiltinToolExposure = "direct" | "codemode";
 
 export interface BuiltinToolConfig {
@@ -497,143 +499,148 @@ function headersToRecord(headers: Headers): Record<string, string> {
 }
 
 export function createFetchTool(exposure: BuiltinToolExposure) {
-  return defineTool({
-    name: "fetch",
-    description:
-      "Perform an HTTP request using the Fetch API (15s timeout). Returns text responses (with HTML main content extracted) or supported images directly. When fetching web pages or documentation, it is recommended to include the `Accept: text/markdown` header so servers supporting Markdown content negotiation return cleaner output.",
-    parameters: fetchParameters,
-    structuredOutputSchema: fetchStructuredOutputSchema,
-    callers: callersForExposure(exposure),
-    execute: async (args, _api, context): Promise<ToolExecutionResult> => {
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(args.url);
-      } catch {
-        return {
-          output: [{ type: "text", text: `Invalid URL: ${args.url}` }],
-          isError: true,
-        };
-      }
-
-      const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-      const signal = context.abortSignal
-        ? AbortSignal.any([context.abortSignal, timeoutSignal])
-        : timeoutSignal;
-
-      const init: RequestInit = {
-        signal,
-        ...(args.method === undefined ? {} : { method: args.method }),
-        ...(args.headers === undefined ? {} : { headers: args.headers }),
-        ...(args.body === undefined ? {} : { body: args.body }),
-        ...(args.redirect === undefined ? {} : { redirect: args.redirect }),
-      };
-
-      let response: Response;
-      try {
-        response = await fetch(parsedUrl.toString(), init);
-      } catch (error) {
-        const message =
-          timeoutSignal.aborted && !context.abortSignal?.aborted
-            ? `Fetch timed out after ${FETCH_TIMEOUT_MS / 1000}s`
-            : error instanceof Error
-              ? error.message
-              : String(error);
-        return {
-          output: [{ type: "text", text: `Fetch failed: ${message}` }],
-          isError: true,
-        };
-      }
-
-      const headers = headersToRecord(response.headers);
-      const finalUrl = response.url || parsedUrl.toString();
-      const contentTypeHeader = response.headers.get("content-type") ?? "";
-      const mimeType = parseMimeType(contentTypeHeader);
-
-      const baseMeta = {
-        ok: response.ok,
-        status: response.status,
-        statusText: response.statusText,
-        url: finalUrl,
-        redirected: response.redirected,
-        headers,
-      };
-      const statusHeader = formatStatusLine({
-        status: response.status,
-        statusText: response.statusText,
-        url: finalUrl,
-        contentType: contentTypeHeader,
-      });
-
-      const details: JsonValue = {
-        status: response.status,
-        url: finalUrl,
-        ...(mimeType ? { contentType: mimeType } : {}),
-      };
-
-      if (SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        const imageBlock = {
-          type: "image" as const,
-          data: bytesToBase64(bytes),
-          mimeType,
-        };
-        return {
-          output: [{ type: "text", text: statusHeader }, imageBlock],
-          structuredOutput: {
-            ...baseMeta,
-            body: imageBlock,
-          },
-          details,
-        };
-      }
-
-      if (isHtmlMimeType(mimeType)) {
-        const extracted = await extractHtmlMainContent(response);
-        const outputText = extracted ? `${statusHeader}\n\n${extracted}` : statusHeader;
-        return {
-          output: [{ type: "text", text: outputText }],
-          structuredOutput: {
-            ...baseMeta,
-            body: extracted,
-          },
-          details,
-        };
-      }
-
-      if (isTextMimeType(mimeType) || mimeType === "") {
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (mimeType === "" && bytes.byteLength > 0 && !looksLikeText(bytes)) {
-          const note = `[Binary response omitted (${bytes.byteLength} bytes)]`;
+  return withToolPrompt(
+    defineTool({
+      name: "fetch",
+      description:
+        "Perform an HTTP request using the Fetch API (15s timeout). Returns text responses (with HTML main content extracted) or supported images directly. When fetching web pages or documentation, it is recommended to include the `Accept: text/markdown` header so servers supporting Markdown content negotiation return cleaner output.",
+      parameters: fetchParameters,
+      structuredOutputSchema: fetchStructuredOutputSchema,
+      callers: callersForExposure(exposure),
+      execute: async (args, _api, context): Promise<ToolExecutionResult> => {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(args.url);
+        } catch {
           return {
-            output: [{ type: "text", text: `${statusHeader}\n\n${note}` }],
-            structuredOutput: baseMeta,
+            output: [{ type: "text", text: `Invalid URL: ${args.url}` }],
+            isError: true,
+          };
+        }
+
+        const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+        const signal = context.abortSignal
+          ? AbortSignal.any([context.abortSignal, timeoutSignal])
+          : timeoutSignal;
+
+        const init: RequestInit = {
+          signal,
+          ...(args.method === undefined ? {} : { method: args.method }),
+          ...(args.headers === undefined ? {} : { headers: args.headers }),
+          ...(args.body === undefined ? {} : { body: args.body }),
+          ...(args.redirect === undefined ? {} : { redirect: args.redirect }),
+        };
+
+        let response: Response;
+        try {
+          response = await fetch(parsedUrl.toString(), init);
+        } catch (error) {
+          const message =
+            timeoutSignal.aborted && !context.abortSignal?.aborted
+              ? `Fetch timed out after ${FETCH_TIMEOUT_MS / 1000}s`
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          return {
+            output: [{ type: "text", text: `Fetch failed: ${message}` }],
+            isError: true,
+          };
+        }
+
+        const headers = headersToRecord(response.headers);
+        const finalUrl = response.url || parsedUrl.toString();
+        const contentTypeHeader = response.headers.get("content-type") ?? "";
+        const mimeType = parseMimeType(contentTypeHeader);
+
+        const baseMeta = {
+          ok: response.ok,
+          status: response.status,
+          statusText: response.statusText,
+          url: finalUrl,
+          redirected: response.redirected,
+          headers,
+        };
+        const statusHeader = formatStatusLine({
+          status: response.status,
+          statusText: response.statusText,
+          url: finalUrl,
+          contentType: contentTypeHeader,
+        });
+
+        const details: JsonValue = {
+          status: response.status,
+          url: finalUrl,
+          ...(mimeType ? { contentType: mimeType } : {}),
+        };
+
+        if (SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          const imageBlock = {
+            type: "image" as const,
+            data: bytesToBase64(bytes),
+            mimeType,
+          };
+          return {
+            output: [{ type: "text", text: statusHeader }, imageBlock],
+            structuredOutput: {
+              ...baseMeta,
+              body: imageBlock,
+            },
             details,
           };
         }
 
-        const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-        const outputText = decoded ? `${statusHeader}\n\n${decoded}` : statusHeader;
+        if (isHtmlMimeType(mimeType)) {
+          const extracted = await extractHtmlMainContent(response);
+          const outputText = extracted ? `${statusHeader}\n\n${extracted}` : statusHeader;
+          return {
+            output: [{ type: "text", text: outputText }],
+            structuredOutput: {
+              ...baseMeta,
+              body: extracted,
+            },
+            details,
+          };
+        }
+
+        if (isTextMimeType(mimeType) || mimeType === "") {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (mimeType === "" && bytes.byteLength > 0 && !looksLikeText(bytes)) {
+            const note = `[Binary response omitted (${bytes.byteLength} bytes)]`;
+            return {
+              output: [{ type: "text", text: `${statusHeader}\n\n${note}` }],
+              structuredOutput: baseMeta,
+              details,
+            };
+          }
+
+          const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+          const outputText = decoded ? `${statusHeader}\n\n${decoded}` : statusHeader;
+          return {
+            output: [{ type: "text", text: outputText }],
+            structuredOutput: {
+              ...baseMeta,
+              body: decoded,
+            },
+            details,
+          };
+        }
+
+        await response.body?.cancel().catch(() => undefined);
+        const contentLength = response.headers.get("content-length");
+        const sizeInfo = contentLength ? `, ${contentLength} bytes` : "";
+        const note = `[Binary response omitted: ${mimeType}${sizeInfo}]`;
         return {
-          output: [{ type: "text", text: outputText }],
-          structuredOutput: {
-            ...baseMeta,
-            body: decoded,
-          },
+          output: [{ type: "text", text: `${statusHeader}\n\n${note}` }],
+          structuredOutput: baseMeta,
           details,
         };
-      }
-
-      await response.body?.cancel().catch(() => undefined);
-      const contentLength = response.headers.get("content-length");
-      const sizeInfo = contentLength ? `, ${contentLength} bytes` : "";
-      const note = `[Binary response omitted: ${mimeType}${sizeInfo}]`;
-      return {
-        output: [{ type: "text", text: `${statusHeader}\n\n${note}` }],
-        structuredOutput: baseMeta,
-        details,
-      };
+      },
+    }),
+    {
+      snippet: "Fetch web pages, APIs, or images over HTTP(S)",
     },
-  });
+  );
 }
 
 export function buildProjectBuiltinExtensions(

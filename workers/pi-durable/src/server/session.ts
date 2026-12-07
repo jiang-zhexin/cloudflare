@@ -83,7 +83,9 @@ import {
   type ExtractedImageBinary,
 } from "./media.ts";
 import { createProjectModels, isSupportedProviderId } from "./providers.ts";
+import type { LockedEnvPromptContext } from "./remote-context.ts";
 import { KeyedSerialQueue } from "./serial.ts";
+import type { ConversationEnvContextStore } from "./system-prompt.ts";
 import {
   collectCascadeDeleteIds,
   resolveTreeTopology,
@@ -98,6 +100,7 @@ export const INTERNAL_USER_NAME_HEADER = "x-pi-user-name";
 const PROJECT_ID_STORAGE_KEY = "app:project-id";
 const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
+const CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX = "app:env-ctx:";
 const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
 const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
 const HEARTBEAT_MS = 60_000;
@@ -136,7 +139,6 @@ type WSMessage = string | ArrayBuffer;
 export interface ProjectSettingsSnapshot {
   readonly defaultModel?: ModelRef;
   readonly defaultThinkingLevel?: ThinkingLevel;
-  readonly systemPrompt?: string;
   readonly enabledModels?: readonly ModelRef[];
   readonly builtinTools: Readonly<Record<BuiltinToolId, BuiltinToolConfig>>;
   readonly defaultEnvGrantId?: string;
@@ -145,7 +147,6 @@ export interface ProjectSettingsSnapshot {
 export interface ProjectSettingsPatch {
   readonly defaultModel?: ModelRef | null | undefined;
   readonly defaultThinkingLevel?: ThinkingLevel | null | undefined;
-  readonly systemPrompt?: string | null | undefined;
   readonly enabledModels?: readonly ModelRef[] | null | undefined;
   readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
   readonly defaultEnvGrantId?: string | null | undefined;
@@ -286,6 +287,7 @@ export class Session extends DurableObject<Env> {
   #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
+  readonly #envContextCache = new Map<number, LockedEnvPromptContext | null>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
@@ -430,12 +432,18 @@ export class Session extends DurableObject<Env> {
       }
     }
 
+    if (
+      settings !== undefined &&
+      "systemPrompt" in (settings as Readonly<Record<string, unknown>>)
+    ) {
+      settingsChanged = true;
+    }
+
     const normalizedSettings: ProjectAgentSettings = {
       ...(cleanedDefaultModel === undefined ? {} : { defaultModel: cleanedDefaultModel }),
       ...(cleanedDefaultThinkingLevel === undefined
         ? {}
         : { defaultThinkingLevel: cleanedDefaultThinkingLevel }),
-      ...(settings?.systemPrompt === undefined ? {} : { systemPrompt: settings.systemPrompt }),
       ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
       ...(cleanedBuiltinTools === undefined ? {} : { builtinTools: cleanedBuiltinTools }),
       ...(settings?.defaultEnvGrantId === undefined
@@ -458,12 +466,18 @@ export class Session extends DurableObject<Env> {
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     let harness: Harness;
     try {
+      const envContextStore: ConversationEnvContextStore = {
+        get: (conversationId) => this.#getLockedEnvContext(conversationId),
+        set: (conversationId, snapshot) => this.#setLockedEnvContext(conversationId, snapshot),
+      };
       const { harnessOptions, codingToolsExtension } = createChatHarnessOptions({
         models: this.#models,
         sandbox,
         registry: this.#registry,
         getSettings: () => this.#settings,
         resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
+        getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
+        envContextStore,
       });
       this.#codingToolsExtension = codingToolsExtension;
       this.#syncBuiltinExtensions();
@@ -619,9 +633,6 @@ export class Session extends DurableObject<Env> {
           ...(this.#settings.defaultThinkingLevel === undefined
             ? {}
             : { defaultThinkingLevel: this.#settings.defaultThinkingLevel }),
-          ...(this.#settings.systemPrompt === undefined
-            ? {}
-            : { systemPrompt: this.#settings.systemPrompt }),
           ...(this.#settings.enabledModels === undefined
             ? {}
             : { enabledModels: this.#settings.enabledModels }),
@@ -636,6 +647,46 @@ export class Session extends DurableObject<Env> {
     await this.#broadcastSessionSnapshot();
   }
 
+  async #getLockedEnvContext(
+    conversationId: ConversationId,
+  ): Promise<LockedEnvPromptContext | undefined> {
+    const id = Number(conversationId);
+    const cached = this.#envContextCache.get(id);
+    if (cached !== undefined) {
+      return cached ?? undefined;
+    }
+    const stored = await this.ctx.storage.get<LockedEnvPromptContext>(
+      `${CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX}${id}`,
+    );
+    this.#envContextCache.set(id, stored ?? null);
+    return stored;
+  }
+
+  async #setLockedEnvContext(
+    conversationId: ConversationId,
+    snapshot: LockedEnvPromptContext,
+  ): Promise<void> {
+    const id = Number(conversationId);
+    await this.ctx.storage.put(`${CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX}${id}`, snapshot);
+    this.#envContextCache.set(id, snapshot);
+  }
+
+  async #copyLockedEnvContext(sourceId: ConversationId, targetId: ConversationId): Promise<void> {
+    const snapshot = await this.#getLockedEnvContext(sourceId);
+    if (snapshot !== undefined) {
+      await this.#setLockedEnvContext(targetId, snapshot);
+    }
+  }
+
+  async #deleteLockedEnvContexts(conversationIds: readonly number[]): Promise<void> {
+    if (conversationIds.length === 0) return;
+    const keys = conversationIds.map((id) => `${CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX}${id}`);
+    await this.ctx.storage.delete(keys);
+    for (const id of conversationIds) {
+      this.#envContextCache.delete(id);
+    }
+  }
+
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
     if (projectId !== undefined) await this.#ensureProjectId(projectId);
     return {
@@ -645,9 +696,6 @@ export class Session extends DurableObject<Env> {
       ...(this.#settings.defaultThinkingLevel === undefined
         ? {}
         : { defaultThinkingLevel: this.#settings.defaultThinkingLevel }),
-      ...(this.#settings.systemPrompt === undefined
-        ? {}
-        : { systemPrompt: this.#settings.systemPrompt }),
       ...(this.#settings.enabledModels === undefined
         ? {}
         : { enabledModels: this.#settings.enabledModels }),
@@ -721,15 +769,6 @@ export class Session extends DurableObject<Env> {
       defaultThinkingChanged = true;
     }
 
-    let nextSystemPrompt = this.#settings.systemPrompt;
-    if (patch.systemPrompt !== undefined) {
-      if (patch.systemPrompt === null || patch.systemPrompt.trim().length === 0) {
-        nextSystemPrompt = undefined;
-      } else {
-        nextSystemPrompt = patch.systemPrompt.trim();
-      }
-    }
-
     let nextBuiltinTools = this.#settings.builtinTools;
     let builtinToolsChanged = false;
     if (patch.builtinTools !== undefined) {
@@ -782,7 +821,6 @@ export class Session extends DurableObject<Env> {
       ...(nextDefaultThinkingLevel === undefined
         ? {}
         : { defaultThinkingLevel: nextDefaultThinkingLevel }),
-      ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
       ...(nextEnabledModels === undefined ? {} : { enabledModels: nextEnabledModels }),
       ...(nextBuiltinTools === undefined ? {} : { builtinTools: nextBuiltinTools }),
       ...(nextDefaultEnvGrantId === undefined ? {} : { defaultEnvGrantId: nextDefaultEnvGrantId }),
@@ -915,6 +953,7 @@ export class Session extends DurableObject<Env> {
       }
     }
     this.#envManager.closeAll();
+    this.#envContextCache.clear();
     await this.#mcpClients.close();
     await this.#harness.close(BACKGROUND_CONTEXT);
     await this.#sandbox.close().catch(() => undefined);
@@ -1359,6 +1398,9 @@ export class Session extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
 
     if (forkResult.created) {
+      if (!input.clearEnv) {
+        await this.#copyLockedEnvContext(sourceId, forkResult.conversationId);
+      }
       const key = String(forkResult.conversationId);
       const nextEntry: ConversationMetaEntry = {
         ...this.#conversationMeta[key],
@@ -1555,6 +1597,7 @@ export class Session extends DurableObject<Env> {
 
         await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
         this.#conversationMeta = nextMeta;
+        await this.#deleteLockedEnvContexts(idsToDelete);
 
         for (const conn of this.#connections()) {
           const connState = connectionState(conn);
@@ -1764,6 +1807,7 @@ export class Session extends DurableObject<Env> {
           }
         }, BACKGROUND_CONTEXT);
 
+        await this.#deleteLockedEnvContexts([Number(id)]);
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
           type: "command.result",

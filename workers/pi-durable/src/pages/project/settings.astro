@@ -17,7 +17,7 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
       </p>
       <h1 data-page-title>项目设置</h1>
       <p class="intro">
-        配置项目的默认模型、默认思考等级、可用模型范围、System Prompt、模型凭证、内置工具、MCP
+        配置项目的默认模型、默认思考等级、可用模型范围、模型凭证、内置工具、MCP
         授权、执行环境与协作成员。
       </p>
       <noscript>请启用 JavaScript 以管理项目设置。</noscript>
@@ -34,7 +34,6 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
           </a>
           <a href="#general">基本信息</a>
           <a href="#models">可用模型</a>
-          <a href="#prompt">System Prompt</a>
           <a href="#credentials">凭证授权</a>
           <a href="#builtin-tools">内置工具</a>
           <a href="#mcp">MCP 授权</a>
@@ -264,30 +263,6 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
             <template data-model-tag-template>
               <span class="model-tag"></span>
             </template>
-          </section>
-
-          <section class="card" id="prompt">
-            <h2>System Prompt</h2>
-            <form class="stack-form" data-agent-form>
-              <div class="field">
-                <label class="visually-hidden" for="system-prompt-input">
-                  System Prompt
-                </label>
-                <textarea
-                  id="system-prompt-input"
-                  name="systemPrompt"
-                  rows="4"
-                  maxlength="20000"
-                  placeholder="留空则使用默认助手提示词…"
-                ></textarea>
-              </div>
-              <div class="form-footer">
-                <span class="inline-status" data-agent-status role="status"></span>
-                <button type="submit" class="primary" data-owner-only>
-                  保存提示词
-                </button>
-              </div>
-            </form>
           </section>
 
           <section class="card" id="credentials">
