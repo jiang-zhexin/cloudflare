@@ -157,6 +157,7 @@ export class PiSessionClient extends EventTarget {
       activeConversationId: null,
       pendingConversationId: null,
       view: null,
+      scheduleCompacting: false,
       olderEntries: [],
       oldestLoadedId: null,
       hasOlder: false,
@@ -363,6 +364,22 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
+  compactConversation(): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null) return false;
+    return this.#send({
+      type: "conversation.compact",
+      requestId: crypto.randomUUID(),
+      conversationId,
+    });
+  }
+
   loadOlderEntries(limit: number = HISTORY_PAGE_SIZE): boolean {
     const conversationId = this.#state.activeConversationId;
     if (
@@ -516,6 +533,7 @@ export class PiSessionClient extends EventTarget {
                   ? {
                       activeConversationId: null,
                       view: null,
+                      scheduleCompacting: false,
                       olderEntries: [],
                       oldestLoadedId: null,
                       hasOlder: false,

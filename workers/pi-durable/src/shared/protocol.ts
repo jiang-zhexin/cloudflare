@@ -182,6 +182,11 @@ const clientCommandSchema = v.pipe(
       requestId: requestIdSchema,
       conversationId: positiveInt,
     }),
+    v.object({
+      type: v.literal("conversation.compact"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+    }),
   ]),
   v.check(
     (command) =>
@@ -333,12 +338,18 @@ export type ServerEvent =
       readonly conversationId: number;
       readonly watchId: number;
       readonly view: ConversationView;
+      readonly scheduleCompacting?: boolean;
     }
   | {
       readonly type: "conversation.ops";
       readonly conversationId: number;
       readonly watchId: number;
       readonly ops: readonly Op[];
+    }
+  | {
+      readonly type: "conversation.compacting";
+      readonly conversationId: number;
+      readonly compacting: boolean;
     }
   | {
       readonly type: "conversation.deleted";

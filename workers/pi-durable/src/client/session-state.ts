@@ -34,6 +34,8 @@ import {
 
 import { formatErrorMessage } from "./error-format.ts";
 
+export const COMPACTION_KEEP_RECENT_TOKENS = 20_000;
+
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "closed";
 
 export type ToolCallStatus =
@@ -131,12 +133,22 @@ export interface ConversationUsageSummary {
   readonly cacheHitRate?: number;
 }
 
+export type CompactionSource = "manual" | "threshold" | "overflow" | "schedule";
+
+export interface CompactionView {
+  readonly source: CompactionSource;
+  readonly sourceLabel: string;
+  readonly summary: string;
+  readonly preview?: string;
+}
+
 export interface ContextUsageInfo {
   readonly tokens: number;
   readonly contextWindow?: number;
   readonly ratio?: number;
   readonly compacted: boolean;
   readonly compacting: boolean;
+  readonly compactionFailure?: string;
 }
 
 export interface ChatMessageItem {
@@ -153,6 +165,7 @@ export interface ChatMessageItem {
   readonly text: string;
   readonly images?: readonly ChatMessageImage[];
   readonly thinking?: ThinkingView;
+  readonly compaction?: CompactionView;
   readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
   readonly timestamp?: number;
@@ -171,6 +184,7 @@ export interface SessionSnapshotState {
   readonly activeConversationId: number | null;
   readonly pendingConversationId: number | null;
   readonly view: ConversationView | null;
+  readonly scheduleCompacting: boolean;
   readonly olderEntries: readonly EntryRecord[];
   readonly oldestLoadedId: number | null;
   readonly hasOlder: boolean;
@@ -192,6 +206,7 @@ export function createInitialSessionState(
     activeConversationId: null,
     pendingConversationId: initialConversationId,
     view: null,
+    scheduleCompacting: false,
     olderEntries: [],
     oldestLoadedId: null,
     hasOlder: false,
@@ -554,6 +569,87 @@ interface IndexedToolResult {
   readonly message: ToolResultMessage;
 }
 
+const COMPACTION_SUMMARY_RE =
+  /^The conversation history before this point was compacted into the following summary:\s*<summary>\s*([\s\S]*?)\s*<\/summary>\s*$/;
+
+function extractCompactionPreview(summary: string): string | undefined {
+  let headingFallback: string | undefined;
+  for (const rawLine of summary.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      if (headingFallback === undefined) {
+        const heading = trimmed.replace(/^#{1,6}\s+/, "").trim();
+        if (heading.length > 0) headingFallback = heading;
+      }
+      continue;
+    }
+    const cleaned = trimmed
+      .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "")
+      .replace(/^\d+\.\s+/, "")
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .trim();
+    if (cleaned.length === 0 || cleaned === "(none)") continue;
+    return cleaned.length > 88 ? `${cleaned.slice(0, 87)}…` : cleaned;
+  }
+  if (headingFallback !== undefined) {
+    return headingFallback.length > 88 ? `${headingFallback.slice(0, 87)}…` : headingFallback;
+  }
+  return undefined;
+}
+
+function extractCompactionView(entry: EntryRecord): CompactionView | undefined {
+  if (entry.kind !== "pi.compaction" && entry.kind !== "pi.reset") {
+    return undefined;
+  }
+  const firstModelMessage = entry.model?.[0];
+  if (!isUserMessage(firstModelMessage)) {
+    return undefined;
+  }
+  const { rawText } = extractUserContent(firstModelMessage.content);
+  const trimmedRaw = rawText.trim();
+  if (trimmedRaw.length === 0) return undefined;
+
+  const match = COMPACTION_SUMMARY_RE.exec(trimmedRaw);
+  if (entry.kind === "pi.reset" && match === null) {
+    return undefined;
+  }
+
+  const summary = (match?.[1] ?? trimmedRaw).trim();
+  if (summary.length === 0) return undefined;
+
+  let source: CompactionSource;
+  let sourceLabel: string;
+  if (entry.kind === "pi.reset") {
+    source = "schedule";
+    sourceLabel = "定时任务压缩";
+  } else {
+    const reason =
+      typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
+        ? (entry.data as { readonly reason?: unknown }).reason
+        : undefined;
+    if (reason === "manual") {
+      source = "manual";
+      sourceLabel = "手动压缩";
+    } else if (reason === "overflow") {
+      source = "overflow";
+      sourceLabel = "溢出压缩";
+    } else {
+      source = "threshold";
+      sourceLabel = "自动压缩";
+    }
+  }
+
+  const preview = extractCompactionPreview(summary);
+  return {
+    source,
+    sourceLabel,
+    summary,
+    ...(preview === undefined ? {} : { preview }),
+  };
+}
+
 function formatAssistantSpeaker(provider?: string, model?: string): string {
   if (provider && model) return `${provider} / ${model}`;
   if (model) return model;
@@ -638,6 +734,25 @@ function entryToChatMessage(
         ? { timestamp: firstModelMessage.timestamp }
         : {}),
       isError,
+    };
+  }
+
+  const compaction = extractCompactionView(entry);
+  if (compaction !== undefined) {
+    const timestamp =
+      isUserMessage(firstModelMessage) && typeof firstModelMessage.timestamp === "number"
+        ? firstModelMessage.timestamp
+        : undefined;
+    return {
+      key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId: entry.id,
+      sourceConversationId: entry.conversationId,
+      role: "system",
+      speaker: "上下文压缩",
+      text: "",
+      compaction,
+      ...(timestamp === undefined ? {} : { timestamp }),
     };
   }
 
@@ -793,7 +908,12 @@ export function deriveContextUsage(
 ): ContextUsageInfo {
   const view = state.view;
   const live = getLiveState(view);
-  const compacting = (live?.compactions?.length ?? 0) > 0;
+  const compacting = (live?.compactions?.length ?? 0) > 0 || state.scheduleCompacting;
+  const rawFailure = live?.compactionFailure?.error;
+  const compactionFailure =
+    typeof rawFailure === "string" && rawFailure.trim().length > 0
+      ? formatErrorMessage(rawFailure).summary
+      : undefined;
   const validWindow =
     typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
       ? contextWindow
@@ -805,6 +925,7 @@ export function deriveContextUsage(
       ...(validWindow === undefined ? {} : { contextWindow: validWindow }),
       compacted: false,
       compacting,
+      ...(compactionFailure === undefined ? {} : { compactionFailure }),
     };
   }
 
@@ -827,6 +948,9 @@ export function deriveContextUsage(
       break;
     }
     if (entry.kind === "pi.reset") {
+      if (extractCompactionView(entry) !== undefined) {
+        compacted = true;
+      }
       break;
     }
     if (tokens === 0 && entry.kind === "pi.assistant") {
@@ -852,6 +976,7 @@ export function deriveContextUsage(
     ...(ratio === undefined ? {} : { ratio }),
     compacted,
     compacting,
+    ...(compactionFailure === undefined ? {} : { compactionFailure }),
   };
 }
 
@@ -1198,12 +1323,26 @@ export function applyServerEvent(
         activeConversationId: event.conversationId,
         pendingConversationId: null,
         view: event.view,
+        scheduleCompacting: Boolean(event.scheduleCompacting),
         olderEntries,
         oldestLoadedId: firstEntryId,
         hasOlder,
         loadingOlder: false,
         tree: keepTree ? state.tree : null,
         error: null,
+      };
+    }
+
+    case "conversation.compacting": {
+      if (state.activeConversationId !== event.conversationId) {
+        return state;
+      }
+      if (state.scheduleCompacting === event.compacting) {
+        return state;
+      }
+      return {
+        ...state,
+        scheduleCompacting: event.compacting,
       };
     }
 
@@ -1263,6 +1402,7 @@ export function applyServerEvent(
           ? {
               activeConversationId: null,
               view: null,
+              scheduleCompacting: false,
               olderEntries: [],
               oldestLoadedId: null,
               hasOlder: false,

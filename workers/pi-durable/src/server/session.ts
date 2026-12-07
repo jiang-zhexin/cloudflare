@@ -6,11 +6,13 @@ import type {
   TextContent,
 } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
+import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
   AgentDoc,
   type AgentState,
   configure,
+  type ContextView,
   createRegistry,
   type Conversation,
   type ConversationId,
@@ -18,6 +20,7 @@ import {
   type ConversationView,
   type ConversationWindow,
   type Cursor,
+  DEFAULT_COMPACTION_POLICY,
   defineDocFamily,
   type EntryId,
   type EntryRecord,
@@ -287,6 +290,66 @@ interface PendingCleanFetch {
   readonly cleanup: () => void;
 }
 
+function isCompactionCutCandidate(
+  contributions: ContextView["contributions"],
+  index: number,
+): boolean {
+  const first = contributions[index]?.[0];
+  if (first?.role === "assistant") return true;
+  if (first?.role !== "user") return false;
+
+  let calls = new Set<string>();
+  for (let before = index - 1; before >= 0; before -= 1) {
+    const assistant = contributions[before]?.findLast((message) => message.role === "assistant");
+    if (assistant === undefined || assistant.role !== "assistant") continue;
+    calls = new Set(
+      assistant.content.flatMap((content) => (content.type === "toolCall" ? [content.id] : [])),
+    );
+    break;
+  }
+  if (calls.size === 0) return true;
+
+  for (let after = index; after < contributions.length; after += 1) {
+    const group = contributions[after];
+    if (group === undefined) continue;
+    for (const [position, message] of group.entries()) {
+      if (message.role === "assistant" && (after > index || position > 0)) return true;
+      if (message.role === "toolResult" && calls.has(message.toolCallId)) return false;
+    }
+  }
+  return true;
+}
+
+function hasCompactableRange(view: ContextView, keepRecentTokens: number): boolean {
+  const { contributions } = view;
+  const start = view.head === undefined ? 0 : 1;
+  const candidates: number[] = [];
+  for (let index = start; index < contributions.length; index += 1) {
+    if (isCompactionCutCandidate(contributions, index)) {
+      candidates.push(index);
+    }
+  }
+
+  let kept = 0;
+  let cut: number | undefined;
+  for (let index = contributions.length - 1; index >= start; index -= 1) {
+    const group = contributions[index];
+    if (group !== undefined) {
+      for (const message of group) {
+        kept += estimateMessageTokens(message);
+      }
+    }
+    if (kept < keepRecentTokens) continue;
+    cut = candidates.find((candidate) => candidate >= index) ?? candidates.at(-1);
+    break;
+  }
+  if (cut === undefined) return false;
+  for (let index = start; index < cut; index += 1) {
+    if ((contributions[index]?.length ?? 0) > 0) return true;
+  }
+  return false;
+}
+
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
   #models!: MutableModels;
@@ -301,6 +364,7 @@ export class Session extends DurableObject<Env> {
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   readonly #envContextCache = new Map<number, LockedEnvPromptContext | null>();
+  readonly #scheduleCompactingCounts = new Map<number, number>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
@@ -492,6 +556,8 @@ export class Session extends DurableObject<Env> {
           resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
           getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
           envContextStore,
+          onScheduleCompactingChange: (conversationId, compacting) =>
+            this.#onScheduleCompactingChange(conversationId, compacting),
         });
       this.#codingToolsExtension = codingToolsExtension;
       this.#powershellToolExtension = powershellToolExtension;
@@ -1906,6 +1972,65 @@ export class Session extends DurableObject<Env> {
         });
         return;
       }
+
+      case "conversation.compact": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        await this.#ensureViewsRestoredForConversation(conversation.id, socket);
+
+        if (this.#isScheduleCompacting(conversation.id)) {
+          throw new Error("正在压缩上下文，请稍候。");
+        }
+
+        const preflight = await this.#harness.commit(async (tx) => {
+          const live = await tx.doc(LiveDoc, conversation.id);
+          const agent = await tx.doc(AgentDoc, conversation.id);
+          const model =
+            agent.model === undefined
+              ? undefined
+              : { provider: agent.model.provider, modelId: agent.model.modelId };
+          const modelKey = model === undefined ? undefined : `${model.provider}/${model.modelId}`;
+          const keepRecentTokens =
+            (modelKey === undefined
+              ? undefined
+              : agent.compaction?.modelOverrides?.[modelKey]?.keepRecentTokens) ??
+            agent.compaction?.keepRecentTokens ??
+            DEFAULT_COMPACTION_POLICY.keepRecentTokens;
+          return {
+            compacting: (live.compactions?.length ?? 0) > 0,
+            model,
+            keepRecentTokens,
+          };
+        }, BACKGROUND_CONTEXT);
+
+        if (preflight.compacting) {
+          throw new Error("正在压缩上下文，请稍候。");
+        }
+
+        const modelRef = preflight.model;
+        if (
+          modelRef === undefined ||
+          this.#models.getModel(modelRef.provider, modelRef.modelId) === undefined
+        ) {
+          throw new Error("当前对话尚未配置可用模型，无法压缩上下文。");
+        }
+
+        const contextView = await conversation.context(BACKGROUND_CONTEXT);
+        if (!hasCompactableRange(contextView, preflight.keepRecentTokens)) {
+          throw new Error("当前上下文较短，暂无可压缩的历史消息。");
+        }
+
+        await conversation.compact(undefined, BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+        });
+        return;
+      }
     }
   }
 
@@ -2145,6 +2270,7 @@ export class Session extends DurableObject<Env> {
       conversationId,
       watchId,
       view: projectedView,
+      ...(this.#isScheduleCompacting(conversationId) ? { scheduleCompacting: true } : {}),
     });
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
@@ -2230,6 +2356,35 @@ export class Session extends DurableObject<Env> {
       const attachment = connectionState(socket);
       if (attachment?.conversationId === undefined) continue;
       await this.#connectionOperations.run(socket, () => this.#restoreSocketViewIfNeeded(socket));
+    }
+  }
+
+  #isScheduleCompacting(conversationId: number): boolean {
+    return (this.#scheduleCompactingCounts.get(conversationId) ?? 0) > 0;
+  }
+
+  #onScheduleCompactingChange(conversationId: ConversationId, compacting: boolean): void {
+    const id = Number(conversationId);
+    const prevCount = this.#scheduleCompactingCounts.get(id) ?? 0;
+    const nextCount = compacting ? prevCount + 1 : Math.max(0, prevCount - 1);
+    if (nextCount === 0) {
+      this.#scheduleCompactingCounts.delete(id);
+    } else {
+      this.#scheduleCompactingCounts.set(id, nextCount);
+    }
+    const prevActive = prevCount > 0;
+    const nextActive = nextCount > 0;
+    if (prevActive === nextActive) return;
+
+    const payload = JSON.stringify({
+      type: "conversation.compacting",
+      conversationId: id,
+      compacting: nextActive,
+    } satisfies ServerEvent);
+    for (const socket of this.#connections()) {
+      if (connectionState(socket)?.conversationId === id) {
+        this.#sendMessage(socket, payload);
+      }
     }
   }
 

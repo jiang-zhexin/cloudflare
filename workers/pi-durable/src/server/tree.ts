@@ -318,14 +318,21 @@ export function summarizeEntriesToTreeNodes(
 
     if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
       activeTurn = null;
+      const firstModel = entry.model?.[0];
+      const resetText =
+        entry.kind === "pi.reset" && isUserMessage(firstModel)
+          ? extractUserContentSummary(firstModel.content).rawText
+          : "";
+      const isSummaryReset = resetText.includes("<summary>");
       nodes.push({
         id: `turn-${entry.id}`,
         entryId: entry.id,
         forkAtEntryId: entry.id,
         conversationId,
         role: "system",
-        speaker: entry.kind === "pi.compaction" ? "系统" : "系统",
-        preview: entry.kind === "pi.compaction" ? "上下文已压缩摘要" : "上下文已重置",
+        speaker: "系统",
+        preview:
+          entry.kind === "pi.compaction" || isSummaryReset ? "上下文已压缩摘要" : "上下文已重置",
         toolCount: 0,
       });
     }

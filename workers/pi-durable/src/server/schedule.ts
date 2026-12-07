@@ -758,6 +758,7 @@ async function compactAfterScheduleRun(
   runtime: TaskRuntime<ScheduleRunnerInput, ScheduleRunnerCheckpoint, ScheduleRunnerResult, object>,
   answerEntryId: EntryId,
   context: Context,
+  onCompactingChange?: (conversationId: ConversationId, compacting: boolean) => void,
 ): Promise<void> {
   const conversationId = runtime.conversationId;
   const agent = await runtime.agent(context);
@@ -774,76 +775,84 @@ async function compactAfterScheduleRun(
     return;
   }
 
-  const providerState = await runtime.snapshot(ProviderDoc, conversationId, context);
-  const sessionId = providerState?.sessionId;
-  const { deferred: _deferred, ...forwardedStreamOptions } = runtime.settings.stream;
-  const messages: Message[] = [
-    ...view.messages,
-    {
-      role: "user",
-      content: [{ type: "text", text: WORKFLOW_COMPACTION_PROMPT }],
-      timestamp: runtime.now(),
-    },
-  ];
-
-  let response: AssistantMessage;
+  onCompactingChange?.(conversationId, true);
   try {
-    response = await runtime.models.completeSimple(
-      model,
-      { messages },
+    const providerState = await runtime.snapshot(ProviderDoc, conversationId, context);
+    const sessionId = providerState?.sessionId;
+    const { deferred: _deferred, ...forwardedStreamOptions } = runtime.settings.stream;
+    const messages: Message[] = [
+      ...view.messages,
       {
-        ...forwardedStreamOptions,
-        signal: runtime.signal,
-        telemetry: context.telemetry,
-        ...(sessionId === undefined ? {} : { sessionId }),
-        ...(agent.thinkingLevel === "off" ? {} : { reasoning: agent.thinkingLevel }),
+        role: "user",
+        content: [{ type: "text", text: WORKFLOW_COMPACTION_PROMPT }],
+        timestamp: runtime.now(),
       },
-    );
-  } catch (error) {
-    if (runtime.signal.aborted) throw error;
-    runtime.report(error);
-    return;
+    ];
+
+    let response: AssistantMessage;
+    try {
+      response = await runtime.models.completeSimple(
+        model,
+        { messages },
+        {
+          ...forwardedStreamOptions,
+          signal: runtime.signal,
+          telemetry: context.telemetry,
+          ...(sessionId === undefined ? {} : { sessionId }),
+          ...(agent.thinkingLevel === "off" ? {} : { reasoning: agent.thinkingLevel }),
+        },
+      );
+    } catch (error) {
+      if (runtime.signal.aborted) throw error;
+      runtime.report(error);
+      return;
+    }
+
+    runtime.signal.throwIfAborted();
+    const summary = extractSummaryText(response);
+    const conversation = await runtime.conversation(conversationId, context);
+
+    await runtime.commit(async (tx) => {
+      await recordModelUsage(tx, conversationId, response);
+      if (summary === undefined || conversation === undefined) {
+        return undefined;
+      }
+
+      const currentLatest = await tx.latestEntryId(conversationId);
+      const live = await tx.doc(LiveDoc, conversationId);
+      const inbox = await tx.doc(InboxDoc, conversationId);
+      if (currentLatest !== tailEntryId || live.run !== undefined || inbox.items.length > 0) {
+        // A new message arrived while summarizing; skip resetting so user input is never lost.
+        return undefined;
+      }
+
+      const wrappedText = `${SUMMARY_PREFIX}${summary}${SUMMARY_SUFFIX}`;
+      await conversation.admit(tx, {
+        type: "write",
+        requestId: `schedule-compact:${runtime.taskId}:${tailEntryId}`,
+        entry: {
+          kind: ResetEntry.kind,
+          head: "self",
+          model: [
+            {
+              role: "user",
+              content: [{ type: "text", text: wrappedText }],
+              timestamp: runtime.now(),
+            },
+          ],
+        },
+      });
+      return undefined;
+    }, context);
+  } finally {
+    onCompactingChange?.(conversationId, false);
   }
-
-  runtime.signal.throwIfAborted();
-  const summary = extractSummaryText(response);
-  const conversation = await runtime.conversation(conversationId, context);
-
-  await runtime.commit(async (tx) => {
-    await recordModelUsage(tx, conversationId, response);
-    if (summary === undefined || conversation === undefined) {
-      return undefined;
-    }
-
-    const currentLatest = await tx.latestEntryId(conversationId);
-    const live = await tx.doc(LiveDoc, conversationId);
-    const inbox = await tx.doc(InboxDoc, conversationId);
-    if (currentLatest !== tailEntryId || live.run !== undefined || inbox.items.length > 0) {
-      // A new message arrived while summarizing; skip resetting so user input is never lost.
-      return undefined;
-    }
-
-    const wrappedText = `${SUMMARY_PREFIX}${summary}${SUMMARY_SUFFIX}`;
-    await conversation.admit(tx, {
-      type: "write",
-      requestId: `schedule-compact:${runtime.taskId}:${tailEntryId}`,
-      entry: {
-        kind: ResetEntry.kind,
-        head: "self",
-        model: [
-          {
-            role: "user",
-            content: [{ type: "text", text: wrappedText }],
-            timestamp: runtime.now(),
-          },
-        ],
-      },
-    });
-    return undefined;
-  }, context);
 }
 
-function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
+function createScheduleRunnerTask(
+  sandbox: CodemodeSandboxBase,
+  onCompactingChange?: (conversationId: ConversationId, compacting: boolean) => void,
+) {
   return defineTask<ScheduleRunnerInput, ScheduleRunnerCheckpoint, ScheduleRunnerResult, object>({
     name: SCHEDULE_TASK_NAME,
     version: 1,
@@ -1371,7 +1380,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
         context,
       ) => {
         const { seq, runSeq, answerEntryId } = task.state.checkpoint;
-        await compactAfterScheduleRun(runtime, answerEntryId, context);
+        await compactAfterScheduleRun(runtime, answerEntryId, context, onCompactingChange);
         await runtime.commit(
           () => ({
             status: "running",
@@ -1401,11 +1410,16 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
 
 type ScheduleRunnerTaskType = ReturnType<typeof createScheduleRunnerTask>;
 
-export function createScheduleRuntimeExtension(sandbox: CodemodeSandboxBase): {
+export function createScheduleRuntimeExtension(
+  sandbox: CodemodeSandboxBase,
+  options?: {
+    readonly onCompactingChange?: (conversationId: ConversationId, compacting: boolean) => void;
+  },
+): {
   readonly extension: Extension;
   readonly runnerTask: ScheduleRunnerTaskType;
 } {
-  const runnerTask = createScheduleRunnerTask(sandbox);
+  const runnerTask = createScheduleRunnerTask(sandbox, options?.onCompactingChange);
   const extension = defineExtension({
     name: SCHEDULE_RUNTIME_EXTENSION_NAME,
     tasks: [runnerTask],

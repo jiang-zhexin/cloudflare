@@ -42,6 +42,7 @@ import {
 } from "@/client/models.ts";
 import { PiSessionClient } from "@/client/session-client.ts";
 import {
+  COMPACTION_KEEP_RECENT_TOKENS,
   deriveChatMessages,
   deriveContextUsage,
   deriveConversationUsage,
@@ -54,6 +55,7 @@ import {
   isConversationBusy,
   type ChatMessageImage,
   type ChatMessageItem,
+  type CompactionView,
   type ContextUsageInfo,
   type ConversationUsageSummary,
   type InlineBranchGroup,
@@ -201,6 +203,7 @@ class ProjectChat extends HTMLElement {
   #messageNodes = new Map<string, HTMLLIElement>();
   #markdownRenderers = new Map<string, MarkdownStreamRenderer>();
   #thinkingRenderers = new Map<string, MarkdownStreamRenderer>();
+  #compactionRenderers = new Map<string, MarkdownStreamRenderer>();
   #viewportResizeObserver: ResizeObserver | null = null;
   #topSentinelObserver: IntersectionObserver | null = null;
   #topSentinelVisible = false;
@@ -259,10 +262,15 @@ class ProjectChat extends HTMLElement {
     readonly olderEntries: unknown;
     readonly usageDoc: unknown;
     readonly compacting: boolean;
+    readonly compactionFailure: string | undefined;
+    readonly compactPending: boolean;
+    readonly canCompactModel: boolean;
     readonly contextWindow: number | undefined;
   } | null = null;
   #cachedContextUsage: ContextUsageInfo | null = null;
   #cachedConversationUsage: ConversationUsageSummary | null = null;
+  #cachedCanCompactModel = false;
+  #compactRequestPending = false;
   #wideTreeQuery: MediaQueryList | null = null;
 
   get #pageError() {
@@ -432,6 +440,9 @@ class ProjectChat extends HTMLElement {
   }
   get #usageContextNote() {
     return this.querySelector<HTMLElement>("[data-usage-context-note]");
+  }
+  get #usageCompactBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-usage-compact-btn]");
   }
   get #usageTotalsSection() {
     return this.querySelector<HTMLElement>("[data-usage-totals-section]");
@@ -852,6 +863,10 @@ class ProjectChat extends HTMLElement {
       renderer.destroy();
     }
     this.#thinkingRenderers.clear();
+    for (const renderer of this.#compactionRenderers.values()) {
+      renderer.destroy();
+    }
+    this.#compactionRenderers.clear();
     this.#clearPendingImages();
   }
 
@@ -1364,7 +1379,22 @@ class ProjectChat extends HTMLElement {
       clampedThinkingLevel,
       thinkingDisabled,
     );
-    this.#syncUsageControl(state, effectiveConversationId, isLoadingConversation, activeModel);
+    const canCompactModel =
+      !needsKey &&
+      !needsModel &&
+      !missingKeyForActiveModel &&
+      !activeModelDisabled &&
+      state.connection === "connected";
+    if (switched || state.error !== null) {
+      this.#compactRequestPending = false;
+    }
+    this.#syncUsageControl(
+      state,
+      effectiveConversationId,
+      isLoadingConversation,
+      activeModel,
+      canCompactModel,
+    );
 
     if (this.#setupBanner && this.#setupBannerText) {
       if (needsKey) {
@@ -1599,6 +1629,10 @@ class ProjectChat extends HTMLElement {
         renderer.destroy();
       }
       this.#thinkingRenderers.clear();
+      for (const renderer of this.#compactionRenderers.values()) {
+        renderer.destroy();
+      }
+      this.#compactionRenderers.clear();
       this.#messageNodes.clear();
       list.replaceChildren();
     }
@@ -1611,6 +1645,8 @@ class ProjectChat extends HTMLElement {
         this.#markdownRenderers.delete(key);
         this.#thinkingRenderers.get(key)?.destroy();
         this.#thinkingRenderers.delete(key);
+        this.#compactionRenderers.get(key)?.destroy();
+        this.#compactionRenderers.delete(key);
       }
     }
 
@@ -1643,8 +1679,10 @@ class ProjectChat extends HTMLElement {
       li.classList.toggle("is-error", Boolean(item.isError));
       li.classList.toggle("is-streaming", Boolean(item.streaming));
       li.classList.toggle("is-queued", Boolean(item.queued));
+      li.classList.toggle("is-compaction", Boolean(item.compaction));
 
       const forkBoundaryEl = li.querySelector<HTMLElement>("[data-msg-fork-boundary]");
+      const headEl = li.querySelector<HTMLElement>("[data-msg-head]");
       const speakerEl = li.querySelector<HTMLElement>("[data-msg-speaker]");
       const metaEl = li.querySelector<HTMLElement>("[data-msg-meta]");
       const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
@@ -1652,6 +1690,7 @@ class ProjectChat extends HTMLElement {
       const editBranchBtn = li.querySelector<HTMLButtonElement>("[data-msg-edit-branch]");
       const forkAfterBtn = li.querySelector<HTMLButtonElement>("[data-msg-fork-after]");
       const thinkingEl = li.querySelector<HTMLDetailsElement>("[data-msg-thinking]");
+      const compactionEl = li.querySelector<HTMLDetailsElement>("[data-msg-compaction]");
       const imagesEl = li.querySelector<HTMLElement>("[data-msg-images]");
       const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
       const toolsEl = li.querySelector<HTMLElement>("[data-msg-tools]");
@@ -1695,6 +1734,10 @@ class ProjectChat extends HTMLElement {
         }
       }
 
+      if (headEl) {
+        headEl.hidden = Boolean(item.compaction);
+      }
+
       if (speakerEl && speakerEl.textContent !== item.speaker) {
         speakerEl.textContent = item.speaker;
       }
@@ -1718,6 +1761,9 @@ class ProjectChat extends HTMLElement {
       }
       if (thinkingEl) {
         this.#renderThinking(item.key, thinkingEl, item.thinking, Boolean(item.streaming));
+      }
+      if (compactionEl) {
+        this.#renderCompaction(item.key, compactionEl, item.compaction, item.timestamp);
       }
       if (imagesEl) {
         this.#renderMessageImages(imagesEl, item.images);
@@ -3125,6 +3171,17 @@ class ProjectChat extends HTMLElement {
         this.#imageInput?.click();
         break;
       }
+      case "compact-context": {
+        const btn = this.#usageCompactBtn;
+        if (btn?.disabled || this.#compactRequestPending) return;
+        const contextUsage = this.#cachedContextUsage;
+        if (contextUsage?.compacting) return;
+        if (this.#session.compactConversation()) {
+          this.#compactRequestPending = true;
+          this.#renderSession();
+        }
+        break;
+      }
       case "remove-pending-image": {
         const imageId = actionEl.dataset.imageId;
         if (imageId) {
@@ -3733,11 +3790,63 @@ class ProjectChat extends HTMLElement {
     return cred?.authType === "oauth";
   }
 
+  #renderCompaction(
+    key: string,
+    detailsEl: HTMLDetailsElement,
+    compaction: CompactionView | undefined,
+    timestamp: number | undefined,
+  ) {
+    const previewEl = detailsEl.querySelector<HTMLElement>("[data-compaction-preview]");
+    const metaEl = detailsEl.querySelector<HTMLElement>("[data-compaction-meta]");
+    const contentEl = detailsEl.querySelector<HTMLElement>("[data-compaction-content]");
+
+    if (!compaction) {
+      detailsEl.hidden = true;
+      detailsEl.open = false;
+      const oldRenderer = this.#compactionRenderers.get(key);
+      if (oldRenderer) {
+        oldRenderer.destroy();
+        this.#compactionRenderers.delete(key);
+      }
+      if (contentEl && contentEl.childElementCount > 0) {
+        contentEl.replaceChildren();
+      }
+      return;
+    }
+
+    detailsEl.hidden = false;
+    if (previewEl) {
+      const preview = compaction.preview ?? "";
+      if (previewEl.textContent !== preview) {
+        previewEl.textContent = preview;
+      }
+      previewEl.hidden = preview.length === 0;
+    }
+    if (metaEl) {
+      const metaText = [compaction.sourceLabel, timestamp ? formatDateTime(timestamp) : undefined]
+        .filter(Boolean)
+        .join(" · ");
+      if (metaEl.textContent !== metaText) {
+        metaEl.textContent = metaText;
+      }
+      metaEl.hidden = metaText.length === 0;
+    }
+    if (contentEl) {
+      let renderer = this.#compactionRenderers.get(key);
+      if (!renderer) {
+        renderer = new MarkdownStreamRenderer(contentEl);
+        this.#compactionRenderers.set(key, renderer);
+      }
+      renderer.update(compaction.summary, { streaming: false });
+    }
+  }
+
   #syncUsageControl(
     state: SessionSnapshotState,
     effectiveConversationId: number | null,
     isLoadingConversation: boolean,
     activeModel: { readonly provider: string; readonly modelId: string } | undefined,
+    canCompactModel: boolean,
   ) {
     const trigger = this.#usageTrigger;
     if (!trigger) return;
@@ -3747,6 +3856,8 @@ class ProjectChat extends HTMLElement {
       this.#lastUsageKey = null;
       this.#cachedContextUsage = null;
       this.#cachedConversationUsage = null;
+      this.#cachedCanCompactModel = false;
+      this.#compactRequestPending = false;
       if (this.#usagePopover?.matches(":popover-open")) {
         this.#usagePopover.hidePopover();
       }
@@ -3759,7 +3870,14 @@ class ProjectChat extends HTMLElement {
         : findCatalogModel(this.#providers, activeModel.provider, activeModel.modelId)?.model
             .contextWindow;
     const usageDoc = getUsageState(state.view);
-    const compacting = (getLiveState(state.view)?.compactions?.length ?? 0) > 0;
+    const live = getLiveState(state.view);
+    const compacting = (live?.compactions?.length ?? 0) > 0 || state.scheduleCompacting;
+    const compactionFailure = live?.compactionFailure?.error;
+
+    if (compacting || compactionFailure !== undefined) {
+      this.#compactRequestPending = false;
+    }
+    const compactPending = this.#compactRequestPending;
 
     const unchanged =
       this.#lastUsageKey !== null &&
@@ -3768,6 +3886,9 @@ class ProjectChat extends HTMLElement {
       this.#lastUsageKey.olderEntries === state.olderEntries &&
       this.#lastUsageKey.usageDoc === usageDoc &&
       this.#lastUsageKey.compacting === compacting &&
+      this.#lastUsageKey.compactionFailure === compactionFailure &&
+      this.#lastUsageKey.compactPending === compactPending &&
+      this.#lastUsageKey.canCompactModel === canCompactModel &&
       this.#lastUsageKey.contextWindow === contextWindow;
 
     if (unchanged) {
@@ -3780,6 +3901,9 @@ class ProjectChat extends HTMLElement {
       olderEntries: state.olderEntries,
       usageDoc,
       compacting,
+      compactionFailure,
+      compactPending,
+      canCompactModel,
       contextWindow,
     };
 
@@ -3787,6 +3911,7 @@ class ProjectChat extends HTMLElement {
     const conversationUsage = deriveConversationUsage(state.view);
     this.#cachedContextUsage = contextUsage;
     this.#cachedConversationUsage = conversationUsage;
+    this.#cachedCanCompactModel = canCompactModel;
 
     const shouldShow =
       contextUsage.tokens > 0 || conversationUsage.hasUsage || contextUsage.compacting;
@@ -3896,15 +4021,38 @@ class ProjectChat extends HTMLElement {
     }
 
     if (contextNoteEl) {
-      if (contextUsage.compacting) {
-        contextNoteEl.textContent = "正在后台压缩上下文，完成后将更新占用。";
+      if (contextUsage.compacting || this.#compactRequestPending) {
+        contextNoteEl.textContent = "正在压缩上下文…";
+        delete contextNoteEl.dataset.error;
+        contextNoteEl.hidden = false;
+      } else if (contextUsage.compactionFailure !== undefined) {
+        contextNoteEl.textContent = `压缩失败：${contextUsage.compactionFailure}`;
+        contextNoteEl.dataset.error = "true";
         contextNoteEl.hidden = false;
       } else if (contextUsage.compacted) {
-        contextNoteEl.textContent = "当前上下文包含自动压缩摘要。";
+        contextNoteEl.textContent = "当前上下文包含压缩摘要。";
+        delete contextNoteEl.dataset.error;
         contextNoteEl.hidden = false;
       } else {
+        delete contextNoteEl.dataset.error;
         contextNoteEl.hidden = true;
       }
+    }
+
+    const compactBtn = this.#usageCompactBtn;
+    if (compactBtn) {
+      const isCompacting = contextUsage.compacting || this.#compactRequestPending;
+      const enoughTokens = contextUsage.tokens > COMPACTION_KEEP_RECENT_TOKENS;
+      const canCompact = !isCompacting && this.#cachedCanCompactModel && enoughTokens;
+      compactBtn.disabled = !canCompact;
+      compactBtn.textContent = isCompacting ? "压缩中…" : "压缩上下文";
+      compactBtn.title = isCompacting
+        ? "正在压缩上下文"
+        : !this.#cachedCanCompactModel
+          ? "请先选择可用模型"
+          : !enoughTokens
+            ? "当前上下文不足 20K tokens，暂无需压缩"
+            : "手动压缩较早的上下文历史";
     }
 
     const totalsSection = this.#usageTotalsSection;

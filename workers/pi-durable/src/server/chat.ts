@@ -58,6 +58,10 @@ export function createChatHarnessOptions(options: {
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
   readonly envContextStore: ConversationEnvContextStore;
+  readonly onScheduleCompactingChange?: (
+    conversationId: ConversationId,
+    compacting: boolean,
+  ) => void;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
@@ -185,7 +189,12 @@ export function createChatHarnessOptions(options: {
   const codingToolsExtension = createProjectCodingToolsExtension();
   const powershellToolExtension = createProjectPowerShellToolExtension();
   const { extension: scheduleRuntimeExtension, runnerTask: scheduleRunnerTask } =
-    createScheduleRuntimeExtension(options.sandbox);
+    createScheduleRuntimeExtension(
+      options.sandbox,
+      options.onScheduleCompactingChange === undefined
+        ? undefined
+        : { onCompactingChange: options.onScheduleCompactingChange },
+    );
 
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);

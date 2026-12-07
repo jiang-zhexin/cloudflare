@@ -205,7 +205,18 @@ import "@/client/markdown/prose.css";
           <div class="usage-bar" data-usage-bar hidden>
             <div class="usage-bar-fill" data-usage-bar-fill></div>
           </div>
-          <p class="usage-note" data-usage-context-note hidden></p>
+          <div class="usage-context-foot">
+            <p class="usage-note" data-usage-context-note hidden></p>
+            <button
+              type="button"
+              class="usage-compact-btn"
+              data-action="compact-context"
+              data-usage-compact-btn
+              disabled
+            >
+              压缩上下文
+            </button>
+          </div>
         </section>
 
         <section class="usage-section" data-usage-totals-section hidden>
@@ -323,7 +334,7 @@ import "@/client/markdown/prose.css";
             <template data-message-template>
               <li class="message">
                 <div class="fork-boundary" data-msg-fork-boundary hidden></div>
-                <div class="message-head">
+                <div class="message-head" data-msg-head>
                   <strong class="message-speaker" data-msg-speaker></strong>
                   <span class="message-meta" data-msg-meta></span>
                   <span class="message-tag" data-msg-tag hidden></span>
@@ -362,6 +373,16 @@ import "@/client/markdown/prose.css";
                   <div class="thinking-body">
                     <div class="thinking-content md-prose" data-thinking-content hidden></div>
                     <p class="thinking-note" data-thinking-note hidden></p>
+                  </div>
+                </details>
+                <details class="message-compaction" data-msg-compaction hidden>
+                  <summary class="compaction-summary">
+                    <span class="compaction-summary-label">已压缩上下文</span>
+                    <span class="compaction-summary-preview" data-compaction-preview hidden></span>
+                    <span class="compaction-summary-meta" data-compaction-meta hidden></span>
+                  </summary>
+                  <div class="compaction-body">
+                    <div class="compaction-content md-prose" data-compaction-content></div>
                   </div>
                 </details>
                 <div class="message-images" data-msg-images hidden></div>
@@ -1326,6 +1347,9 @@ import "@/client/markdown/prose.css";
   .message.is-queued {
     opacity: 0.72;
   }
+  .message.is-compaction {
+    padding: 0.65rem 0;
+  }
   .message-head {
     display: flex;
     align-items: center;
@@ -1333,6 +1357,9 @@ import "@/client/markdown/prose.css";
     gap: 0.5rem;
     margin-block-end: 0.35rem;
     font-size: 0.78rem;
+  }
+  .message-head[hidden] {
+    display: none;
   }
   .message-speaker {
     color: var(--fg);
@@ -1538,6 +1565,123 @@ import "@/client/markdown/prose.css";
   }
   .thinking-note[hidden] {
     display: none;
+  }
+
+  .message-compaction {
+    margin-block: 0.1rem;
+  }
+  .message-compaction[hidden] {
+    display: none;
+  }
+  .compaction-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-inline-size: 0;
+    padding: 0.2rem 0;
+    color: var(--fg-muted);
+    font-size: 0.8rem;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    transition: color var(--control-transition, 0s);
+  }
+  .compaction-summary::-webkit-details-marker {
+    display: none;
+  }
+  .compaction-summary::before {
+    content: "";
+    inline-size: 0.42em;
+    block-size: 0.42em;
+    border-inline-end: 1.5px solid currentColor;
+    border-block-end: 1.5px solid currentColor;
+    rotate: -45deg;
+    flex-shrink: 0;
+  }
+  .message-compaction[open] > .compaction-summary::before {
+    rotate: 45deg;
+  }
+  .message-compaction::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  .message-compaction:not([open])::details-content {
+    block-size: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .compaction-summary::before {
+      transition: rotate 150ms ease;
+    }
+    .message-compaction::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 180ms;
+      transition-timing-function: ease-in-out;
+      transition-behavior: allow-discrete;
+    }
+  }
+  .compaction-summary:hover {
+    color: var(--fg);
+  }
+  .compaction-summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+  }
+  .compaction-summary-label {
+    flex: none;
+    font-weight: 550;
+    color: var(--fg-muted);
+  }
+  .compaction-summary:hover .compaction-summary-label {
+    color: var(--fg);
+  }
+  .compaction-summary-preview {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-subtle);
+    font-size: 0.78rem;
+  }
+  .compaction-summary-preview[hidden],
+  .message-compaction[open] .compaction-summary-preview {
+    display: none;
+  }
+  .compaction-summary-meta {
+    flex: none;
+    color: var(--fg-subtle);
+    font-size: 0.74rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .compaction-summary-meta[hidden] {
+    display: none;
+  }
+  .compaction-body {
+    margin-block-start: 0.3rem;
+    margin-inline-start: 0.2rem;
+    padding: 0.2rem 0 0.25rem 0.9rem;
+    border-inline-start: 2px solid var(--border);
+    max-block-size: 24rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transition: border-color var(--control-transition, 0s);
+  }
+  .compaction-content.md-prose {
+    font-size: 0.84rem;
+    line-height: 1.62;
+    color: var(--fg-muted);
+  }
+  .compaction-content.md-prose :global(h1),
+  .compaction-content.md-prose :global(h2),
+  .compaction-content.md-prose :global(h3),
+  .compaction-content.md-prose :global(h4),
+  .compaction-content.md-prose :global(strong) {
+    color: var(--fg);
+  }
+  .compaction-content.md-prose :global(p) {
+    margin-block: 0.45em;
   }
 
   .message-tools {
@@ -3585,6 +3729,51 @@ import "@/client/markdown/prose.css";
   }
   .usage-note[hidden] {
     display: none;
+  }
+  .usage-note[data-error="true"] {
+    color: var(--danger-fg);
+  }
+  .usage-context-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-block-start: 0.45rem;
+  }
+  .usage-context-foot .usage-note {
+    margin: 0;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .usage-compact-btn {
+    flex: none;
+    margin-inline-start: auto;
+    padding: 0.22rem 0.5rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: transparent;
+    color: var(--accent-fg);
+    font: inherit;
+    font-size: 0.76rem;
+    font-weight: 550;
+    line-height: 1.3;
+    cursor: pointer;
+    transition:
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s),
+      opacity var(--control-transition, 0s);
+  }
+  .usage-compact-btn:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--accent-fg) 12%, transparent);
+  }
+  .usage-compact-btn:focus-visible {
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .usage-compact-btn:disabled {
+    color: var(--fg-subtle);
+    opacity: 0.55;
+    cursor: not-allowed;
   }
   .usage-stats {
     display: grid;
