@@ -279,7 +279,6 @@ function hasAgentExtension(extensions: AgentState["extensions"], name: string): 
 
 const TREE_ENTRY_SCAN_PAGE = 200;
 const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
-const RELAY_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
 interface PendingCleanFetch {
   readonly input: Parameters<FetchFunction>[0];
@@ -2084,9 +2083,7 @@ export class Session extends DurableObject<Env> {
     const statuses = await Promise.all(
       uniqueHostIds.map(async (hostId) => {
         try {
-          const status = await this.env.ENV_RELAYS.getByName(hostId, {
-            locationHint: RELAY_LOCATION_HINT,
-          }).getStatus();
+          const status = await this.env.ENV_RELAYS.getByName(hostId).getStatus();
           return [hostId, status.online] as const;
         } catch {
           return [hostId, false] as const;

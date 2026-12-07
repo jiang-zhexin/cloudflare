@@ -24,7 +24,6 @@ export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
 const CHANNEL_OPEN_TIMEOUT_MS = 25_000;
 const CONNECTION_IDLE_TIMEOUT_MS = 30_000;
 const HOST_INFO_PROBE_TIMEOUT_MS = 5_000;
-const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 
 export type ConversationEnvState = {
   grantId?: string;
@@ -333,9 +332,7 @@ export class ProjectEnvManager {
       controller.abort(new Error("连接远端执行机器超时，请检查机器是否在线。"));
     }, CHANNEL_OPEN_TIMEOUT_MS);
 
-    const relay = this.#env.ENV_RELAYS.getByName(hostId, {
-      locationHint: SESSION_LOCATION_HINT,
-    });
+    const relay = this.#env.ENV_RELAYS.getByName(hostId);
 
     let response: Response;
     try {

@@ -20,7 +20,6 @@ import {
 export const ENV_ENROLLMENT_GRANT_TYPE = "urn:radius:params:oauth:grant-type:enrollment_code";
 export const ENV_ACCESS_TOKEN_TTL_SECONDS = 3600;
 
-const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 const UUID_LOWERCASE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function buildRelayHeaders(
@@ -294,7 +293,7 @@ export const envGateway = new Hono<GatewayEnv>()
     });
 
     const headers = buildRelayHeaders(c.req.raw.headers, "host-control");
-    const relay = c.env.ENV_RELAYS.getByName(host.id, { locationHint: SESSION_LOCATION_HINT });
+    const relay = c.env.ENV_RELAYS.getByName(host.id);
     return relay.fetch(new Request(c.req.raw, { headers }));
   })
   .get("/servers/:serverId/channels/:connectionId", async (c) => {
@@ -314,6 +313,6 @@ export const envGateway = new Hono<GatewayEnv>()
       headers.set("Sec-WebSocket-Protocol", ENV_CHANNEL_SUBPROTOCOL);
     }
 
-    const relay = c.env.ENV_RELAYS.getByName(host.id, { locationHint: SESSION_LOCATION_HINT });
+    const relay = c.env.ENV_RELAYS.getByName(host.id);
     return relay.fetch(new Request(c.req.raw, { headers }));
   });

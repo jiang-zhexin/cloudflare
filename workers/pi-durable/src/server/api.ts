@@ -227,8 +227,6 @@ const grantProjectMcpBody = v.object({
   mcpServerId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
 });
 
-const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
-
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Error && /unique constraint/i.test(error.message);
 }
@@ -318,11 +316,7 @@ async function syncProjectSessionsMcp(env: Env, projectIds: readonly string[]): 
   const uniqueIds = [...new Set(projectIds)];
   if (uniqueIds.length === 0) return;
   await Promise.allSettled(
-    uniqueIds.map((projectId) =>
-      env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).syncMcpTools(
-        projectId,
-      ),
-    ),
+    uniqueIds.map((projectId) => env.SESSIONS.getByName(projectId).syncMcpTools(projectId)),
   );
 }
 
@@ -1007,7 +1001,7 @@ const api = baseApp
       joined_at: now,
     });
 
-    await c.env.SESSIONS.getByName(id, { locationHint: SESSION_LOCATION_HINT }).initProject(id);
+    await c.env.SESSIONS.getByName(id).initProject(id);
 
     return c.json({ project: { ...project, role: "owner", joined_at: now } }, 201);
   })
@@ -1027,9 +1021,7 @@ const api = baseApp
       listProjectCredentials.run(c.env.DB, { project_id: projectId }),
       listProjectMcpGrants.run(c.env.DB, { project_id: projectId }),
       listProjectEnvGrants.run(c.env.DB, { project_id: projectId }),
-      c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).getSettings(
-        projectId,
-      ),
+      c.env.SESSIONS.getByName(projectId).getSettings(projectId),
     ]);
 
     const userIdsToLookup = [
@@ -1045,9 +1037,7 @@ const api = baseApp
       Promise.all(
         uniqueEnvHostIds.map(async (hostId): Promise<readonly [string, EnvHostLiveStatus]> => {
           try {
-            const status = await c.env.ENV_RELAYS.getByName(hostId, {
-              locationHint: SESSION_LOCATION_HINT,
-            }).getStatus();
+            const status = await c.env.ENV_RELAYS.getByName(hostId).getStatus();
             return [hostId, status];
           } catch {
             return [hostId, { online: false }];
@@ -1160,7 +1150,7 @@ const api = baseApp
     }
 
     await deleteProject.run(c.env.DB, { id: projectId });
-    await c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).destroy();
+    await c.env.SESSIONS.getByName(projectId).destroy();
     return c.json({ ok: true as const }, 200);
   })
   .put("/projects/:projectId/settings", sValidator("json", updateSettingsBody), async (c) => {
@@ -1179,9 +1169,7 @@ const api = baseApp
 
     const body = c.req.valid("json");
     try {
-      const settings = await c.env.SESSIONS.getByName(projectId, {
-        locationHint: SESSION_LOCATION_HINT,
-      }).updateSettings(projectId, body);
+      const settings = await c.env.SESSIONS.getByName(projectId).updateSettings(projectId, body);
       return c.json({ settings }, 200);
     } catch (error) {
       return c.json(
@@ -1235,9 +1223,7 @@ const api = baseApp
         granted_by: user.id,
         created_at: now,
       });
-      await c.env.SESSIONS.getByName(projectId, {
-        locationHint: SESSION_LOCATION_HINT,
-      }).initProject(projectId);
+      await c.env.SESSIONS.getByName(projectId).initProject(projectId);
 
       return c.json(
         {
@@ -1344,9 +1330,7 @@ const api = baseApp
       throw error;
     }
 
-    await c.env.SESSIONS.getByName(projectId, {
-      locationHint: SESSION_LOCATION_HINT,
-    }).syncMcpTools(projectId);
+    await c.env.SESSIONS.getByName(projectId).syncMcpTools(projectId);
 
     const latestServer =
       (await getUserMcpServer.run(c.env.DB, { id: server.id, user_id: user.id })) ?? server;
@@ -1399,9 +1383,7 @@ const api = baseApp
     }
 
     await deleteProjectMcpGrant.run(c.env.DB, { id: grantId, project_id: projectId });
-    await c.env.SESSIONS.getByName(projectId, {
-      locationHint: SESSION_LOCATION_HINT,
-    }).syncMcpTools(projectId);
+    await c.env.SESSIONS.getByName(projectId).syncMcpTools(projectId);
     return c.json({ ok: true as const }, 200);
   })
   .get("/env-hosts", async (c) => {
@@ -1410,9 +1392,7 @@ const api = baseApp
     const statuses = await Promise.all(
       rows.map(async (row): Promise<readonly [string, EnvHostLiveStatus]> => {
         try {
-          const status = await c.env.ENV_RELAYS.getByName(row.id, {
-            locationHint: SESSION_LOCATION_HINT,
-          }).getStatus();
+          const status = await c.env.ENV_RELAYS.getByName(row.id).getStatus();
           return [row.id, status];
         } catch {
           return [row.id, { online: false }];
@@ -1507,9 +1487,7 @@ const api = baseApp
     const affectedProjects = await listEnvHostProjectIds.run(c.env.DB, { host_id: hostId });
     await Promise.all(
       affectedProjects.map((row) =>
-        c.env.SESSIONS.getByName(row.project_id, {
-          locationHint: SESSION_LOCATION_HINT,
-        })
+        c.env.SESSIONS.getByName(row.project_id)
           .syncEnvGrants(row.project_id)
           .catch(() => undefined),
       ),
@@ -1538,13 +1516,11 @@ const api = baseApp
     }
 
     await Promise.all([
-      c.env.ENV_RELAYS.getByName(hostId, { locationHint: SESSION_LOCATION_HINT })
+      c.env.ENV_RELAYS.getByName(hostId)
         .disconnect("Host deleted by owner")
         .catch(() => undefined),
       ...affectedProjects.map((row) =>
-        c.env.SESSIONS.getByName(row.project_id, {
-          locationHint: SESSION_LOCATION_HINT,
-        })
+        c.env.SESSIONS.getByName(row.project_id)
           .syncEnvGrants(row.project_id, [hostId])
           .catch(() => undefined),
       ),
@@ -1597,12 +1573,10 @@ const api = baseApp
       }
 
       const [live] = await Promise.all([
-        c.env.ENV_RELAYS.getByName(host.id, { locationHint: SESSION_LOCATION_HINT })
+        c.env.ENV_RELAYS.getByName(host.id)
           .getStatus()
           .catch(() => ({ online: false })),
-        c.env.SESSIONS.getByName(projectId, {
-          locationHint: SESSION_LOCATION_HINT,
-        }).syncEnvGrants(projectId),
+        c.env.SESSIONS.getByName(projectId).syncEnvGrants(projectId),
       ]);
 
       return c.json(
@@ -1671,9 +1645,7 @@ const api = baseApp
         return c.json({ error: "执行环境授权不存在。" }, 404);
       }
 
-      await c.env.SESSIONS.getByName(projectId, {
-        locationHint: SESSION_LOCATION_HINT,
-      }).syncEnvGrants(projectId);
+      await c.env.SESSIONS.getByName(projectId).syncEnvGrants(projectId);
 
       return c.json(
         {
@@ -1711,9 +1683,7 @@ const api = baseApp
     }
 
     await deleteProjectEnvGrant.run(c.env.DB, { id: grantId, project_id: projectId });
-    await c.env.SESSIONS.getByName(projectId, {
-      locationHint: SESSION_LOCATION_HINT,
-    }).syncEnvGrants(projectId, [grant.host_id]);
+    await c.env.SESSIONS.getByName(projectId).syncEnvGrants(projectId, [grant.host_id]);
     return c.json({ ok: true as const }, 200);
   })
   .post("/projects/:projectId/members", sValidator("json", addMemberBody), async (c) => {
@@ -1779,9 +1749,7 @@ const api = baseApp
       }),
     ]);
     const closedHostIds = [...new Set(removedEnvGrants.map((row) => row.host_id))];
-    const sessionStub = c.env.SESSIONS.getByName(projectId, {
-      locationHint: SESSION_LOCATION_HINT,
-    });
+    const sessionStub = c.env.SESSIONS.getByName(projectId);
     await Promise.all([
       sessionStub.kickUser(targetUserId),
       sessionStub.syncMcpTools(projectId),
@@ -1818,9 +1786,7 @@ const api = baseApp
       headers,
     });
 
-    return c.env.SESSIONS.getByName(projectId, { locationHint: SESSION_LOCATION_HINT }).fetch(
-      forwarded,
-    );
+    return c.env.SESSIONS.getByName(projectId).fetch(forwarded);
   });
 
 export type ApiType = typeof api;

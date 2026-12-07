@@ -1,7 +1,6 @@
 import { Hono, type Context } from "hono";
 import { cache } from "hono/cache";
 
-const SESSION_LOCATION_HINT: DurableObjectLocationHint = "apac-se";
 const SIGNED_FILE_RE = /^([0-9a-f]{32})\.(?:png|jpe?g|gif|webp)$/;
 const ENTRY_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const INBOX_CACHE_CONTROL = "public, max-age=300";
@@ -47,9 +46,7 @@ export const mediaApp = new Hono<MediaEnv>()
         return c.text("Not Found", 404, { "Cache-Control": "no-store" });
       }
 
-      const media = await c.env.SESSIONS.getByName(projectId, {
-        locationHint: SESSION_LOCATION_HINT,
-      }).getEntryImage(entryId, index, token);
+      const media = await c.env.SESSIONS.getByName(projectId).getEntryImage(entryId, index, token);
       if (media === null) {
         return c.text("Not Found", 404, { "Cache-Control": "no-store" });
       }
@@ -93,9 +90,12 @@ export const mediaApp = new Hono<MediaEnv>()
         return c.text("Not Found", 404, { "Cache-Control": "no-store" });
       }
 
-      const media = await c.env.SESSIONS.getByName(projectId, {
-        locationHint: SESSION_LOCATION_HINT,
-      }).getInboxImage(conversationId, submissionId, index, token);
+      const media = await c.env.SESSIONS.getByName(projectId).getInboxImage(
+        conversationId,
+        submissionId,
+        index,
+        token,
+      );
       if (media === null) {
         return c.text("Not Found", 404, { "Cache-Control": "no-store" });
       }
