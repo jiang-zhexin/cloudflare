@@ -8,5 +8,3 @@ export class CodemodeSandbox extends CodemodeSandboxDurableObject<Env> {
   protected override maxInterruptBudget = DEFAULT_INTERRUPT_BUDGET;
   protected override maxMemoryLimitBytes = DEFAULT_REMOTE_MEMORY_LIMIT_BYTES;
 }
-
-export default {} satisfies ExportedHandler<Env>;

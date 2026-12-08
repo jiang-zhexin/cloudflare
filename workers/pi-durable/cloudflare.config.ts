@@ -20,7 +20,6 @@ export const worker = defineWorker({
     enabled: true,
   },
   assets: {
-    runWorkerFirst: ["/api/*", "/v1/*", "/media/*"],
     htmlHandling: "drop-trailing-slash",
   },
   exports: {

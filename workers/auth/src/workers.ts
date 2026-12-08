@@ -34,6 +34,8 @@ export class AuthService extends WorkerEntrypoint<Env> {
   }
 }
 
-export default {
+const handler: ExportedHandler<Env> = {
   fetch: handle,
-} satisfies ExportedHandler<Env>;
+};
+
+export default handler;
