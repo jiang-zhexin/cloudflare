@@ -388,6 +388,7 @@ import "@/client/markdown/prose.css";
                 <div class="message-images" data-msg-images hidden></div>
                 <div class="message-body" data-msg-body></div>
                 <div class="message-tools" data-msg-tools hidden></div>
+                <div class="message-tool-images" data-msg-tool-images hidden></div>
                 <details class="message-error-details" data-msg-details hidden>
                   <summary class="message-error-summary">查看原始错误</summary>
                   <pre class="message-error-raw" data-msg-raw></pre>
@@ -447,10 +448,12 @@ import "@/client/markdown/prose.css";
                     <span class="tool-section-label">输出</span>
                     <pre
                       class="tool-code"
+                      data-tool-output-pre
                       role="region"
                       aria-label="工具执行输出"
                       tabindex="0"
                     ><code data-tool-output></code></pre>
+                    <div class="tool-output-images" data-tool-output-images hidden></div>
                   </div>
                 </div>
               </details>
@@ -3127,17 +3130,31 @@ import "@/client/markdown/prose.css";
     outline-offset: 2px;
   }
 
-  /* Images inside user messages */
-  .message-images {
+  /* Images inside messages and tool outputs */
+  .message-images,
+  .message-tool-images,
+  .tool-output-images {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
+  }
+  .message-images {
     margin-block-end: 0.45rem;
   }
-  .message-images[hidden] {
+  .message-tool-images {
+    margin-block-start: 0.55rem;
+  }
+  .tool-output-images {
+    margin-block-start: 0.35rem;
+  }
+  .message-images[hidden],
+  .message-tool-images[hidden],
+  .tool-output-images[hidden] {
     display: none;
   }
-  .message-images :global(.msg-image-btn) {
+  .message-images :global(.msg-image-btn),
+  .message-tool-images :global(.msg-image-btn),
+  .tool-output-images :global(.msg-image-btn) {
     display: block;
     padding: 0;
     border: 1px solid var(--border);
@@ -3147,17 +3164,30 @@ import "@/client/markdown/prose.css";
     cursor: zoom-in;
     transition: border-color var(--control-transition, 0s);
   }
-  .message-images :global(.msg-image-btn:hover) {
+  .message-images :global(.msg-image-btn:hover),
+  .message-tool-images :global(.msg-image-btn:hover),
+  .tool-output-images :global(.msg-image-btn:hover) {
     border-color: var(--border-strong);
   }
-  .message-images :global(.msg-image-btn:focus-visible) {
+  .message-images :global(.msg-image-btn:focus-visible),
+  .message-tool-images :global(.msg-image-btn:focus-visible),
+  .tool-output-images :global(.msg-image-btn:focus-visible) {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
-  .message-images :global(.msg-image-thumb) {
+  .message-images :global(.msg-image-thumb),
+  .tool-output-images :global(.msg-image-thumb) {
     display: block;
     max-inline-size: min(14rem, 65vw);
     max-block-size: 12rem;
+    inline-size: auto;
+    block-size: auto;
+    object-fit: contain;
+  }
+  .message-tool-images :global(.msg-image-thumb) {
+    display: block;
+    max-inline-size: min(24rem, 85vw);
+    max-block-size: 22rem;
     inline-size: auto;
     block-size: auto;
     object-fit: contain;

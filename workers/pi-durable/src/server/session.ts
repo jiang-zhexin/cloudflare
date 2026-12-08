@@ -49,9 +49,11 @@ import {
 import {
   DEFAULT_INITIAL_WINDOW_ENTRIES,
   InvalidClientCommand,
+  isScopedModelType,
   isThinkingLevel,
   MAX_CLIENT_FRAME_CHARACTERS,
   MAX_WINDOW_ENTRIES,
+  normalizeScopedModelType,
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
@@ -59,6 +61,8 @@ import {
   type ConversationTreeSnapshot,
   type ProjectEnvGrantSummary,
   type PromptImageInput,
+  type ScopedModelRef,
+  type ScopedModelType,
   type ServerEvent,
   type ThinkingLevel,
 } from "../shared/protocol.ts";
@@ -91,7 +95,11 @@ import {
   signInboxImageToken,
   type ExtractedImageBinary,
 } from "./media.ts";
-import { createProjectModels, isSupportedProviderId } from "./providers.ts";
+import {
+  createProjectModels,
+  createScopedProjectModels,
+  isSupportedProviderId,
+} from "./providers.ts";
 import type { LockedEnvPromptContext } from "./remote-context.ts";
 import type { createScheduleRuntimeExtension } from "./schedule.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -149,28 +157,42 @@ type WSMessage = string | ArrayBuffer;
 export interface ProjectSettingsSnapshot {
   readonly defaultModel?: ModelRef;
   readonly defaultThinkingLevel?: ThinkingLevel;
-  readonly enabledModels?: readonly ModelRef[];
+  readonly enabledModels?: readonly ScopedModelRef[];
   readonly builtinTools: Readonly<Record<BuiltinToolId, BuiltinToolConfig>>;
   readonly defaultEnvGrantId?: string;
+}
+
+export interface ScopedModelRefPatch {
+  readonly provider: string;
+  readonly modelId: string;
+  readonly type?: ScopedModelType | undefined;
 }
 
 export interface ProjectSettingsPatch {
   readonly defaultModel?: ModelRef | null | undefined;
   readonly defaultThinkingLevel?: ThinkingLevel | null | undefined;
-  readonly enabledModels?: readonly ModelRef[] | null | undefined;
+  readonly enabledModels?: readonly ScopedModelRefPatch[] | null | undefined;
   readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
   readonly defaultEnvGrantId?: string | null | undefined;
 }
 
-const modelRefKey = (model: ModelRef): string => `${model.provider}\0${model.modelId}`;
+const scopedModelRefKey = (model: ScopedModelRefPatch): string =>
+  `${normalizeScopedModelType(model.type)}\0${model.provider}\0${model.modelId}`;
+
+const toStoredScopedModelRef = (model: ScopedModelRefPatch): ScopedModelRef => {
+  const type = normalizeScopedModelType(model.type);
+  return type === "chat"
+    ? { provider: model.provider, modelId: model.modelId }
+    : { provider: model.provider, modelId: model.modelId, type };
+};
 
 const isModelIncluded = (
-  model: ModelRef,
-  enabledModels: readonly ModelRef[] | undefined,
+  model: ScopedModelRefPatch,
+  enabledModels: readonly ScopedModelRef[] | undefined,
 ): boolean => {
   if (enabledModels === undefined || enabledModels.length === 0) return true;
-  const targetKey = modelRefKey(model);
-  return enabledModels.some((item) => modelRefKey(item) === targetKey);
+  const targetKey = scopedModelRefKey(model);
+  return enabledModels.some((item) => scopedModelRefKey(item) === targetKey);
 };
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -463,19 +485,23 @@ export class Session extends DurableObject<Env> {
     let cleanedEnabledModels = settings?.enabledModels;
     if (cleanedEnabledModels !== undefined) {
       const seen = new Set<string>();
-      const valid: ModelRef[] = [];
+      const valid: ScopedModelRef[] = [];
       for (const item of cleanedEnabledModels) {
         if (!this.#isValidModel(item)) {
           settingsChanged = true;
           continue;
         }
-        const key = modelRefKey(item);
+        const key = scopedModelRefKey(item);
         if (seen.has(key)) {
           settingsChanged = true;
           continue;
         }
         seen.add(key);
-        valid.push({ provider: item.provider, modelId: item.modelId });
+        const stored = toStoredScopedModelRef(item);
+        if (stored.type !== item.type) {
+          settingsChanged = true;
+        }
+        valid.push(stored);
       }
       if (valid.length === 0) {
         cleanedEnabledModels = undefined;
@@ -548,9 +574,12 @@ export class Session extends DurableObject<Env> {
         get: (conversationId) => this.#getLockedEnvContext(conversationId),
         set: (conversationId, snapshot) => this.#setLockedEnvContext(conversationId, snapshot),
       };
+      const scopedModels = createScopedProjectModels(this.#models, (type, provider, modelId) =>
+        isModelIncluded({ provider, modelId, type }, this.#settings.enabledModels),
+      );
       const { harnessOptions, codingToolsExtension, powershellToolExtension, scheduleRunnerTask } =
         createChatHarnessOptions({
-          models: this.#models,
+          models: scopedModels,
           sandbox,
           registry: this.#registry,
           getSettings: () => this.#settings,
@@ -806,16 +835,13 @@ export class Session extends DurableObject<Env> {
         nextEnabledModels = undefined;
       } else {
         const seen = new Set<string>();
-        const normalized: ModelRef[] = [];
+        const normalized: ScopedModelRef[] = [];
         for (const item of patch.enabledModels) {
           this.#assertValidModel(item);
-          const key = modelRefKey(item);
+          const key = scopedModelRefKey(item);
           if (seen.has(key)) continue;
           seen.add(key);
-          normalized.push({
-            provider: item.provider,
-            modelId: item.modelId,
-          });
+          normalized.push(toStoredScopedModelRef(item));
         }
         nextEnabledModels = normalized.length === 0 ? undefined : normalized;
       }
@@ -1150,18 +1176,29 @@ export class Session extends DurableObject<Env> {
 
   // --- Internal helpers ---
 
-  #isValidModel(model: ModelRef): boolean {
+  #isValidModel(model: ScopedModelRefPatch): boolean {
     if (!isSupportedProviderId(model.provider)) return false;
-    return this.#models.getModel(model.provider, model.modelId) !== undefined;
+    if (model.type !== undefined && !isScopedModelType(model.type)) return false;
+    return (
+      this.#models.getModelOfType(
+        normalizeScopedModelType(model.type),
+        model.provider,
+        model.modelId,
+      ) !== undefined
+    );
   }
 
-  #assertValidModel(model: ModelRef): void {
+  #assertValidModel(model: ScopedModelRefPatch): void {
     if (!isSupportedProviderId(model.provider)) {
       throw new Error(`Unsupported provider: ${model.provider}`);
     }
-    const found = this.#models.getModel(model.provider, model.modelId);
+    if (model.type !== undefined && !isScopedModelType(model.type)) {
+      throw new Error(`Unsupported model type: ${String(model.type)}`);
+    }
+    const type = normalizeScopedModelType(model.type);
+    const found = this.#models.getModelOfType(type, model.provider, model.modelId);
     if (found === undefined) {
-      throw new Error(`Unknown model ${model.provider}/${model.modelId}`);
+      throw new Error(`Unknown ${type} model ${model.provider}/${model.modelId}`);
     }
   }
 

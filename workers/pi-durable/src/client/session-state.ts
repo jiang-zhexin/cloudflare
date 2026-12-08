@@ -63,6 +63,7 @@ export interface ToolCallView {
   readonly code?: string;
   readonly argsText?: string;
   readonly output?: string;
+  readonly images?: readonly ChatMessageImage[];
   readonly isError?: boolean;
   readonly nestedCalls?: readonly NestedToolCallView[];
 }
@@ -164,6 +165,7 @@ export interface ChatMessageItem {
   readonly speaker: string;
   readonly text: string;
   readonly images?: readonly ChatMessageImage[];
+  readonly toolImages?: readonly ChatMessageImage[];
   readonly thinking?: ThinkingView;
   readonly compaction?: CompactionView;
   readonly toolCalls?: readonly ToolCallView[];
@@ -322,19 +324,63 @@ function extractUserContent(content: UserMessage["content"]): {
 }
 
 const CODEMODE_OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\nOutput:\n$/;
+const CODEMODE_NO_ENV_IMAGE_SAVE_RE =
+  /^\[Image \([^)\n]+\) could not be saved: no execution environment\]$/;
 
-function extractToolResultText(content: ToolResultMessage["content"], toolName?: string): string {
+function extractImageBlock(block: {
+  readonly type: "image";
+  readonly mimeType: string;
+  readonly data: string;
+}): ChatMessageImage | null {
+  if (!isSupportedPromptImageMimeType(block.mimeType)) return null;
+  const rawRef = (block as { readonly mediaRef?: unknown }).mediaRef;
+  const mediaRef = isValidMediaImageRef(rawRef) ? rawRef : undefined;
+  const data = typeof block.data === "string" && block.data.length > 0 ? block.data : undefined;
+  if (mediaRef === undefined && data === undefined) return null;
+  return {
+    mimeType: block.mimeType,
+    ...(data === undefined ? {} : { data }),
+    ...(mediaRef === undefined ? {} : { mediaRef }),
+  };
+}
+
+function extractToolResultContent(
+  content: ToolResultMessage["content"],
+  toolName?: string,
+): { readonly text: string; readonly images: readonly ChatMessageImage[] } {
+  const isCodemode = toolName === "codemode";
   const blocks =
-    toolName === "codemode" &&
-    content[0]?.type === "text" &&
-    CODEMODE_OUTPUT_HEADER_RE.test(content[0].text)
+    isCodemode && content[0]?.type === "text" && CODEMODE_OUTPUT_HEADER_RE.test(content[0].text)
       ? content.slice(1)
       : content;
 
-  return blocks
-    .map((block) => (block.type === "text" ? block.text : `[图片: ${block.mimeType}]`))
-    .join("\n")
-    .trim();
+  const textParts: string[] = [];
+  const images: ChatMessageImage[] = [];
+  for (const block of blocks) {
+    if (block.type === "text") {
+      const cleaned = isCodemode
+        ? block.text
+            .split("\n")
+            .filter((line) => !CODEMODE_NO_ENV_IMAGE_SAVE_RE.test(line))
+            .join("\n")
+            .trim()
+        : block.text;
+      if (cleaned.length > 0) {
+        textParts.push(cleaned);
+      }
+    } else {
+      const extracted = extractImageBlock(block);
+      if (extracted !== null) {
+        images.push(extracted);
+      } else {
+        textParts.push(`[图片: ${block.mimeType}]`);
+      }
+    }
+  }
+  return {
+    text: textParts.join("\n").trim(),
+    images,
+  };
 }
 
 function parseAttributedUserText(raw: string): { speaker: string; text: string } {
@@ -525,7 +571,7 @@ function buildToolCallView(
   const argsText = isCodemode ? undefined : formatPrettyArgs(call.arguments);
 
   if (result !== undefined) {
-    const output = extractToolResultText(result.content, call.name);
+    const { text: output, images } = extractToolResultContent(result.content, call.name);
     const nestedCalls = extractCodemodeDetailsCalls(result.details);
     return {
       callId: call.id,
@@ -534,6 +580,7 @@ function buildToolCallView(
       ...(rawCode === undefined ? {} : { code: rawCode }),
       ...(argsText === undefined ? {} : { argsText }),
       ...(output.length > 0 ? { output } : {}),
+      ...(images.length > 0 ? { images } : {}),
       ...(result.isError ? { isError: true } : {}),
       ...(nestedCalls === undefined ? {} : { nestedCalls }),
     };
@@ -695,6 +742,7 @@ function entryToChatMessage(
 
     let turnEndEntryId: number = entry.id;
     let hasIncompleteTools = false;
+    const toolImages: ChatMessageImage[] = [];
     const toolCallViews = toolCalls.map((call) => {
       const indexed = toolResultsByCallId.get(call.id);
       if (indexed !== undefined) {
@@ -707,6 +755,9 @@ function entryToChatMessage(
         liveToolsByCallId.get(call.id),
         liveNestedByParent.get(call.id),
       );
+      if (view.images && view.images.length > 0) {
+        toolImages.push(...view.images);
+      }
       if (
         view.status === "pending" ||
         view.status === "running" ||
@@ -729,6 +780,7 @@ function entryToChatMessage(
       text: text || (toolCallViews.length > 0 || thinking !== undefined ? "" : "（空回复）"),
       ...(thinking === undefined ? {} : { thinking }),
       ...(toolCallViews.length > 0 ? { toolCalls: toolCallViews } : {}),
+      ...(toolImages.length > 0 ? { toolImages } : {}),
       ...(errorDetail === undefined ? {} : { errorDetail }),
       ...(typeof firstModelMessage.timestamp === "number"
         ? { timestamp: firstModelMessage.timestamp }
@@ -1054,7 +1106,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       isToolResultMessage(first) &&
       !matchedToolResultIds.has(first.toolCallId)
     ) {
-      const output = extractToolResultText(first.content, first.toolName);
+      const { text: output, images } = extractToolResultContent(first.content, first.toolName);
       const nestedCalls = extractCodemodeDetailsCalls(first.details);
       items.push({
         key: `entry-${entry.id}`,
@@ -1070,10 +1122,12 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
             name: first.toolName,
             status: first.isError ? "error" : "ok",
             ...(output.length > 0 ? { output } : {}),
+            ...(images.length > 0 ? { images } : {}),
             ...(first.isError ? { isError: true } : {}),
             ...(nestedCalls === undefined ? {} : { nestedCalls }),
           },
         ],
+        ...(images.length > 0 ? { toolImages: images } : {}),
         ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
       });
     }

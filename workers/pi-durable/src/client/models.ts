@@ -1,10 +1,29 @@
-import { THINKING_LEVELS, type ThinkingLevel } from "@/shared/protocol.ts";
+import {
+  normalizeScopedModelType,
+  THINKING_LEVELS,
+  type ScopedModelRef,
+  type ScopedModelType,
+  type ThinkingLevel,
+} from "@/shared/protocol.ts";
 
 import type { ModelRef, ProjectDetail, ProviderCatalogItem } from "./api.ts";
 
 export const MODEL_VALUE_SEP = "::";
 
 export type ProviderModelItem = ProviderCatalogItem["models"][number];
+
+export interface SettingsModelItem {
+  readonly id: string;
+  readonly name: string;
+  readonly reasoning?: boolean;
+  readonly supportsImages: boolean;
+  readonly contextWindow?: number;
+}
+
+export interface SettingsProviderModels {
+  readonly provider: ProviderCatalogItem;
+  readonly models: readonly SettingsModelItem[];
+}
 
 export interface ScopedProviderModels {
   readonly provider: ProviderCatalogItem;
@@ -41,10 +60,17 @@ export function compareModelRefs(
 }
 
 export function buildEnabledModelSet(
-  enabledModels: readonly { readonly provider: string; readonly modelId: string }[] | undefined,
+  enabledModels: readonly ScopedModelRef[] | undefined,
+  type: ScopedModelType = "chat",
 ): Set<string> | null {
   if (enabledModels === undefined || enabledModels.length === 0) return null;
-  return new Set(enabledModels.map((item) => encodeModelKey(item.provider, item.modelId)));
+  const result = new Set<string>();
+  for (const item of enabledModels) {
+    if (normalizeScopedModelType(item.type) === type) {
+      result.add(encodeModelKey(item.provider, item.modelId));
+    }
+  }
+  return result;
 }
 
 export function isModelEnabledInSet(
@@ -56,6 +82,15 @@ export function isModelEnabledInSet(
   return enabledSet.has(encodeModelKey(providerId, modelId));
 }
 
+export function getCatalogModelsForType(
+  provider: ProviderCatalogItem,
+  type: ScopedModelType,
+): readonly SettingsModelItem[] {
+  if (type === "chat") return provider.models;
+  if (type === "classifier") return provider.classifierModels;
+  return provider.imageModels;
+}
+
 export function getBoundProjectProviders(
   providers: readonly ProviderCatalogItem[],
   detail: ProjectDetail | null,
@@ -63,6 +98,33 @@ export function getBoundProjectProviders(
   if (!detail) return [];
   const boundProviders = new Set(detail.credentials.map((item) => item.provider));
   return providers.filter((provider) => boundProviders.has(provider.id));
+}
+
+export function getBoundProjectProvidersForType(
+  providers: readonly ProviderCatalogItem[],
+  detail: ProjectDetail | null,
+  type: ScopedModelType,
+): readonly SettingsProviderModels[] {
+  if (!detail) return [];
+  const credByProvider = new Map(detail.credentials.map((item) => [item.provider, item]));
+  const result: SettingsProviderModels[] = [];
+  for (const provider of providers) {
+    const cred = credByProvider.get(provider.id);
+    if (cred === undefined) continue;
+    if (type === "chat") {
+      if (provider.models.length > 0) {
+        result.push({ provider, models: provider.models });
+      }
+      continue;
+    }
+    const rawModels = type === "classifier" ? provider.classifierModels : provider.imageModels;
+    const filtered =
+      cred.authType === "oauth" ? rawModels.filter((model) => model.oauthSupported) : rawModels;
+    if (filtered.length > 0) {
+      result.push({ provider, models: filtered });
+    }
+  }
+  return result;
 }
 
 export function getAvailableProjectProviders(

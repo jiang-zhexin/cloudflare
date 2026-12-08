@@ -6,7 +6,7 @@ import { prettyJSON } from "hono/pretty-json";
 import * as v from "valibot";
 
 import { isBuiltinToolId } from "../shared/builtin-tools.ts";
-import { thinkingLevelSchema } from "../shared/protocol.ts";
+import { SCOPED_MODEL_TYPES, thinkingLevelSchema } from "../shared/protocol.ts";
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
 import clearUserMcpServerOAuth from "../sql/clear_user_mcp_server_oauth.sql";
@@ -144,6 +144,12 @@ const modelRefSchema = v.object({
   modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
 });
 
+const scopedModelRefSchema = v.object({
+  provider: providerSchema,
+  modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+  type: v.optional(v.picklist(SCOPED_MODEL_TYPES)),
+});
+
 const builtinToolConfigSchema = v.object({
   enabled: v.boolean(),
   exposure: v.picklist(["direct", "codemode"] as const),
@@ -160,7 +166,7 @@ const builtinToolsPatchSchema = v.pipe(
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
   defaultThinkingLevel: v.optional(v.nullable(thinkingLevelSchema)),
-  enabledModels: v.optional(v.nullable(v.pipe(v.array(modelRefSchema), v.maxLength(2000)))),
+  enabledModels: v.optional(v.nullable(v.pipe(v.array(scopedModelRefSchema), v.maxLength(2000)))),
   builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),
   defaultEnvGrantId: v.optional(v.nullable(v.pipe(v.string(), v.trim(), v.maxLength(128)))),
 });

@@ -92,6 +92,7 @@ export type UpdateProjectSettingsInput = InferRequestType<
   (typeof rpc.api.projects)[":projectId"]["settings"]["$put"]
 >["json"];
 export type ModelRef = NonNullable<UpdateProjectSettingsInput["defaultModel"]>;
+export type EnabledModelRef = NonNullable<UpdateProjectSettingsInput["enabledModels"]>[number];
 
 type HttpResponseLike = {
   readonly ok: boolean;

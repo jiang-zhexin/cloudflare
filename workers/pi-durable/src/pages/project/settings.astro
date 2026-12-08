@@ -6,6 +6,29 @@ import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
 import { BUILTIN_TOOLS_CATALOG } from "@/shared/builtin-tools.ts";
 import { THINKING_LEVELS } from "@/shared/protocol.ts";
+
+const CODEMODE_MODEL_SECTIONS = [
+  {
+    type: "image",
+    id: "image-models",
+    title: "生图模型",
+    description: "启用或禁用本项目 codemode 中可调用的图像生成模型。",
+    searchId: "image-models-search-input",
+    searchLabel: "搜索生图模型",
+    saveLabel: "保存生图模型",
+    emptyText: "当前已授权的凭证暂不提供生图模型，可在下方",
+  },
+  {
+    type: "classifier",
+    id: "classifier-models",
+    title: "决策模型",
+    description: "启用或禁用本项目 codemode 中可调用的分类与决策模型。",
+    searchId: "classifier-models-search-input",
+    searchLabel: "搜索决策模型",
+    saveLabel: "保存决策模型",
+    emptyText: "当前已授权的凭证暂不提供决策模型，可在下方",
+  },
+] as const;
 ---
 
 <Layout title="项目设置 · Zhexin Cloud">
@@ -34,7 +57,9 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
             返回对话
           </a>
           <a href="#general">基本信息</a>
-          <a href="#models">可用模型</a>
+          <a href="#models">语言模型</a>
+          <a href="#image-models">生图模型</a>
+          <a href="#classifier-models">决策模型</a>
           <a href="#credentials">凭证授权</a>
           <a href="#builtin-tools">内置工具</a>
           <a href="#mcp">MCP 授权</a>
@@ -63,11 +88,11 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
             </form>
           </section>
 
-          <section class="card" id="models">
+          <section class="card" id="models" data-model-section="chat">
             <div class="card-head">
               <div>
-                <h2>可用模型</h2>
-                <p>配置新对话默认思考等级，以及启用或禁用本项目对话中可选择的模型。</p>
+                <h2>语言模型</h2>
+                <p>配置新对话默认思考等级，以及启用或禁用本项目对话中可选择的语言模型。</p>
               </div>
               <span class="badge neutral scope-badge" data-models-scope-badge></span>
             </div>
@@ -207,7 +232,7 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
                     取消更改
                   </button>
                   <button type="button" class="primary" data-action="save-models" disabled>
-                    保存可用模型
+                    保存语言模型
                   </button>
                 </div>
               </div>
@@ -265,6 +290,100 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
               <span class="model-tag"></span>
             </template>
           </section>
+
+          {CODEMODE_MODEL_SECTIONS.map((section) => (
+            <section class="card" id={section.id} data-model-section={section.type}>
+              <div class="card-head">
+                <div>
+                  <h2>{section.title}</h2>
+                  <p>{section.description}</p>
+                </div>
+                <span class="badge neutral scope-badge" data-models-scope-badge />
+              </div>
+
+              <p class="section-status" data-models-empty-state hidden>
+                {section.emptyText}
+                <a class="text-link" href="#credentials">
+                  凭证授权
+                </a>
+                中添加支持该类模型的凭证。
+              </p>
+
+              <div class="models-panel" data-models-panel hidden>
+                <div class="models-toolbar">
+                  <div class="models-search-row">
+                    <label class="visually-hidden" for={section.searchId}>
+                      {section.searchLabel}
+                    </label>
+                    <input
+                      id={section.searchId}
+                      type="search"
+                      data-models-search
+                      placeholder="按模型名称或 ID 搜索…"
+                      autocomplete="off"
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                    />
+                    <div class="models-status-tabs" role="group" aria-label="按启用状态筛选">
+                      <button
+                        type="button"
+                        class="status-tab"
+                        data-action="filter-model-status"
+                        data-status="all"
+                        aria-pressed="true"
+                      >
+                        全部
+                      </button>
+                      <button
+                        type="button"
+                        class="status-tab"
+                        data-action="filter-model-status"
+                        data-status="enabled"
+                        aria-pressed="false"
+                      >
+                        已启用
+                      </button>
+                      <button
+                        type="button"
+                        class="status-tab"
+                        data-action="filter-model-status"
+                        data-status="disabled"
+                        aria-pressed="false"
+                      >
+                        已禁用
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    class="models-provider-tabs"
+                    role="group"
+                    aria-label="按提供商筛选"
+                    data-models-provider-tabs
+                    hidden
+                  />
+
+                  <p class="models-filter-summary" data-models-filter-summary />
+                </div>
+
+                <div class="models-scroll" data-models-list />
+                <p class="field-hint models-preserved-note" data-models-preserved-note hidden />
+
+                <div class="form-footer models-footer">
+                  <span class="inline-status" data-models-status role="status" />
+                  <div class="form-footer-actions">
+                    <button type="button" data-action="discard-models-changes" hidden>
+                      取消更改
+                    </button>
+                    <button type="button" class="primary" data-action="save-models" disabled>
+                      {section.saveLabel}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ))}
 
           <section class="card" id="credentials">
             <div class="card-head">

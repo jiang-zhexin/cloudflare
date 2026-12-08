@@ -1,10 +1,13 @@
 import type {
+  AnyModel,
   Api,
   ApiStreamOptions,
+  AssistantImages,
   ClassifierApi,
   ClassifierContext,
   ClassifierModel,
   ClassifierOptions,
+  ClassifierResult,
   CredentialStore,
   DeferredCancelOptions,
   DeferredFetchOptions,
@@ -15,13 +18,19 @@ import type {
   ImagesContext,
   ImagesOptions,
   Model,
+  Models,
   ModelThinkingLevel,
+  ModelType,
+  ModelTypeMap,
+  OAuthCredential,
   SimpleStreamOptions,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
   createModels,
+  getModelType,
   getSupportedThinkingLevels,
+  isModelType,
   type MutableModels,
   type Provider,
 } from "@earendil-works/pi-ai/models";
@@ -180,6 +189,107 @@ export function createProjectModels(
   return models;
 }
 
+export function createScopedProjectModels(
+  base: MutableModels,
+  isModelEnabled: (type: ModelType, provider: string, modelId: string) => boolean,
+): Models {
+  const allowsNonChat = (model: AnyModel): boolean => {
+    const type = getModelType(model);
+    if (type === "chat") return true;
+    return isModelEnabled(type, model.provider, model.id);
+  };
+
+  return {
+    getProviders: () => base.getProviders(),
+    getProvider: (id) => base.getProvider(id),
+    getModels: (provider) => base.getModels(provider),
+    getModel: (provider, id) => base.getModel(provider, id),
+    getModelsOfType: <TType extends ModelType>(
+      type: TType,
+      provider?: string,
+    ): readonly ModelTypeMap[TType][] => {
+      const list = base.getModelsOfType(type, provider);
+      if (type === "chat") return list;
+      return list.filter((model) => isModelEnabled(type, model.provider, model.id));
+    },
+    getModelOfType: <TType extends ModelType>(
+      type: TType,
+      provider: string,
+      id: string,
+    ): ModelTypeMap[TType] | undefined => {
+      if (type !== "chat" && !isModelEnabled(type, provider, id)) {
+        return undefined;
+      }
+      return base.getModelOfType(type, provider, id);
+    },
+    getAllModels: (provider) => base.getAllModels(provider).filter(allowsNonChat),
+    refresh: (options) => base.refresh(options),
+    checkAuth: (providerId, options) => base.checkAuth(providerId, options),
+    getAvailable: (providerId, options) => base.getAvailable(providerId, options),
+    getAvailableOfType: async <TType extends ModelType>(
+      type: TType,
+      providerId?: string,
+      options?: Parameters<Models["getAvailableOfType"]>[2],
+    ): Promise<readonly ModelTypeMap[TType][]> => {
+      const list = await base.getAvailableOfType(type, providerId, options);
+      if (type === "chat") return list;
+      return list.filter((model) => isModelEnabled(type, model.provider, model.id));
+    },
+    getAllAvailable: async (providerId, options) =>
+      (await base.getAllAvailable(providerId, options)).filter(allowsNonChat),
+    getAuth: ((providerOrModel: string | AnyModel, overrides?: Parameters<Models["getAuth"]>[1]) =>
+      typeof providerOrModel === "string"
+        ? base.getAuth(providerOrModel, overrides)
+        : base.getAuth(providerOrModel, overrides)) as Models["getAuth"],
+    login: (providerId, type, interaction, options) =>
+      base.login(providerId, type, interaction, options),
+    logout: (providerId, options) => base.logout(providerId, options),
+    stream: (model, context, options) => base.stream(model, context, options),
+    complete: (model, context, options) => base.complete(model, context, options),
+    streamSimple: (model, context, options) => base.streamSimple(model, context, options),
+    completeSimple: (model, context, options) => base.completeSimple(model, context, options),
+    streamDeferred: (model, handle, options) => base.streamDeferred(model, handle, options),
+    fetchDeferred: (model, handle, options) => base.fetchDeferred(model, handle, options),
+    cancelDeferred: (model, handle, options) => base.cancelDeferred(model, handle, options),
+    generateImages: async (
+      model: ImageModel<ImageApi>,
+      context: ImagesContext,
+      options?: Parameters<Models["generateImages"]>[2],
+    ): Promise<AssistantImages> => {
+      if (!isModelEnabled("image", model.provider, model.id)) {
+        return {
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          output: [],
+          stopReason: "error",
+          errorMessage: `Image model "${model.provider}/${model.id}" is disabled in project settings.`,
+          timestamp: Date.now(),
+        };
+      }
+      return base.generateImages(model, context, options);
+    },
+    classify: async (
+      model: ClassifierModel<ClassifierApi>,
+      context: ClassifierContext,
+      options?: Parameters<Models["classify"]>[2],
+    ): Promise<ClassifierResult> => {
+      if (!isModelEnabled("classifier", model.provider, model.id)) {
+        return {
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          answers: {},
+          stopReason: "error",
+          errorMessage: `Classifier model "${model.provider}/${model.id}" is disabled in project settings.`,
+          timestamp: Date.now(),
+        };
+      }
+      return base.classify(model, context, options);
+    },
+  };
+}
+
 export interface ProviderModelCatalogEntry {
   readonly id: string;
   readonly name: string;
@@ -187,6 +297,21 @@ export interface ProviderModelCatalogEntry {
   readonly thinkingLevels: readonly ModelThinkingLevel[];
   readonly supportsImages: boolean;
   readonly contextWindow: number;
+}
+
+export interface ProviderClassifierModelCatalogEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly supportsImages: boolean;
+  readonly contextWindow: number;
+  readonly oauthSupported: boolean;
+}
+
+export interface ProviderImageModelCatalogEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly supportsImages: boolean;
+  readonly oauthSupported: boolean;
 }
 
 interface ProviderSummary {
@@ -205,7 +330,16 @@ export function listProviderSummaries(): readonly ProviderSummary[] {
 
 export interface ProviderCatalogEntry extends ProviderSummary {
   readonly models: readonly ProviderModelCatalogEntry[];
+  readonly classifierModels: readonly ProviderClassifierModelCatalogEntry[];
+  readonly imageModels: readonly ProviderImageModelCatalogEntry[];
 }
+
+const PROBE_OAUTH_CREDENTIAL: OAuthCredential = {
+  type: "oauth",
+  access: "",
+  refresh: "",
+  expires: 0,
+};
 
 let cachedCatalog: readonly ProviderCatalogEntry[] | undefined;
 
@@ -213,6 +347,42 @@ export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
   if (cachedCatalog !== undefined) return cachedCatalog;
   cachedCatalog = providerFactories.map((factory) => {
     const provider = factory() as Provider;
+    const allModels = provider.getAllModels?.() ?? provider.getModels();
+    const oauthAllowedIds =
+      provider.auth.oauth !== undefined && provider.filterAllModels !== undefined
+        ? new Set(
+            provider
+              .filterAllModels(allModels, PROBE_OAUTH_CREDENTIAL)
+              .map((model) => `${getModelType(model)}\0${model.id}`),
+          )
+        : null;
+    const supportsOAuth = (type: ModelType, id: string): boolean => {
+      if (provider.auth.oauth === undefined) return false;
+      if (oauthAllowedIds === null) return true;
+      return oauthAllowedIds.has(`${type}\0${id}`);
+    };
+
+    const classifierModels: ProviderClassifierModelCatalogEntry[] = [];
+    const imageModels: ProviderImageModelCatalogEntry[] = [];
+    for (const model of allModels) {
+      if (isModelType(model, "classifier")) {
+        classifierModels.push({
+          id: model.id,
+          name: model.name,
+          supportsImages: model.input.includes("image"),
+          contextWindow: model.contextWindow,
+          oauthSupported: supportsOAuth("classifier", model.id),
+        });
+      } else if (isModelType(model, "image")) {
+        imageModels.push({
+          id: model.id,
+          name: model.name,
+          supportsImages: model.input.includes("image"),
+          oauthSupported: supportsOAuth("image", model.id),
+        });
+      }
+    }
+
     return {
       ...summarizeProvider(provider),
       models: provider.getModels().map((model) => ({
@@ -223,6 +393,8 @@ export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
         supportsImages: model.input.includes("image"),
         contextWindow: model.contextWindow,
       })),
+      classifierModels,
+      imageModels,
     };
   });
   return cachedCatalog;

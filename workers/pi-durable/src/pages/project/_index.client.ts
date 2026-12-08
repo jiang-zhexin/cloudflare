@@ -1694,6 +1694,7 @@ class ProjectChat extends HTMLElement {
       const imagesEl = li.querySelector<HTMLElement>("[data-msg-images]");
       const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
       const toolsEl = li.querySelector<HTMLElement>("[data-msg-tools]");
+      const toolImagesEl = li.querySelector<HTMLElement>("[data-msg-tool-images]");
       const detailsEl = li.querySelector<HTMLDetailsElement>("[data-msg-details]");
       const rawEl = li.querySelector<HTMLElement>("[data-msg-raw]");
       const branchSwitcherEl = li.querySelector<HTMLElement>("[data-msg-branch-switcher]");
@@ -1766,7 +1767,7 @@ class ProjectChat extends HTMLElement {
         this.#renderCompaction(item.key, compactionEl, item.compaction, item.timestamp);
       }
       if (imagesEl) {
-        this.#renderMessageImages(imagesEl, item.images);
+        this.#renderMessageImages(imagesEl, item.images, "用户上传的图片");
       }
       if (bodyEl) {
         bodyEl.hidden = item.text.length === 0;
@@ -1798,6 +1799,9 @@ class ProjectChat extends HTMLElement {
       }
       if (toolsEl) {
         this.#renderToolCalls(toolsEl, item.toolCalls, Boolean(item.streaming));
+      }
+      if (toolImagesEl) {
+        this.#renderMessageImages(toolImagesEl, item.toolImages, "生成的图片");
       }
       if (detailsEl && rawEl) {
         const hasDetail = Boolean(item.errorDetail);
@@ -2374,7 +2378,9 @@ class ProjectChat extends HTMLElement {
       const nestedSection = details.querySelector<HTMLElement>("[data-tool-nested-section]");
       const nestedList = details.querySelector<HTMLUListElement>("[data-tool-nested-list]");
       const outputSection = details.querySelector<HTMLElement>("[data-tool-output-section]");
+      const outputPre = details.querySelector<HTMLElement>("[data-tool-output-pre]");
       const outputEl = details.querySelector<HTMLElement>("[data-tool-output]");
+      const outputImagesEl = details.querySelector<HTMLElement>("[data-tool-output-images]");
 
       if (nameEl && nameEl.textContent !== call.name) {
         nameEl.textContent = call.name;
@@ -2411,9 +2417,14 @@ class ProjectChat extends HTMLElement {
       }
 
       const outputText = call.output ?? "";
+      const hasOutputImages = (call.images?.length ?? 0) > 0;
       if (outputSection && outputEl) {
-        outputSection.hidden = outputText.length === 0;
+        outputSection.hidden = outputText.length === 0 && !hasOutputImages;
+        if (outputPre) outputPre.hidden = outputText.length === 0;
         if (outputEl.textContent !== outputText) outputEl.textContent = outputText;
+      }
+      if (outputImagesEl) {
+        this.#renderMessageImages(outputImagesEl, call.images, "工具输出图片");
       }
 
       previous = details;
@@ -2506,7 +2517,11 @@ class ProjectChat extends HTMLElement {
     return null;
   }
 
-  #renderMessageImages(container: HTMLElement, images: readonly ChatMessageImage[] | undefined) {
+  #renderMessageImages(
+    container: HTMLElement,
+    images: readonly ChatMessageImage[] | undefined,
+    altPrefix = "图片",
+  ) {
     if (!images || images.length === 0) {
       if (!container.hidden) {
         container.hidden = true;
@@ -2516,18 +2531,21 @@ class ProjectChat extends HTMLElement {
       return;
     }
 
-    const sig = images
-      .map((img) => {
-        if (img.mediaRef?.kind === "entry") {
-          return `entry:${img.mediaRef.entryId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
-        }
-        if (img.mediaRef?.kind === "inbox") {
-          return `inbox:${img.mediaRef.conversationId}:${img.mediaRef.submissionId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
-        }
-        const data = img.data ?? "";
-        return `inline:${img.mimeType}:${data.length}:${data.slice(0, 24)}`;
-      })
-      .join("|");
+    const sig =
+      altPrefix +
+      "::" +
+      images
+        .map((img) => {
+          if (img.mediaRef?.kind === "entry") {
+            return `entry:${img.mediaRef.entryId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
+          }
+          if (img.mediaRef?.kind === "inbox") {
+            return `inbox:${img.mediaRef.conversationId}:${img.mediaRef.submissionId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
+          }
+          const data = img.data ?? "";
+          return `inline:${img.mimeType}:${data.length}:${data.slice(0, 24)}`;
+        })
+        .join("|");
     container.hidden = false;
     if (container.dataset.imageSig === sig) return;
     container.dataset.imageSig = sig;
@@ -2536,17 +2554,19 @@ class ProjectChat extends HTMLElement {
     for (const [index, img] of images.entries()) {
       const src = this.#resolveChatImageSrc(img);
       if (src === null) continue;
+      const alt = `${altPrefix} ${index + 1}`;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "msg-image-btn";
       btn.dataset.action = "preview-image";
       btn.dataset.imageSrc = src;
+      btn.dataset.imageAlt = alt;
       btn.setAttribute("aria-label", `查看大图 ${index + 1}`);
 
       const el = document.createElement("img");
       el.className = "msg-image-thumb";
       el.src = src;
-      el.alt = `用户上传的图片 ${index + 1}`;
+      el.alt = alt;
       el.loading = "lazy";
       el.decoding = "async";
 

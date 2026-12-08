@@ -15,7 +15,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
+import { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
 
+import { normalizeScopedModelType, type ScopedModelRef } from "../shared/protocol.ts";
 import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
 import {
   CODING_TOOLS_EXTENSION_NAME,
@@ -41,8 +44,8 @@ import {
 export interface ProjectAgentSettings {
   readonly defaultModel?: ModelRef;
   readonly defaultThinkingLevel?: ModelThinkingLevel;
-  /** When omitted or empty, all models from authorized providers are enabled. When non-empty, only listed models are allowed. */
-  readonly enabledModels?: readonly ModelRef[];
+  /** When omitted or empty, all models from authorized providers are enabled. When non-empty, only listed models (matched by type ?? "chat", provider, modelId) are allowed. */
+  readonly enabledModels?: readonly ScopedModelRef[];
   /** Per-project overrides for built-in tools; omitted tools inherit their catalog defaults. */
   readonly builtinTools?: BuiltinToolSettingsMap;
   /** Optional default project_env_grant.id pre-selected for newly created blank conversations. */
@@ -183,8 +186,8 @@ export function createChatHarnessOptions(options: {
 
   const codemodeExtension = createCodemodeExtension({
     sandbox: options.sandbox,
-    models: false,
   });
+  const fitImagesExtension = createFitImagesExtension(createCloudflarePiImages());
 
   const codingToolsExtension = createProjectCodingToolsExtension();
   const powershellToolExtension = createProjectPowerShellToolExtension();
@@ -199,6 +202,7 @@ export function createChatHarnessOptions(options: {
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
+  registry.install(fitImagesExtension);
   registry.install(codingToolsExtension);
   registry.install(powershellToolExtension);
   registry.install(scheduleRuntimeExtension);
@@ -228,6 +232,7 @@ export function createChatHarnessOptions(options: {
           settings.enabledModels.length === 0 ||
           settings.enabledModels.some(
             (item) =>
+              normalizeScopedModelType(item.type) === "chat" &&
               item.provider === rawDefaultModel.provider &&
               item.modelId === rawDefaultModel.modelId,
           ))

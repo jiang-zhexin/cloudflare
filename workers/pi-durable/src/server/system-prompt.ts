@@ -69,6 +69,7 @@ const EXTERNAL_TOOL_PROMPT_CONTRIBUTIONS: Readonly<Record<string, ToolPromptCont
     snippet: "Run JavaScript that calls other tools",
     guidelines: [
       "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+      "Images passed to image(block) in codemode are automatically displayed to the user in the chat UI; always call image(block) on generated images instead of fabricating external URLs.",
     ],
   },
 };

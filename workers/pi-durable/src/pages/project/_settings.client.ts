@@ -2,6 +2,7 @@ import {
   apiClient,
   ApiError,
   UnauthorizedError,
+  type EnabledModelRef,
   type ModelRef,
   type ProjectDetail,
   type ProviderCatalogItem,
@@ -22,11 +23,12 @@ import {
   encodeModelKey,
   findCatalogModel,
   formatContextWindow,
-  getBoundProjectProviders,
+  getBoundProjectProvidersForType,
+  getCatalogModelsForType,
   getModelThinkingLevels,
   isModelEnabledInSet,
   resolveDefaultProjectModel,
-  type ProviderModelItem,
+  type SettingsModelItem,
 } from "@/client/models.ts";
 import {
   BUILTIN_TOOLS_CATALOG,
@@ -36,14 +38,48 @@ import {
   type BuiltinToolExposure,
   type BuiltinToolId,
 } from "@/shared/builtin-tools.ts";
-import { THINKING_LEVELS, type ThinkingLevel } from "@/shared/protocol.ts";
+import {
+  isScopedModelType,
+  SCOPED_MODEL_TYPES,
+  THINKING_LEVELS,
+  type ScopedModelType,
+  type ThinkingLevel,
+} from "@/shared/protocol.ts";
 
 type ModelStatusFilter = "all" | "enabled" | "disabled";
 type BuiltinToolMode = "disabled" | BuiltinToolExposure;
 
 interface FilteredProviderGroup {
   readonly provider: ProviderCatalogItem;
-  readonly models: readonly ProviderModelItem[];
+  readonly models: readonly SettingsModelItem[];
+}
+
+interface ModelSectionState {
+  draftScopeMode: "unrestricted" | "scoped";
+  draftEnabledKeys: Set<string>;
+  searchQuery: string;
+  providerFilter: string;
+  statusFilter: ModelStatusFilter;
+  saving: boolean;
+  statusNotice: string;
+}
+
+const MODEL_SECTION_LABELS: Readonly<Record<ScopedModelType, string>> = {
+  chat: "语言模型",
+  classifier: "决策模型",
+  image: "生图模型",
+};
+
+function createInitialModelSectionState(): ModelSectionState {
+  return {
+    draftScopeMode: "unrestricted",
+    draftEnabledKeys: new Set<string>(),
+    searchQuery: "",
+    providerFilter: "all",
+    statusFilter: "all",
+    saving: false,
+    statusNotice: "",
+  };
 }
 
 class ProjectSettings extends HTMLElement {
@@ -60,13 +96,11 @@ class ProjectSettings extends HTMLElement {
   #pointerMenuTrigger: HTMLButtonElement | null = null;
   #enterMenuOnOpen = new WeakSet<HTMLElement>();
 
-  #draftScopeMode: "unrestricted" | "scoped" = "unrestricted";
-  #draftEnabledKeys = new Set<string>();
-  #modelsSearchQuery = "";
-  #modelsProviderFilter = "all";
-  #modelsStatusFilter: ModelStatusFilter = "all";
-  #savingModels = false;
-  #modelsStatusNotice = "";
+  #modelSections: Record<ScopedModelType, ModelSectionState> = {
+    chat: createInitialModelSectionState(),
+    classifier: createInitialModelSectionState(),
+    image: createInitialModelSectionState(),
+  };
   #draftDefaultThinkingLevel: ThinkingLevel = "off";
   #savingDefaultThinking = false;
   #defaultThinkingStatusNotice = "";
@@ -95,9 +129,6 @@ class ProjectSettings extends HTMLElement {
   get #renameStatus() {
     return this.querySelector<HTMLElement>("[data-rename-status]");
   }
-  get #modelsScopeBadge() {
-    return this.querySelector<HTMLElement>("[data-models-scope-badge]");
-  }
   get #defaultThinkingForm() {
     return this.querySelector<HTMLFormElement>("[data-default-thinking-form]");
   }
@@ -122,35 +153,32 @@ class ProjectSettings extends HTMLElement {
   get #defaultThinkingHint() {
     return this.querySelector<HTMLElement>("[data-default-thinking-hint]");
   }
-  get #modelsEmptyState() {
-    return this.querySelector<HTMLElement>("[data-models-empty-state]");
+  #getModelSectionEl(type: ScopedModelType) {
+    return this.querySelector<HTMLElement>(`section[data-model-section="${type}"]`);
   }
-  get #modelsPanel() {
-    return this.querySelector<HTMLElement>("[data-models-panel]");
+  #getModelSectionTypeFromElement(el: Element | null): ScopedModelType | null {
+    const raw = el?.closest<HTMLElement>("[data-model-section]")?.dataset.modelSection;
+    return isScopedModelType(raw) ? raw : null;
   }
-  get #modelsSearchInput() {
-    return this.querySelector<HTMLInputElement>("[data-models-search]");
-  }
-  get #modelsProviderTabs() {
-    return this.querySelector<HTMLElement>("[data-models-provider-tabs]");
-  }
-  get #modelsFilterSummary() {
-    return this.querySelector<HTMLElement>("[data-models-filter-summary]");
-  }
-  get #modelsList() {
-    return this.querySelector<HTMLElement>("[data-models-list]");
-  }
-  get #modelsPreservedNote() {
-    return this.querySelector<HTMLElement>("[data-models-preserved-note]");
-  }
-  get #modelsStatus() {
-    return this.querySelector<HTMLElement>("[data-models-status]");
-  }
-  get #modelsSaveBtn() {
-    return this.querySelector<HTMLButtonElement>('button[data-action="save-models"]');
-  }
-  get #modelsDiscardBtn() {
-    return this.querySelector<HTMLButtonElement>('button[data-action="discard-models-changes"]');
+  #getModelSectionRefs(type: ScopedModelType) {
+    const section = this.#getModelSectionEl(type);
+    return {
+      section,
+      scopeBadge: section?.querySelector<HTMLElement>("[data-models-scope-badge]") ?? null,
+      emptyState: section?.querySelector<HTMLElement>("[data-models-empty-state]") ?? null,
+      panel: section?.querySelector<HTMLElement>("[data-models-panel]") ?? null,
+      searchInput: section?.querySelector<HTMLInputElement>("[data-models-search]") ?? null,
+      providerTabs: section?.querySelector<HTMLElement>("[data-models-provider-tabs]") ?? null,
+      filterSummary: section?.querySelector<HTMLElement>("[data-models-filter-summary]") ?? null,
+      list: section?.querySelector<HTMLElement>("[data-models-list]") ?? null,
+      preservedNote: section?.querySelector<HTMLElement>("[data-models-preserved-note]") ?? null,
+      status: section?.querySelector<HTMLElement>("[data-models-status]") ?? null,
+      saveBtn:
+        section?.querySelector<HTMLButtonElement>('button[data-action="save-models"]') ?? null,
+      discardBtn:
+        section?.querySelector<HTMLButtonElement>('button[data-action="discard-models-changes"]') ??
+        null,
+    };
   }
   get #modelFilterChipTemplate() {
     return this.querySelector<HTMLTemplateElement>("[data-model-filter-chip-template]");
@@ -474,17 +502,22 @@ class ProjectSettings extends HTMLElement {
       },
       { signal },
     );
-    this.#modelsSearchInput?.addEventListener(
-      "input",
-      (event) => {
-        this.#modelsSearchQuery = (event.currentTarget as HTMLInputElement).value.trim();
-        this.#renderModelsList();
-      },
-      { signal },
-    );
-    this.#modelsList?.addEventListener("change", (event) => this.#onModelsListChange(event), {
-      signal,
-    });
+    for (const type of SCOPED_MODEL_TYPES) {
+      const refs = this.#getModelSectionRefs(type);
+      refs.searchInput?.addEventListener(
+        "input",
+        (event) => {
+          this.#modelSections[type].searchQuery = (
+            event.currentTarget as HTMLInputElement
+          ).value.trim();
+          this.#renderModelsList(type);
+        },
+        { signal },
+      );
+      refs.list?.addEventListener("change", (event) => this.#onModelsListChange(type, event), {
+        signal,
+      });
+    }
     this.#builtinToolsList?.addEventListener(
       "change",
       (event) => this.#onBuiltinToolsListChange(event),
@@ -760,96 +793,179 @@ class ProjectSettings extends HTMLElement {
     this.#renderMembers(signal);
   }
 
-  #resetModelsDraftFromDetail() {
+  #resetModelSectionDraftFromDetail(type: ScopedModelType) {
+    const state = this.#modelSections[type];
     const saved = this.#detail?.settings.enabledModels;
-    if (saved === undefined || saved.length === 0) {
-      this.#draftScopeMode = "unrestricted";
-      this.#draftEnabledKeys = new Set();
+    const savedSet = buildEnabledModelSet(saved, type);
+    if (savedSet === null) {
+      state.draftScopeMode = "unrestricted";
+      state.draftEnabledKeys = new Set();
     } else {
-      this.#draftScopeMode = "scoped";
-      this.#draftEnabledKeys = new Set(
-        saved.map((item) => encodeModelKey(item.provider, item.modelId)),
-      );
+      state.draftScopeMode = "scoped";
+      state.draftEnabledKeys = new Set(savedSet);
     }
-    this.#modelsStatusNotice = "";
+    state.statusNotice = "";
   }
 
-  #isDraftModelEnabled(providerId: string, modelId: string): boolean {
-    if (this.#draftScopeMode === "unrestricted") return true;
-    return this.#draftEnabledKeys.has(encodeModelKey(providerId, modelId));
+  #resetModelsDraftFromDetail() {
+    for (const type of SCOPED_MODEL_TYPES) {
+      this.#resetModelSectionDraftFromDetail(type);
+    }
   }
 
-  #materializeScopedDraft() {
-    if (this.#draftScopeMode === "scoped") return;
+  #isDraftModelEnabled(type: ScopedModelType, providerId: string, modelId: string): boolean {
+    const state = this.#modelSections[type];
+    if (state.draftScopeMode === "unrestricted") return true;
+    return state.draftEnabledKeys.has(encodeModelKey(providerId, modelId));
+  }
+
+  #materializeScopedDraft(type: ScopedModelType) {
+    const state = this.#modelSections[type];
+    if (state.draftScopeMode === "scoped") return;
     const next = new Set<string>();
-    for (const provider of getBoundProjectProviders(this.#providers, this.#detail)) {
-      for (const model of provider.models) {
+    for (const { provider, models } of getBoundProjectProvidersForType(
+      this.#providers,
+      this.#detail,
+      type,
+    )) {
+      for (const model of models) {
         next.add(encodeModelKey(provider.id, model.id));
       }
     }
-    this.#draftScopeMode = "scoped";
-    this.#draftEnabledKeys = next;
+    state.draftScopeMode = "scoped";
+    state.draftEnabledKeys = next;
   }
 
-  #isModelsDirty(): boolean {
-    const saved = this.#detail?.settings.enabledModels;
-    const savedIsUnrestricted = saved === undefined || saved.length === 0;
-    if (savedIsUnrestricted) {
-      return this.#draftScopeMode === "scoped";
-    }
-    if (this.#draftScopeMode === "unrestricted") return true;
-    if (this.#draftEnabledKeys.size !== saved.length) return true;
-    for (const item of saved) {
-      if (!this.#draftEnabledKeys.has(encodeModelKey(item.provider, item.modelId))) {
-        return true;
+  #collectBoundKeys(type: ScopedModelType): Set<string> {
+    const keys = new Set<string>();
+    for (const { provider, models } of getBoundProjectProvidersForType(
+      this.#providers,
+      this.#detail,
+      type,
+    )) {
+      for (const model of models) {
+        keys.add(encodeModelKey(provider.id, model.id));
       }
     }
-    return false;
+    return keys;
   }
 
-  #buildEnabledModelsPayload(): ModelRef[] | null {
-    if (this.#draftScopeMode === "unrestricted" || this.#draftEnabledKeys.size === 0) {
+  #setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+    if (a.size !== b.size) return false;
+    for (const item of a) {
+      if (!b.has(item)) return false;
+    }
+    return true;
+  }
+
+  #isModelsDirty(type: ScopedModelType): boolean {
+    const state = this.#modelSections[type];
+    const savedSet = buildEnabledModelSet(this.#detail?.settings.enabledModels, type);
+    if (savedSet === null) {
+      if (state.draftScopeMode === "unrestricted") return false;
+      const allBound = this.#collectBoundKeys(type);
+      return !this.#setsEqual(state.draftEnabledKeys, allBound);
+    }
+    if (state.draftScopeMode === "unrestricted") return true;
+    return !this.#setsEqual(state.draftEnabledKeys, savedSet);
+  }
+
+  #resolveSectionPayloadKeys(
+    type: ScopedModelType,
+    useDraft: boolean,
+  ): { readonly keys: Set<string>; readonly isAllBoundWithoutPreserved: boolean } {
+    const boundKeys = this.#collectBoundKeys(type);
+    if (useDraft) {
+      const state = this.#modelSections[type];
+      if (state.draftScopeMode === "unrestricted") {
+        return { keys: new Set(boundKeys), isAllBoundWithoutPreserved: true };
+      }
+      if (type === "chat" && state.draftEnabledKeys.size === 0) {
+        return { keys: new Set(boundKeys), isAllBoundWithoutPreserved: true };
+      }
+      const keys = new Set(state.draftEnabledKeys);
+      return {
+        keys,
+        isAllBoundWithoutPreserved: this.#setsEqual(keys, boundKeys),
+      };
+    }
+
+    const savedSet = buildEnabledModelSet(this.#detail?.settings.enabledModels, type);
+    if (savedSet === null) {
+      return { keys: new Set(boundKeys), isAllBoundWithoutPreserved: true };
+    }
+    return {
+      keys: new Set(savedSet),
+      isAllBoundWithoutPreserved: this.#setsEqual(savedSet, boundKeys),
+    };
+  }
+
+  #buildEnabledModelsPayload(savingType: ScopedModelType): EnabledModelRef[] | null {
+    const byType = {} as Record<
+      ScopedModelType,
+      { readonly keys: Set<string>; readonly isAllBoundWithoutPreserved: boolean }
+    >;
+    for (const type of SCOPED_MODEL_TYPES) {
+      byType[type] = this.#resolveSectionPayloadKeys(type, type === savingType);
+    }
+
+    if (SCOPED_MODEL_TYPES.every((type) => byType[type].isAllBoundWithoutPreserved)) {
       return null;
     }
-    const ordered: ModelRef[] = [];
-    const addedKeys = new Set<string>();
-    for (const provider of this.#providers) {
-      for (const model of provider.models) {
-        const key = encodeModelKey(provider.id, model.id);
-        if (this.#draftEnabledKeys.has(key)) {
-          ordered.push({
-            provider: provider.id as ModelRef["provider"],
-            modelId: model.id,
-          });
-          addedKeys.add(key);
+
+    const ordered: EnabledModelRef[] = [];
+    for (const type of SCOPED_MODEL_TYPES) {
+      const targetKeys = byType[type].keys;
+      const addedKeys = new Set<string>();
+      for (const provider of this.#providers) {
+        for (const model of getCatalogModelsForType(provider, type)) {
+          const key = encodeModelKey(provider.id, model.id);
+          if (targetKeys.has(key)) {
+            ordered.push(
+              type === "chat"
+                ? {
+                    provider: provider.id as ModelRef["provider"],
+                    modelId: model.id,
+                  }
+                : {
+                    provider: provider.id as ModelRef["provider"],
+                    modelId: model.id,
+                    type,
+                  },
+            );
+            addedKeys.add(key);
+          }
         }
       }
-    }
-    for (const key of this.#draftEnabledKeys) {
-      if (addedKeys.has(key)) continue;
-      const parsed = decodeModelKey(key);
-      if (parsed) ordered.push(parsed);
+      for (const key of targetKeys) {
+        if (addedKeys.has(key)) continue;
+        const parsed = decodeModelKey(key);
+        if (parsed) {
+          ordered.push(type === "chat" ? parsed : { ...parsed, type });
+        }
+      }
     }
     return ordered.length === 0 ? null : ordered;
   }
 
-  #getFilteredModelGroups(): readonly FilteredProviderGroup[] {
-    const boundProviders = getBoundProjectProviders(this.#providers, this.#detail);
-    const query = this.#modelsSearchQuery.toLowerCase();
+  #getFilteredModelGroups(type: ScopedModelType): readonly FilteredProviderGroup[] {
+    const state = this.#modelSections[type];
+    const boundProviders = getBoundProjectProvidersForType(this.#providers, this.#detail, type);
+    const query = state.searchQuery.toLowerCase();
     const groups: FilteredProviderGroup[] = [];
 
-    for (const provider of boundProviders) {
-      if (this.#modelsProviderFilter !== "all" && provider.id !== this.#modelsProviderFilter) {
+    for (const { provider, models } of boundProviders) {
+      if (state.providerFilter !== "all" && provider.id !== state.providerFilter) {
         continue;
       }
       const providerMatchesQuery =
         query.length > 0 &&
         (provider.name.toLowerCase().includes(query) || provider.id.toLowerCase().includes(query));
 
-      const matchedModels = provider.models.filter((model) => {
-        const enabled = this.#isDraftModelEnabled(provider.id, model.id);
-        if (this.#modelsStatusFilter === "enabled" && !enabled) return false;
-        if (this.#modelsStatusFilter === "disabled" && enabled) return false;
+      const matchedModels = models.filter((model) => {
+        const enabled = this.#isDraftModelEnabled(type, provider.id, model.id);
+        if (state.statusFilter === "enabled" && !enabled) return false;
+        if (state.statusFilter === "disabled" && enabled) return false;
         if (query.length === 0 || providerMatchesQuery) return true;
         return model.name.toLowerCase().includes(query) || model.id.toLowerCase().includes(query);
       });
@@ -861,38 +977,54 @@ class ProjectSettings extends HTMLElement {
     return groups;
   }
 
-  #renderScopedModels() {
-    const boundProviders = getBoundProjectProviders(this.#providers, this.#detail);
+  #renderModelSection(type: ScopedModelType) {
+    const state = this.#modelSections[type];
+    const refs = this.#getModelSectionRefs(type);
+    const boundProviders = getBoundProjectProvidersForType(this.#providers, this.#detail, type);
     const hasBound = boundProviders.length > 0;
 
     if (
-      this.#modelsProviderFilter !== "all" &&
-      !boundProviders.some((item) => item.id === this.#modelsProviderFilter)
+      state.providerFilter !== "all" &&
+      !boundProviders.some((item) => item.provider.id === state.providerFilter)
     ) {
-      this.#modelsProviderFilter = "all";
+      state.providerFilter = "all";
     }
 
-    if (this.#modelsEmptyState) this.#modelsEmptyState.hidden = hasBound;
-    if (this.#modelsPanel) this.#modelsPanel.hidden = !hasBound;
+    if (refs.emptyState) refs.emptyState.hidden = hasBound;
+    if (refs.panel) refs.panel.hidden = !hasBound;
 
     if (!hasBound) {
-      if (this.#modelsScopeBadge) {
-        this.#modelsScopeBadge.textContent = "未授权凭证";
-        this.#modelsScopeBadge.className = "badge neutral scope-badge";
+      if (refs.scopeBadge) {
+        refs.scopeBadge.textContent = type === "chat" ? "未授权凭证" : "暂无可用";
+        refs.scopeBadge.className = "badge neutral scope-badge";
       }
-      this.#renderDefaultThinkingLevel();
+      if (type === "chat") {
+        this.#renderDefaultThinkingLevel();
+      }
       return;
     }
 
-    this.#renderModelsProviderTabs(boundProviders);
-    this.#renderModelsStatusTabs();
-    this.#renderModelsList();
-    this.#syncModelsSummaryAndFooter();
-    this.#renderDefaultThinkingLevel();
+    this.#renderModelsProviderTabs(type, boundProviders);
+    this.#renderModelsStatusTabs(type);
+    this.#renderModelsList(type);
+    this.#syncModelsSummaryAndFooter(type);
+    if (type === "chat") {
+      this.#renderDefaultThinkingLevel();
+    }
   }
 
-  #renderModelsProviderTabs(boundProviders: readonly ProviderCatalogItem[]) {
-    const container = this.#modelsProviderTabs;
+  #renderScopedModels() {
+    for (const type of SCOPED_MODEL_TYPES) {
+      this.#renderModelSection(type);
+    }
+  }
+
+  #renderModelsProviderTabs(
+    type: ScopedModelType,
+    boundProviders: readonly FilteredProviderGroup[],
+  ) {
+    const state = this.#modelSections[type];
+    const container = this.#getModelSectionRefs(type).providerTabs;
     const template = this.#modelFilterChipTemplate;
     if (!container || !template) return;
 
@@ -909,34 +1041,36 @@ class ProjectSettings extends HTMLElement {
       if (btn) {
         btn.dataset.providerId = providerId;
         btn.textContent = label;
-        btn.setAttribute("aria-pressed", String(this.#modelsProviderFilter === providerId));
+        btn.setAttribute("aria-pressed", String(state.providerFilter === providerId));
       }
       return fragment;
     };
 
     const totalBound = boundProviders.reduce((sum, p) => sum + p.models.length, 0);
     const totalEnabled = boundProviders.reduce(
-      (sum, p) => sum + p.models.filter((m) => this.#isDraftModelEnabled(p.id, m.id)).length,
+      (sum, p) =>
+        sum + p.models.filter((m) => this.#isDraftModelEnabled(type, p.provider.id, m.id)).length,
       0,
     );
 
     const nodes: DocumentFragment[] = [makeChip("all", `全部 (${totalEnabled}/${totalBound})`)];
-    for (const provider of boundProviders) {
-      const enabledCount = provider.models.filter((m) =>
-        this.#isDraftModelEnabled(provider.id, m.id),
+    for (const { provider, models } of boundProviders) {
+      const enabledCount = models.filter((m) =>
+        this.#isDraftModelEnabled(type, provider.id, m.id),
       ).length;
-      nodes.push(
-        makeChip(provider.id, `${provider.name} (${enabledCount}/${provider.models.length})`),
-      );
+      nodes.push(makeChip(provider.id, `${provider.name} (${enabledCount}/${models.length})`));
     }
     container.replaceChildren(...nodes);
   }
 
-  #renderModelsStatusTabs() {
-    for (const btn of this.querySelectorAll<HTMLButtonElement>(
+  #renderModelsStatusTabs(type: ScopedModelType) {
+    const state = this.#modelSections[type];
+    const section = this.#getModelSectionEl(type);
+    if (!section) return;
+    for (const btn of section.querySelectorAll<HTMLButtonElement>(
       'button[data-action="filter-model-status"]',
     )) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.status === this.#modelsStatusFilter));
+      btn.setAttribute("aria-pressed", String(btn.dataset.status === state.statusFilter));
     }
   }
 
@@ -958,7 +1092,7 @@ class ProjectSettings extends HTMLElement {
 
     btn.dataset.providerId = providerId;
     btn.dataset.modelId = modelId;
-    btn.disabled = this.#savingModels;
+    btn.disabled = this.#modelSections.chat.saving;
 
     if (isExplicitDefault) {
       btn.dataset.action = "clear-default-model";
@@ -975,24 +1109,28 @@ class ProjectSettings extends HTMLElement {
     }
   }
 
-  #renderModelsList() {
-    const container = this.#modelsList;
+  #renderModelsList(type: ScopedModelType) {
+    const refs = this.#getModelSectionRefs(type);
+    const container = refs.list;
     const groupTemplate = this.#modelGroupTemplate;
     const itemTemplate = this.#modelItemTemplate;
     const tagTemplate = this.#modelTagTemplate;
     if (!container || !groupTemplate || !itemTemplate || !tagTemplate) return;
 
-    const groups = this.#getFilteredModelGroups();
+    const groups = this.#getFilteredModelGroups(type);
     if (groups.length === 0) {
       const empty = document.createElement("p");
       empty.className = "models-no-match";
       empty.textContent = "没有匹配当前筛选条件的模型。";
       container.replaceChildren(empty);
-      this.#syncModelsSummaryAndFooter();
+      this.#syncModelsSummaryAndFooter(type);
       return;
     }
 
-    const resolvedDefault = resolveDefaultProjectModel(this.#providers, this.#detail);
+    const isChat = type === "chat";
+    const resolvedDefault = isChat
+      ? resolveDefaultProjectModel(this.#providers, this.#detail)
+      : undefined;
     const defaultKey = resolvedDefault
       ? encodeModelKey(resolvedDefault.model.provider, resolvedDefault.model.modelId)
       : "";
@@ -1022,7 +1160,7 @@ class ProjectSettings extends HTMLElement {
 
       let enabledInGroup = 0;
       const itemFragments = models.map((model) => {
-        const enabled = this.#isDraftModelEnabled(provider.id, model.id);
+        const enabled = this.#isDraftModelEnabled(type, provider.id, model.id);
         if (enabled) enabledInGroup++;
 
         const itemFrag = itemTemplate.content.cloneNode(true) as DocumentFragment;
@@ -1044,18 +1182,24 @@ class ProjectSettings extends HTMLElement {
         if (idEl) idEl.textContent = model.id;
         if (tagsEl) {
           const tags: DocumentFragment[] = [];
-          if (key === defaultKey) {
+          if (isChat && key === defaultKey) {
             tags.push(makeTag(isExplicitDefault ? "默认" : "默认（自动）", "accent"));
           }
           if (model.reasoning) tags.push(makeTag("推理"));
-          if (model.supportsImages) tags.push(makeTag("图像"));
-          if (model.contextWindow > 0) {
+          if (model.supportsImages) {
+            tags.push(makeTag(type === "image" ? "图生图" : "图像"));
+          }
+          if (model.contextWindow !== undefined && model.contextWindow > 0) {
             tags.push(makeTag(formatContextWindow(model.contextWindow)));
           }
           tagsEl.replaceChildren(...tags);
         }
         if (defaultBtn) {
-          this.#syncRowDefaultButton(defaultBtn, provider.id, model.id, enabled);
+          if (isChat) {
+            this.#syncRowDefaultButton(defaultBtn, provider.id, model.id, enabled);
+          } else {
+            defaultBtn.hidden = true;
+          }
         }
         return itemFrag;
       });
@@ -1074,79 +1218,83 @@ class ProjectSettings extends HTMLElement {
     });
 
     container.replaceChildren(...groupFragments);
-    this.#syncModelsSummaryAndFooter();
+    this.#syncModelsSummaryAndFooter(type);
   }
 
-  #syncModelsSummaryAndFooter() {
-    const boundProviders = getBoundProjectProviders(this.#providers, this.#detail);
-    const boundProviderIds = new Set(boundProviders.map((p) => p.id));
+  #syncModelsSummaryAndFooter(type: ScopedModelType) {
+    const state = this.#modelSections[type];
+    const refs = this.#getModelSectionRefs(type);
+    const boundProviders = getBoundProjectProvidersForType(this.#providers, this.#detail, type);
+    const boundProviderIds = new Set(boundProviders.map((p) => p.provider.id));
 
     let totalBound = 0;
     let enabledBound = 0;
-    for (const provider of boundProviders) {
-      totalBound += provider.models.length;
-      for (const model of provider.models) {
-        if (this.#isDraftModelEnabled(provider.id, model.id)) {
+    for (const { provider, models } of boundProviders) {
+      totalBound += models.length;
+      for (const model of models) {
+        if (this.#isDraftModelEnabled(type, provider.id, model.id)) {
           enabledBound++;
         }
       }
     }
 
-    const emptyMeansAll = this.#draftScopeMode === "scoped" && this.#draftEnabledKeys.size === 0;
+    const emptyMeansAll =
+      type === "chat" && state.draftScopeMode === "scoped" && state.draftEnabledKeys.size === 0;
 
-    if (this.#modelsScopeBadge) {
-      if (this.#draftScopeMode === "unrestricted" || emptyMeansAll) {
-        this.#modelsScopeBadge.textContent = `全部启用 · ${totalBound}`;
-        this.#modelsScopeBadge.className = "badge neutral scope-badge";
+    if (refs.scopeBadge) {
+      if (state.draftScopeMode === "unrestricted" || emptyMeansAll) {
+        refs.scopeBadge.textContent = `全部启用 · ${totalBound}`;
+        refs.scopeBadge.className = "badge neutral scope-badge";
+      } else if (enabledBound === 0) {
+        refs.scopeBadge.textContent = `已禁用 · 0 / ${totalBound}`;
+        refs.scopeBadge.className = "badge neutral scope-badge";
       } else {
-        this.#modelsScopeBadge.textContent = `已启用 ${enabledBound} / ${totalBound}`;
-        this.#modelsScopeBadge.className = "badge scope-badge";
+        refs.scopeBadge.textContent = `已启用 ${enabledBound} / ${totalBound}`;
+        refs.scopeBadge.className = "badge scope-badge";
       }
     }
 
     // Sync provider tabs counts in place without rebuilding focus.
-    if (this.#modelsProviderTabs && !this.#modelsProviderTabs.hidden) {
-      for (const btn of this.#modelsProviderTabs.querySelectorAll<HTMLButtonElement>(
+    if (refs.providerTabs && !refs.providerTabs.hidden) {
+      for (const btn of refs.providerTabs.querySelectorAll<HTMLButtonElement>(
         'button[data-action="filter-model-provider"]',
       )) {
         const pid = btn.dataset.providerId;
         if (pid === "all") {
           btn.textContent = `全部 (${enabledBound}/${totalBound})`;
         } else if (pid) {
-          const provider = boundProviders.find((p) => p.id === pid);
-          if (provider) {
-            const count = provider.models.filter((m) =>
-              this.#isDraftModelEnabled(provider.id, m.id),
+          const entry = boundProviders.find((p) => p.provider.id === pid);
+          if (entry) {
+            const count = entry.models.filter((m) =>
+              this.#isDraftModelEnabled(type, entry.provider.id, m.id),
             ).length;
-            btn.textContent = `${provider.name} (${count}/${provider.models.length})`;
+            btn.textContent = `${entry.provider.name} (${count}/${entry.models.length})`;
           }
         }
       }
     }
 
     // Sync visible filter summary.
-    if (this.#modelsFilterSummary && this.#modelsList) {
-      const visibleBoxes = this.#modelsList.querySelectorAll<HTMLInputElement>(
-        "input[data-model-toggle]",
-      );
+    if (refs.filterSummary && refs.list) {
+      const visibleBoxes = refs.list.querySelectorAll<HTMLInputElement>("input[data-model-toggle]");
       let visibleEnabled = 0;
       for (const box of visibleBoxes) {
         if (box.checked) visibleEnabled++;
       }
       const hasFilter =
-        this.#modelsSearchQuery.length > 0 ||
-        this.#modelsProviderFilter !== "all" ||
-        this.#modelsStatusFilter !== "all";
-      this.#modelsFilterSummary.textContent = hasFilter
+        state.searchQuery.length > 0 ||
+        state.providerFilter !== "all" ||
+        state.statusFilter !== "all";
+      refs.filterSummary.textContent = hasFilter
         ? `当前筛选 ${visibleBoxes.length} / ${totalBound} 个模型（已启用 ${visibleEnabled} 个）`
         : `共 ${totalBound} 个模型，已启用 ${enabledBound} 个`;
     }
 
     // Note any preserved entries for unbound providers.
-    if (this.#modelsPreservedNote) {
+    if (refs.preservedNote) {
       let preservedCount = 0;
-      if (this.#draftScopeMode === "scoped") {
-        for (const key of this.#draftEnabledKeys) {
+      if (state.draftScopeMode === "scoped") {
+        for (const key of state.draftEnabledKeys) {
           const parsed = decodeModelKey(key);
           if (parsed && !boundProviderIds.has(parsed.provider)) {
             preservedCount++;
@@ -1154,47 +1302,46 @@ class ProjectSettings extends HTMLElement {
         }
       }
       if (preservedCount > 0) {
-        this.#modelsPreservedNote.textContent = `另保留 ${preservedCount} 个当前未授权提供商的模型配置。`;
-        this.#modelsPreservedNote.hidden = false;
+        refs.preservedNote.textContent = `另保留 ${preservedCount} 个当前未授权提供商的模型配置。`;
+        refs.preservedNote.hidden = false;
       } else {
-        this.#modelsPreservedNote.hidden = true;
-        this.#modelsPreservedNote.textContent = "";
+        refs.preservedNote.hidden = true;
+        refs.preservedNote.textContent = "";
       }
     }
 
-    const dirty = this.#isModelsDirty();
-    const defaultModel = this.#detail?.settings.defaultModel;
+    const dirty = this.#isModelsDirty(type);
+    const defaultModel = type === "chat" ? this.#detail?.settings.defaultModel : undefined;
     const defaultWillBeCleared =
       dirty &&
       !emptyMeansAll &&
       defaultModel !== undefined &&
-      !this.#isDraftModelEnabled(defaultModel.provider, defaultModel.modelId);
+      !this.#isDraftModelEnabled("chat", defaultModel.provider, defaultModel.modelId);
 
-    if (this.#modelsSaveBtn) {
-      this.#modelsSaveBtn.disabled = !this.#isOwner || this.#savingModels || !dirty;
+    if (refs.saveBtn) {
+      refs.saveBtn.disabled = !this.#isOwner || state.saving || !dirty;
     }
-    if (this.#modelsDiscardBtn) {
-      this.#modelsDiscardBtn.hidden = !this.#isOwner || !dirty;
-      this.#modelsDiscardBtn.disabled = this.#savingModels;
+    if (refs.discardBtn) {
+      refs.discardBtn.hidden = !this.#isOwner || !dirty;
+      refs.discardBtn.disabled = state.saving;
     }
-    if (this.#modelsList) {
-      for (const btn of this.#modelsList.querySelectorAll<HTMLButtonElement>(
-        "[data-model-default-btn]",
-      )) {
-        btn.disabled = this.#savingModels;
+    if (type === "chat" && refs.list) {
+      for (const btn of refs.list.querySelectorAll<HTMLButtonElement>("[data-model-default-btn]")) {
+        btn.disabled = state.saving;
       }
     }
-    if (this.#modelsStatus) {
-      if (this.#modelsStatusNotice) {
-        this.#modelsStatus.textContent = this.#modelsStatusNotice;
+    if (refs.status) {
+      const label = MODEL_SECTION_LABELS[type];
+      if (state.statusNotice) {
+        refs.status.textContent = state.statusNotice;
       } else if (emptyMeansAll) {
-        this.#modelsStatus.textContent = "未勾选任何模型，保存后将默认启用全部模型。";
+        refs.status.textContent = `未勾选任何${label}，保存后将默认启用全部${label}。`;
       } else if (defaultWillBeCleared) {
-        this.#modelsStatus.textContent = "有未保存的更改（保存后将清除已禁用的默认模型）。";
+        refs.status.textContent = "有未保存的更改（保存后将清除已禁用的默认模型）。";
       } else if (dirty) {
-        this.#modelsStatus.textContent = "有未保存的更改。";
+        refs.status.textContent = "有未保存的更改。";
       } else {
-        this.#modelsStatus.textContent = "";
+        refs.status.textContent = "";
       }
     }
   }
@@ -1216,12 +1363,13 @@ class ProjectSettings extends HTMLElement {
     }
   }
 
-  #onModelsListChange(event: Event) {
+  #onModelsListChange(type: ScopedModelType, event: Event) {
     if (!this.#isOwner) return;
     const target = event.target;
     if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
 
-    this.#modelsStatusNotice = "";
+    const state = this.#modelSections[type];
+    state.statusNotice = "";
     const groupEl = target.closest(".model-provider-group");
 
     if (target.hasAttribute("data-model-toggle")) {
@@ -1229,26 +1377,28 @@ class ProjectSettings extends HTMLElement {
       const providerId = target.dataset.providerId;
       const modelId = target.dataset.modelId;
       if (!key || !providerId || !modelId) return;
-      this.#materializeScopedDraft();
+      this.#materializeScopedDraft(type);
       if (target.checked) {
-        this.#draftEnabledKeys.add(key);
+        state.draftEnabledKeys.add(key);
       } else {
-        this.#draftEnabledKeys.delete(key);
+        state.draftEnabledKeys.delete(key);
       }
-      const rowBtn = target
-        .closest(".model-row")
-        ?.querySelector<HTMLButtonElement>("[data-model-default-btn]");
-      if (rowBtn) {
-        this.#syncRowDefaultButton(rowBtn, providerId, modelId, target.checked);
+      if (type === "chat") {
+        const rowBtn = target
+          .closest(".model-row")
+          ?.querySelector<HTMLButtonElement>("[data-model-default-btn]");
+        if (rowBtn) {
+          this.#syncRowDefaultButton(rowBtn, providerId, modelId, target.checked);
+        }
       }
       if (groupEl) this.#syncProviderGroupHeader(groupEl);
-      this.#syncModelsSummaryAndFooter();
+      this.#syncModelsSummaryAndFooter(type);
       return;
     }
 
     if (target.hasAttribute("data-provider-toggle") && groupEl) {
       const nextChecked = target.checked;
-      this.#materializeScopedDraft();
+      this.#materializeScopedDraft(type);
       const boxes = groupEl.querySelectorAll<HTMLInputElement>("input[data-model-toggle]");
       for (const box of boxes) {
         const key = box.dataset.modelKey;
@@ -1257,63 +1407,85 @@ class ProjectSettings extends HTMLElement {
         if (!key || !providerId || !modelId) continue;
         box.checked = nextChecked;
         if (nextChecked) {
-          this.#draftEnabledKeys.add(key);
+          state.draftEnabledKeys.add(key);
         } else {
-          this.#draftEnabledKeys.delete(key);
+          state.draftEnabledKeys.delete(key);
         }
-        const rowBtn = box
-          .closest(".model-row")
-          ?.querySelector<HTMLButtonElement>("[data-model-default-btn]");
-        if (rowBtn) {
-          this.#syncRowDefaultButton(rowBtn, providerId, modelId, nextChecked);
+        if (type === "chat") {
+          const rowBtn = box
+            .closest(".model-row")
+            ?.querySelector<HTMLButtonElement>("[data-model-default-btn]");
+          if (rowBtn) {
+            this.#syncRowDefaultButton(rowBtn, providerId, modelId, nextChecked);
+          }
         }
       }
       this.#syncProviderGroupHeader(groupEl);
-      this.#syncModelsSummaryAndFooter();
+      this.#syncModelsSummaryAndFooter(type);
     }
   }
 
-  async #onSaveModels() {
-    if (!this.#isOwner || this.#savingModels || !this.#isModelsDirty()) return;
+  async #onSaveModels(type: ScopedModelType) {
+    const state = this.#modelSections[type];
+    if (!this.#isOwner || state.saving || !this.#isModelsDirty(type)) return;
 
-    this.#savingModels = true;
-    this.#modelsStatusNotice = "";
-    this.#syncModelsSummaryAndFooter();
+    const dirtyBeforeSave = new Set<ScopedModelType>(
+      SCOPED_MODEL_TYPES.filter(
+        (candidate) => candidate !== type && this.#isModelsDirty(candidate),
+      ),
+    );
+
+    state.saving = true;
+    state.statusNotice = "";
+    this.#syncModelsSummaryAndFooter(type);
 
     try {
-      const enabledModelsPayload = this.#buildEnabledModelsPayload();
+      const enabledModelsPayload = this.#buildEnabledModelsPayload(type);
       const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
         enabledModels: enabledModelsPayload,
       });
       if (this.#detail) {
         this.#detail = { ...this.#detail, settings };
       }
-      this.#resetModelsDraftFromDetail();
-      this.#modelsStatusNotice = "可用模型配置已保存。";
+      for (const candidate of SCOPED_MODEL_TYPES) {
+        if (candidate === type || !dirtyBeforeSave.has(candidate)) {
+          this.#resetModelSectionDraftFromDetail(candidate);
+        }
+      }
+      state.statusNotice = `${MODEL_SECTION_LABELS[type]}配置已保存。`;
       this.#renderScopedModels();
     } catch (error) {
       if (error instanceof UnauthorizedError) return;
-      this.#modelsStatusNotice =
-        error instanceof ApiError ? error.message : "保存可用模型失败，请重试。";
-      this.#syncModelsSummaryAndFooter();
+      state.statusNotice =
+        error instanceof ApiError
+          ? error.message
+          : `保存${MODEL_SECTION_LABELS[type]}失败，请重试。`;
+      this.#syncModelsSummaryAndFooter(type);
     } finally {
-      this.#savingModels = false;
-      this.#syncModelsSummaryAndFooter();
+      state.saving = false;
+      this.#syncModelsSummaryAndFooter(type);
     }
   }
 
   async #onSetDefaultModel(providerId: string, modelId: string) {
-    if (!this.#isOwner || this.#savingModels || !this.#detail) return;
-    if (!this.#isDraftModelEnabled(providerId, modelId)) return;
+    const state = this.#modelSections.chat;
+    if (!this.#isOwner || state.saving || !this.#detail) return;
+    if (!this.#isDraftModelEnabled("chat", providerId, modelId)) return;
 
-    this.#savingModels = true;
-    this.#modelsStatusNotice = "";
-    this.#syncModelsSummaryAndFooter();
+    const dirtyBeforeSave = new Set<ScopedModelType>(
+      SCOPED_MODEL_TYPES.filter(
+        (candidate) => candidate !== "chat" && this.#isModelsDirty(candidate),
+      ),
+    );
+
+    state.saving = true;
+    state.statusNotice = "";
+    this.#syncModelsSummaryAndFooter("chat");
 
     try {
-      const serverEnabledSet = buildEnabledModelSet(this.#detail.settings.enabledModels);
+      const serverEnabledSet = buildEnabledModelSet(this.#detail.settings.enabledModels, "chat");
       const needsScopeSave =
-        this.#isModelsDirty() && !isModelEnabledInSet(serverEnabledSet, providerId, modelId);
+        this.#isModelsDirty("chat") && !isModelEnabledInSet(serverEnabledSet, providerId, modelId);
 
       const defaultModel: ModelRef = {
         provider: providerId as ModelRef["provider"],
@@ -1321,51 +1493,58 @@ class ProjectSettings extends HTMLElement {
       };
       const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
         defaultModel,
-        ...(needsScopeSave ? { enabledModels: this.#buildEnabledModelsPayload() } : {}),
+        ...(needsScopeSave ? { enabledModels: this.#buildEnabledModelsPayload("chat") } : {}),
       });
       this.#detail = { ...this.#detail, settings };
       if (needsScopeSave) {
-        this.#resetModelsDraftFromDetail();
+        for (const candidate of SCOPED_MODEL_TYPES) {
+          if (candidate === "chat" || !dirtyBeforeSave.has(candidate)) {
+            this.#resetModelSectionDraftFromDetail(candidate);
+          }
+        }
       }
       const catalogEntry = findCatalogModel(this.#providers, providerId, modelId);
       const modelLabel = catalogEntry?.model.name ?? modelId;
-      this.#modelsStatusNotice = `已将「${modelLabel}」设为默认模型。`;
-      this.#renderModelsList();
-      this.#renderDefaultThinkingLevel();
+      state.statusNotice = `已将「${modelLabel}」设为默认模型。`;
+      if (needsScopeSave) {
+        this.#renderScopedModels();
+      } else {
+        this.#renderModelsList("chat");
+        this.#renderDefaultThinkingLevel();
+      }
     } catch (error) {
       if (error instanceof UnauthorizedError) return;
-      this.#modelsStatusNotice =
-        error instanceof ApiError ? error.message : "设置默认模型失败，请重试。";
-      this.#syncModelsSummaryAndFooter();
+      state.statusNotice = error instanceof ApiError ? error.message : "设置默认模型失败，请重试。";
+      this.#syncModelsSummaryAndFooter("chat");
     } finally {
-      this.#savingModels = false;
-      this.#syncModelsSummaryAndFooter();
+      state.saving = false;
+      this.#syncModelsSummaryAndFooter("chat");
     }
   }
 
   async #onClearDefaultModel() {
-    if (!this.#isOwner || this.#savingModels || !this.#detail) return;
+    const state = this.#modelSections.chat;
+    if (!this.#isOwner || state.saving || !this.#detail) return;
 
-    this.#savingModels = true;
-    this.#modelsStatusNotice = "";
-    this.#syncModelsSummaryAndFooter();
+    state.saving = true;
+    state.statusNotice = "";
+    this.#syncModelsSummaryAndFooter("chat");
 
     try {
       const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
         defaultModel: null,
       });
       this.#detail = { ...this.#detail, settings };
-      this.#modelsStatusNotice = "已取消默认模型，将自动使用字母序首个可用模型。";
-      this.#renderModelsList();
+      state.statusNotice = "已取消默认模型，将自动使用字母序首个可用模型。";
+      this.#renderModelsList("chat");
       this.#renderDefaultThinkingLevel();
     } catch (error) {
       if (error instanceof UnauthorizedError) return;
-      this.#modelsStatusNotice =
-        error instanceof ApiError ? error.message : "取消默认模型失败，请重试。";
-      this.#syncModelsSummaryAndFooter();
+      state.statusNotice = error instanceof ApiError ? error.message : "取消默认模型失败，请重试。";
+      this.#syncModelsSummaryAndFooter("chat");
     } finally {
-      this.#savingModels = false;
-      this.#syncModelsSummaryAndFooter();
+      state.saving = false;
+      this.#syncModelsSummaryAndFooter("chat");
     }
   }
 
@@ -2003,25 +2182,32 @@ class ProjectSettings extends HTMLElement {
 
     switch (button.dataset.action) {
       case "filter-model-provider": {
+        const type = this.#getModelSectionTypeFromElement(button);
         const providerId = button.dataset.providerId;
-        if (!providerId || providerId === this.#modelsProviderFilter) return;
-        this.#modelsProviderFilter = providerId;
-        if (this.#modelsProviderTabs) {
-          for (const chip of this.#modelsProviderTabs.querySelectorAll<HTMLButtonElement>(
+        if (!type || !providerId) return;
+        const state = this.#modelSections[type];
+        if (providerId === state.providerFilter) return;
+        state.providerFilter = providerId;
+        const providerTabs = this.#getModelSectionRefs(type).providerTabs;
+        if (providerTabs) {
+          for (const chip of providerTabs.querySelectorAll<HTMLButtonElement>(
             'button[data-action="filter-model-provider"]',
           )) {
             chip.setAttribute("aria-pressed", String(chip.dataset.providerId === providerId));
           }
         }
-        this.#renderModelsList();
+        this.#renderModelsList(type);
         break;
       }
       case "filter-model-status": {
+        const type = this.#getModelSectionTypeFromElement(button);
         const status = button.dataset.status as ModelStatusFilter | undefined;
-        if (!status || status === this.#modelsStatusFilter) return;
-        this.#modelsStatusFilter = status;
-        this.#renderModelsStatusTabs();
-        this.#renderModelsList();
+        if (!type || !status) return;
+        const state = this.#modelSections[type];
+        if (status === state.statusFilter) return;
+        state.statusFilter = status;
+        this.#renderModelsStatusTabs(type);
+        this.#renderModelsList(type);
         break;
       }
       case "set-default-model": {
@@ -2036,12 +2222,16 @@ class ProjectSettings extends HTMLElement {
         break;
       }
       case "discard-models-changes": {
-        this.#resetModelsDraftFromDetail();
-        this.#renderScopedModels();
+        const type = this.#getModelSectionTypeFromElement(button);
+        if (!type) return;
+        this.#resetModelSectionDraftFromDetail(type);
+        this.#renderModelSection(type);
         break;
       }
       case "save-models": {
-        await this.#onSaveModels();
+        const type = this.#getModelSectionTypeFromElement(button);
+        if (!type) return;
+        await this.#onSaveModels(type);
         break;
       }
       case "discard-builtin-tools-changes": {

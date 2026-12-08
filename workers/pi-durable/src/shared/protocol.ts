@@ -31,6 +31,24 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+export const SCOPED_MODEL_TYPES = ["chat", "classifier", "image"] as const;
+
+export type ScopedModelType = (typeof SCOPED_MODEL_TYPES)[number];
+
+export interface ScopedModelRef {
+  readonly provider: string;
+  readonly modelId: string;
+  readonly type?: ScopedModelType;
+}
+
+export function normalizeScopedModelType(type: ScopedModelType | undefined): ScopedModelType {
+  return type ?? "chat";
+}
+
+export function isScopedModelType(value: unknown): value is ScopedModelType {
+  return typeof value === "string" && (SCOPED_MODEL_TYPES as readonly string[]).includes(value);
+}
+
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value);
 }
