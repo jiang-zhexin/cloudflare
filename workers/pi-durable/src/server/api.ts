@@ -14,6 +14,7 @@ import consumeMcpOAuthPendingFlow from "../sql/consume_mcp_oauth_pending_flow.sq
 import consumeOAuthPendingFlow from "../sql/consume_oauth_pending_flow.sql";
 import createEnvEnrollmentCode from "../sql/create_env_enrollment_code.sql";
 import createMcpOAuthPendingFlow from "../sql/create_mcp_oauth_pending_flow.sql";
+import createOAuthDevicePendingFlow from "../sql/create_oauth_device_pending_flow.sql";
 import createOAuthPendingFlow from "../sql/create_oauth_pending_flow.sql";
 import createProject from "../sql/create_project.sql";
 import createProjectEnvGrant from "../sql/create_project_env_grant.sql";
@@ -23,7 +24,9 @@ import createUserMcpServer from "../sql/create_user_mcp_server.sql";
 import createUserOAuthCredential from "../sql/create_user_oauth_credential.sql";
 import deleteExpiredEnvEnrollmentCodes from "../sql/delete_expired_env_enrollment_codes.sql";
 import deleteExpiredMcpOAuthPendingFlows from "../sql/delete_expired_mcp_oauth_pending_flows.sql";
+import deleteExpiredOAuthDevicePendingFlows from "../sql/delete_expired_oauth_device_pending_flows.sql";
 import deleteExpiredOAuthPendingFlows from "../sql/delete_expired_oauth_pending_flows.sql";
+import deleteOAuthDevicePendingFlow from "../sql/delete_oauth_device_pending_flow.sql";
 import deleteProject from "../sql/delete_project.sql";
 import deleteProjectEnvGrant from "../sql/delete_project_env_grant.sql";
 import deleteProjectMcpGrant from "../sql/delete_project_mcp_grant.sql";
@@ -32,6 +35,7 @@ import deleteProjectMemberMcpGrants from "../sql/delete_project_member_mcp_grant
 import deleteUserCredential from "../sql/delete_user_credential.sql";
 import deleteUserEnvHost from "../sql/delete_user_env_host.sql";
 import deleteUserMcpServer from "../sql/delete_user_mcp_server.sql";
+import getOAuthDevicePendingFlow from "../sql/get_oauth_device_pending_flow.sql";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import getProjectMcpGrant from "../sql/get_project_mcp_grant.sql";
 import getProjectMembership from "../sql/get_project_membership.sql";
@@ -51,12 +55,20 @@ import listUserMcpServers from "../sql/list_user_mcp_servers.sql";
 import listUserProjects from "../sql/list_user_projects.sql";
 import removeProjectMember from "../sql/remove_project_member.sql";
 import unbindProjectCredential from "../sql/unbind_project_credential.sql";
+import updateOAuthDevicePendingFlowPoll from "../sql/update_oauth_device_pending_flow_poll.sql";
 import updateProjectEnvGrant from "../sql/update_project_env_grant.sql";
 import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserEnvHostName from "../sql/update_user_env_host_name.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
-import { formatCredentialHint } from "./credentials.ts";
+import { extractOAuthMetaJson, formatCredentialHint } from "./credentials.ts";
+import {
+  DEVICE_OAUTH_PROVIDER_IDS,
+  DeviceOAuthInputError,
+  isDeviceOAuthProviderId,
+  pollDeviceOAuthFlow,
+  startDeviceOAuthFlow,
+} from "./device-oauth.ts";
 import { generateEnrollmentCode, sha256Hex } from "./env-crypto.ts";
 import type { EnvHostLiveStatus } from "./env-relay.ts";
 import {
@@ -127,6 +139,16 @@ const updateCredentialBody = v.object({
 
 const completeOpenAIChatGPTBody = v.object({
   callbackUrl: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4096)),
+  name: nameSchema,
+});
+
+const startDeviceOAuthBody = v.object({
+  provider: v.picklist(DEVICE_OAUTH_PROVIDER_IDS),
+  enterpriseDomain: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(255))),
+});
+
+const pollDeviceOAuthBody = v.object({
+  flowId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
   name: nameSchema,
 });
 
@@ -355,6 +377,7 @@ function formatUserCredential(row: {
     provider: row.provider,
     authType,
     hint: formatCredentialHint({
+      provider: row.provider,
       authType,
       apiKey: row.api_key,
       oauthAccountId: row.oauth_account_id,
@@ -535,12 +558,197 @@ const api = baseApp
         oauth_client_id: oauthCredential.clientId,
         oauth_host_id: pending.host_id,
         oauth_account_id: oauthCredential.accountId ?? null,
+        oauth_meta_json: null,
         created_at: now,
         updated_at: now,
       });
       return c.json({ credential: formatUserCredential(created) }, 201);
     },
   )
+  .post("/credentials/oauth/device/start", sValidator("json", startDeviceOAuthBody), async (c) => {
+    const { user } = c.get("auth");
+    const { provider, enterpriseDomain } = c.req.valid("json");
+    const now = Date.now();
+    await deleteExpiredOAuthDevicePendingFlows.run(c.env.DB, { user_id: user.id, now });
+
+    let started;
+    try {
+      started = await startDeviceOAuthFlow(provider, {
+        ...(enterpriseDomain ? { enterpriseDomain } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      if (error instanceof DeviceOAuthInputError) {
+        return c.json({ error: error.message }, 400);
+      }
+      return c.json(
+        {
+          error: error instanceof Error ? error.message : "发起设备授权失败，请稍后重试。",
+        },
+        502,
+      );
+    }
+
+    const flowId = crypto.randomUUID();
+    const expiresAt = now + started.expiresInSeconds * 1000;
+    await createOAuthDevicePendingFlow.run(c.env.DB, {
+      id: flowId,
+      user_id: user.id,
+      provider,
+      device_code: started.deviceCode,
+      user_code: started.userCode,
+      verification_uri: started.verificationUri,
+      interval_seconds: started.intervalSeconds,
+      next_poll_at: now + started.intervalSeconds * 1000,
+      meta_json: started.meta === undefined ? null : JSON.stringify(started.meta),
+      expires_at: expiresAt,
+      created_at: now,
+    });
+
+    return c.json(
+      {
+        flowId,
+        userCode: started.userCode,
+        verificationUri: started.verificationUri,
+        intervalSeconds: started.intervalSeconds,
+        expiresAt,
+      },
+      200,
+    );
+  })
+  .post("/credentials/oauth/device/poll", sValidator("json", pollDeviceOAuthBody), async (c) => {
+    const { user } = c.get("auth");
+    const { flowId, name } = c.req.valid("json");
+    const pending = await getOAuthDevicePendingFlow.run(c.env.DB, {
+      id: flowId,
+      user_id: user.id,
+    });
+    if (pending === null) {
+      return c.json(
+        {
+          status: "failed" as const,
+          error: "授权会话不存在或已结束，请重新获取授权码。",
+        },
+        200,
+      );
+    }
+
+    const now = Date.now();
+    if (pending.expires_at <= now) {
+      await deleteOAuthDevicePendingFlow.run(c.env.DB, { id: pending.id, user_id: user.id });
+      return c.json(
+        {
+          status: "failed" as const,
+          error: "授权码已过期，请重新获取。",
+        },
+        200,
+      );
+    }
+
+    if (!isDeviceOAuthProviderId(pending.provider)) {
+      await deleteOAuthDevicePendingFlow.run(c.env.DB, { id: pending.id, user_id: user.id });
+      return c.json(
+        {
+          status: "failed" as const,
+          error: "不支持的 OAuth 提供商。",
+        },
+        200,
+      );
+    }
+
+    if (now < pending.next_poll_at - 500) {
+      return c.json(
+        {
+          status: "pending" as const,
+          intervalSeconds: pending.interval_seconds,
+        },
+        200,
+      );
+    }
+
+    let meta: Record<string, unknown> | undefined;
+    if (pending.meta_json !== null) {
+      try {
+        const parsed: unknown = JSON.parse(pending.meta_json);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          meta = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore malformed pending flow metadata.
+      }
+    }
+
+    let result;
+    try {
+      result = await pollDeviceOAuthFlow(pending.provider, {
+        deviceCode: pending.device_code,
+        currentInterval: pending.interval_seconds,
+        ...(meta === undefined ? {} : { meta }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      return c.json(
+        {
+          error: error instanceof Error ? error.message : "查询授权状态失败，请稍后重试。",
+        },
+        502,
+      );
+    }
+
+    if (result.status === "pending") {
+      const nextInterval = result.intervalSeconds ?? pending.interval_seconds;
+      await updateOAuthDevicePendingFlowPoll.run(c.env.DB, {
+        id: pending.id,
+        user_id: user.id,
+        interval_seconds: nextInterval,
+        next_poll_at: Date.now() + nextInterval * 1000,
+      });
+      return c.json(
+        {
+          status: "pending" as const,
+          intervalSeconds: nextInterval,
+        },
+        200,
+      );
+    }
+
+    await deleteOAuthDevicePendingFlow.run(c.env.DB, { id: pending.id, user_id: user.id });
+
+    if (result.status === "failed") {
+      return c.json(
+        {
+          status: "failed" as const,
+          error: result.message,
+        },
+        200,
+      );
+    }
+
+    const savedAt = Date.now();
+    const created = await createUserOAuthCredential.run(c.env.DB, {
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      name,
+      provider: pending.provider,
+      oauth_access: result.credential.access,
+      oauth_refresh: result.credential.refresh,
+      oauth_expires: result.credential.expires,
+      oauth_client_id:
+        typeof result.credential.clientId === "string" ? result.credential.clientId : null,
+      oauth_host_id: null,
+      oauth_account_id: result.accountId ?? null,
+      oauth_meta_json: extractOAuthMetaJson(result.credential),
+      created_at: savedAt,
+      updated_at: savedAt,
+    });
+    return c.json(
+      {
+        status: "complete" as const,
+        credential: formatUserCredential(created),
+      },
+      200,
+    );
+  })
   .patch("/credentials/:credentialId", sValidator("json", updateCredentialBody), async (c) => {
     const { user } = c.get("auth");
     const credentialId = c.req.param("credentialId");
@@ -1066,6 +1274,7 @@ const api = baseApp
       name: row.credential_name,
       authType: row.auth_type === "oauth" ? ("oauth" as const) : ("api_key" as const),
       hint: formatCredentialHint({
+        provider: row.provider,
         authType: row.auth_type,
         apiKey: row.api_key,
         oauthAccountId: row.oauth_account_id,
@@ -1251,6 +1460,7 @@ const api = baseApp
             name: credential.name,
             authType: credential.auth_type === "oauth" ? ("oauth" as const) : ("api_key" as const),
             hint: formatCredentialHint({
+              provider: providerId,
               authType: credential.auth_type,
               apiKey: credential.api_key,
               oauthAccountId: credential.oauth_account_id,

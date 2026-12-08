@@ -51,6 +51,20 @@ export type OpenAIChatGPTAuthCompleteResult = InferResponseType<
   (typeof rpc.api.credentials)["openai"]["chatgpt"]["complete"]["$post"],
   201
 >;
+export type DeviceOAuthStartInput = InferRequestType<
+  (typeof rpc.api.credentials)["oauth"]["device"]["start"]["$post"]
+>["json"];
+export type DeviceOAuthStartResult = InferResponseType<
+  (typeof rpc.api.credentials)["oauth"]["device"]["start"]["$post"],
+  200
+>;
+export type DeviceOAuthPollInput = InferRequestType<
+  (typeof rpc.api.credentials)["oauth"]["device"]["poll"]["$post"]
+>["json"];
+export type DeviceOAuthPollResult = InferResponseType<
+  (typeof rpc.api.credentials)["oauth"]["device"]["poll"]["$post"],
+  200
+>;
 export type ProjectListItem = InferResponseType<
   typeof rpc.api.projects.$get,
   200
@@ -172,6 +186,30 @@ export const apiClient = {
   ): Promise<OpenAIChatGPTAuthCompleteResult> {
     return unwrap(
       rpc.api.credentials.openai.chatgpt.complete.$post(
+        { json },
+        signal ? { init: { signal } } : undefined,
+      ),
+    );
+  },
+
+  startDeviceOAuth(
+    json: DeviceOAuthStartInput,
+    signal?: AbortSignal,
+  ): Promise<DeviceOAuthStartResult> {
+    return unwrap(
+      rpc.api.credentials.oauth.device.start.$post(
+        { json },
+        signal ? { init: { signal } } : undefined,
+      ),
+    );
+  },
+
+  pollDeviceOAuth(
+    json: DeviceOAuthPollInput,
+    signal?: AbortSignal,
+  ): Promise<DeviceOAuthPollResult> {
+    return unwrap(
+      rpc.api.credentials.oauth.device.poll.$post(
         { json },
         signal ? { init: { signal } } : undefined,
       ),

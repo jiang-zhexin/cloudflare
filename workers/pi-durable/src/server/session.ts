@@ -856,11 +856,14 @@ export class Session extends DurableObject<Env> {
       ),
     );
     const entries: ProviderCatalogEntry[] = [];
-    for (const providerId of boundIds) {
-      const provider = this.#models.getProvider(providerId);
-      if (provider === undefined) continue;
-      entries.push(serializeProviderCatalogEntry(provider));
-    }
+    await Promise.all(
+      boundIds.map(async (providerId) => {
+        const provider = this.#models.getProvider(providerId);
+        if (provider === undefined) return;
+        const credential = await this.#credentials.read(providerId);
+        entries.push(serializeProviderCatalogEntry(provider, credential));
+      }),
+    );
     entries.sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
     return entries;
   }

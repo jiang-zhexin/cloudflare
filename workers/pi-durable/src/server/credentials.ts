@@ -31,16 +31,62 @@ export function maskAccountId(accountId: string): string {
 }
 
 export function formatCredentialHint(input: {
+  readonly provider?: string;
   readonly authType: string;
   readonly apiKey: string;
   readonly oauthAccountId: string | null;
 }): string {
   if (input.authType === "oauth") {
-    return input.oauthAccountId
-      ? `ChatGPT · ${maskAccountId(input.oauthAccountId)}`
-      : "Sign in with ChatGPT";
+    const account = input.oauthAccountId ? maskAccountId(input.oauthAccountId) : null;
+    switch (input.provider) {
+      case "openai":
+        return account ? `ChatGPT · ${account}` : "Sign in with ChatGPT";
+      case "github-copilot":
+        return input.oauthAccountId ? `GitHub Copilot · ${input.oauthAccountId}` : "GitHub Copilot";
+      case "kimi-coding":
+        return account ? `Kimi Code · ${account}` : "Kimi Code";
+      case "xai":
+        return account ? `xAI · ${account}` : "xAI";
+      case "radius":
+        return account ? `Radius · ${account}` : "Radius";
+      default:
+        return account ? `OAuth · ${account}` : "OAuth";
+    }
   }
   return maskApiKey(input.apiKey);
+}
+
+const STANDARD_OAUTH_CREDENTIAL_KEYS = new Set([
+  "type",
+  "access",
+  "refresh",
+  "expires",
+  "clientId",
+  "accountId",
+]);
+
+export function extractOAuthMetaJson(credential: OAuthCredential): string | null {
+  const extra: Record<string, unknown> = {};
+  let hasExtra = false;
+  for (const [key, value] of Object.entries(credential)) {
+    if (STANDARD_OAUTH_CREDENTIAL_KEYS.has(key) || value === undefined) continue;
+    extra[key] = value;
+    hasExtra = true;
+  }
+  return hasExtra ? JSON.stringify(extra) : null;
+}
+
+function parseOAuthMetaJson(raw: string | null): Record<string, unknown> {
+  if (raw === null) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore malformed metadata JSON.
+  }
+  return {};
 }
 
 function toCredential(row: {
@@ -51,22 +97,19 @@ function toCredential(row: {
   readonly oauth_expires: number | null;
   readonly oauth_client_id: string | null;
   readonly oauth_account_id: string | null;
+  readonly oauth_meta_json: string | null;
 }): Credential | undefined {
   if (row.auth_type === "oauth") {
-    if (
-      row.oauth_access === null ||
-      row.oauth_refresh === null ||
-      row.oauth_expires === null ||
-      row.oauth_client_id === null
-    ) {
+    if (row.oauth_access === null || row.oauth_refresh === null || row.oauth_expires === null) {
       return undefined;
     }
     return {
+      ...parseOAuthMetaJson(row.oauth_meta_json),
       type: "oauth",
       access: row.oauth_access,
       refresh: row.oauth_refresh,
       expires: row.oauth_expires,
-      clientId: row.oauth_client_id,
+      ...(row.oauth_client_id === null ? {} : { clientId: row.oauth_client_id }),
       ...(row.oauth_account_id === null ? {} : { accountId: row.oauth_account_id }),
     };
   }
@@ -164,6 +207,7 @@ export class D1ProjectCredentialStore implements CredentialStore {
         oauth_expires: oauthNext.expires,
         oauth_client_id: typeof oauthNext.clientId === "string" ? oauthNext.clientId : null,
         oauth_account_id: typeof oauthNext.accountId === "string" ? oauthNext.accountId : null,
+        oauth_meta_json: extractOAuthMetaJson(oauthNext),
         updated_at: Date.now(),
       });
       return oauthNext;

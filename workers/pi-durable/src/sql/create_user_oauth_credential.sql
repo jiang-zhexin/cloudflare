@@ -11,6 +11,7 @@ insert into "user_credential" (
   "oauth_client_id",
   "oauth_host_id",
   "oauth_account_id",
+  "oauth_meta_json",
   "created_at",
   "updated_at"
 )
@@ -24,9 +25,10 @@ values (
   :oauth_access,
   :oauth_refresh,
   :oauth_expires,
-  :oauth_client_id,
-  :oauth_host_id,
-  :oauth_account_id,
+  :oauth_client_id::nullable(text),
+  :oauth_host_id::nullable(text),
+  :oauth_account_id::nullable(text),
+  :oauth_meta_json::nullable(text),
   :created_at,
   :updated_at
 )

@@ -296,8 +296,13 @@ const providers = listProviderSummaries();
             <div class="field">
               <label for="cred-provider">模型提供商</label>
               <select id="cred-provider" name="provider" required>
-                {providers.map(({ id, name, authTypes }) => (
-                  <option value={id} data-auth-types={authTypes.join(" ")}>
+                {providers.map(({ id, name, authTypes, oauthFlow, oauthLabel }) => (
+                  <option
+                    value={id}
+                    data-auth-types={authTypes.join(" ")}
+                    data-oauth-flow={oauthFlow ?? ""}
+                    data-oauth-label={oauthLabel ?? ""}
+                  >
                     {name}
                   </option>
                 ))}
@@ -307,18 +312,14 @@ const providers = listProviderSummaries();
               <legend>认证方式</legend>
               <div class="auth-mode-options">
                 <span class="auth-mode-option">
-                  <input
-                    id="cred-auth-api-key"
-                    type="radio"
-                    name="authType"
-                    value="api_key"
-                    checked
-                  />
-                  <label for="cred-auth-api-key">API Key</label>
+                  <input id="cred-auth-oauth" type="radio" name="authType" value="oauth" checked />
+                  <label for="cred-auth-oauth" data-create-oauth-radio-label>
+                    OAuth 授权
+                  </label>
                 </span>
                 <span class="auth-mode-option">
-                  <input id="cred-auth-oauth" type="radio" name="authType" value="oauth" />
-                  <label for="cred-auth-oauth">Sign in with ChatGPT</label>
+                  <input id="cred-auth-api-key" type="radio" name="authType" value="api_key" />
+                  <label for="cred-auth-api-key">API Key</label>
                 </span>
               </div>
             </fieldset>
@@ -369,6 +370,42 @@ const providers = listProviderSummaries();
                     aria-describedby="create-oauth-callback-hint"
                   />
                 </div>
+              </div>
+            </div>
+            <div class="oauth-section" data-create-device-oauth-section hidden>
+              <p class="field-hint" data-device-oauth-hint></p>
+              <div class="field" data-device-enterprise-field hidden>
+                <label for="cred-enterprise-domain">GitHub Enterprise 域名（可选）</label>
+                <input
+                  id="cred-enterprise-domain"
+                  name="enterpriseDomain"
+                  type="text"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="留空默认 github.com，例如 company.ghe.com"
+                  maxlength="255"
+                />
+              </div>
+              <div class="oauth-panel" data-device-oauth-panel hidden>
+                <div class="device-code-row">
+                  <code class="device-code-value" data-device-oauth-code></code>
+                  <button type="button" data-action="copy-device-code">
+                    复制授权码
+                  </button>
+                </div>
+                <a
+                  class="button-link primary"
+                  data-device-oauth-link
+                  href="#"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  hidden
+                >
+                  前往授权页面 ↗
+                </a>
+                <p class="oauth-status" data-device-oauth-status role="status"></p>
               </div>
             </div>
             <p class="dialog-error" data-create-cred-error role="alert" hidden></p>
@@ -1208,6 +1245,23 @@ const providers = listProviderSummaries();
   .oauth-status {
     font-size: 0.8rem;
     color: var(--fg-muted);
+  }
+  .device-code-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding: 0.55rem 0.75rem;
+    border-radius: 0.45rem;
+    background: var(--surface-subtle);
+  }
+  .device-code-value {
+    font-family: var(--font-mono);
+    font-size: 1.05rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--fg);
+    user-select: all;
   }
   input:not([type="radio"]),
   select {

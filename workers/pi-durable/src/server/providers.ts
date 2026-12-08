@@ -8,6 +8,7 @@ import type {
   ClassifierModel,
   ClassifierOptions,
   ClassifierResult,
+  Credential,
   CredentialStore,
   DeferredCancelOptions,
   DeferredFetchOptions,
@@ -41,6 +42,7 @@ import { basetenProvider } from "@earendil-works/pi-ai/providers/baseten";
 import { cerebrasProvider } from "@earendil-works/pi-ai/providers/cerebras";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
+import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import { huggingfaceProvider } from "@earendil-works/pi-ai/providers/huggingface";
@@ -72,6 +74,12 @@ import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiao
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
 
+import {
+  createWorkersGitHubCopilotOAuth,
+  createWorkersKimiCodingOAuth,
+  createWorkersRadiusOAuth,
+  createWorkersXaiOAuth,
+} from "./device-oauth.ts";
 import { createWorkersOpenAIChatGPTOAuth, OPENAI_PROVIDER_ID } from "./openai-chatgpt-oauth.ts";
 
 function workersOpenAIProvider(fetchImpl?: FetchFunction): Provider {
@@ -81,6 +89,50 @@ function workersOpenAIProvider(fetchImpl?: FetchFunction): Provider {
     auth: {
       ...base.auth,
       oauth: createWorkersOpenAIChatGPTOAuth(fetchImpl),
+    },
+  };
+}
+
+function workersGitHubCopilotProvider(fetchImpl?: FetchFunction): Provider {
+  const base = githubCopilotProvider() as Provider;
+  return {
+    ...base,
+    auth: {
+      ...base.auth,
+      oauth: createWorkersGitHubCopilotOAuth(fetchImpl),
+    },
+  };
+}
+
+function workersKimiCodingProvider(fetchImpl?: FetchFunction): Provider {
+  const base = kimiCodingProvider() as Provider;
+  return {
+    ...base,
+    auth: {
+      ...base.auth,
+      oauth: createWorkersKimiCodingOAuth(fetchImpl),
+    },
+  };
+}
+
+function workersXaiProvider(fetchImpl?: FetchFunction): Provider {
+  const base = xaiProvider() as Provider;
+  return {
+    ...base,
+    auth: {
+      ...base.auth,
+      oauth: createWorkersXaiOAuth(fetchImpl),
+    },
+  };
+}
+
+function workersRadiusProvider(fetchImpl?: FetchFunction): Provider {
+  const base = radiusProvider() as Provider;
+  return {
+    ...base,
+    auth: {
+      ...base.auth,
+      oauth: createWorkersRadiusOAuth(fetchImpl),
     },
   };
 }
@@ -160,11 +212,14 @@ function withDefaultFetch(provider: Provider, fetchImpl: FetchFunction): Provide
 }
 
 export type ProviderAuthType = "api_key" | "oauth";
+export type ProviderOAuthFlow = "openai_callback" | "device_code";
 
 interface ProviderRegistryEntry<TId extends string = string> {
   readonly id: TId;
   readonly factory: (fetchImpl?: FetchFunction) => Provider;
   readonly authTypes: readonly ProviderAuthType[];
+  readonly oauthFlow?: ProviderOAuthFlow;
+  readonly oauthLabel?: string;
   /**
    * 仅对接入了 Cloudflare 且对 CN 地区存在访问限制的提供商启用 `cleanFetch`：
    * 在 workerd 中，浏览器事件（WebSocket / fetch / RPC）会让 DO 的 `IoContext` 继承请求来源的地域信息，
@@ -211,6 +266,13 @@ const PROVIDER_REGISTRY = [
     authTypes: ["api_key"],
   }),
   defineProvider({
+    id: "github-copilot",
+    factory: workersGitHubCopilotProvider,
+    authTypes: ["oauth"],
+    oauthFlow: "device_code",
+    oauthLabel: "Sign in with GitHub Copilot",
+  }),
+  defineProvider({
     id: "google",
     factory: () => googleProvider() as Provider,
     authTypes: ["api_key"],
@@ -228,8 +290,10 @@ const PROVIDER_REGISTRY = [
   }),
   defineProvider({
     id: "kimi-coding",
-    factory: () => kimiCodingProvider() as Provider,
-    authTypes: ["api_key"],
+    factory: workersKimiCodingProvider,
+    authTypes: ["api_key", "oauth"],
+    oauthFlow: "device_code",
+    oauthLabel: "Sign in with Kimi Code",
   }),
   defineProvider({
     id: "meta",
@@ -272,6 +336,8 @@ const PROVIDER_REGISTRY = [
     id: OPENAI_PROVIDER_ID,
     factory: workersOpenAIProvider,
     authTypes: ["api_key", "oauth"],
+    oauthFlow: "openai_callback",
+    oauthLabel: "Sign in with ChatGPT",
     cleanFetch: true,
   }),
   defineProvider({
@@ -311,8 +377,10 @@ const PROVIDER_REGISTRY = [
   }),
   defineProvider({
     id: "radius",
-    factory: () => radiusProvider() as Provider,
-    authTypes: ["api_key"],
+    factory: workersRadiusProvider,
+    authTypes: ["api_key", "oauth"],
+    oauthFlow: "device_code",
+    oauthLabel: "Sign in with Radius",
     cleanFetch: true,
   }),
   defineProvider({
@@ -333,8 +401,10 @@ const PROVIDER_REGISTRY = [
   }),
   defineProvider({
     id: "xai",
-    factory: () => xaiProvider() as Provider,
-    authTypes: ["api_key"],
+    factory: workersXaiProvider,
+    authTypes: ["api_key", "oauth"],
+    oauthFlow: "device_code",
+    oauthLabel: "Sign in with X",
     cleanFetch: true,
   }),
   defineProvider({
@@ -379,7 +449,9 @@ export const API_KEY_PROVIDER_IDS = PROVIDER_REGISTRY.filter((entry) =>
   entry.authTypes.includes("api_key"),
 ).map((entry) => entry.id) as unknown as readonly [SupportedProviderId, ...SupportedProviderId[]];
 
-export const OAUTH_PROVIDER_IDS = [OPENAI_PROVIDER_ID] as const;
+export const OAUTH_PROVIDER_IDS = PROVIDER_REGISTRY.filter((entry) =>
+  entry.authTypes.includes("oauth"),
+).map((entry) => entry.id) as unknown as readonly [SupportedProviderId, ...SupportedProviderId[]];
 
 const PROVIDER_REGISTRY_BY_ID = new Map<string, ProviderRegistryEntry>(
   PROVIDER_REGISTRY.map((entry) => [entry.id, entry]),
@@ -553,6 +625,8 @@ export interface ProviderSummary {
   readonly id: string;
   readonly name: string;
   readonly authTypes: readonly ProviderAuthType[];
+  readonly oauthFlow?: ProviderOAuthFlow;
+  readonly oauthLabel?: string;
 }
 
 export interface ProviderCatalogEntry extends ProviderSummary {
@@ -563,7 +637,14 @@ export interface ProviderCatalogEntry extends ProviderSummary {
 }
 
 function summarizeProvider({ id, name }: Pick<Provider, "id" | "name">): ProviderSummary {
-  return { id, name, authTypes: getProviderAuthTypes(id) };
+  const entry = PROVIDER_REGISTRY_BY_ID.get(id);
+  return {
+    id,
+    name,
+    authTypes: entry?.authTypes ?? [],
+    ...(entry?.oauthFlow === undefined ? {} : { oauthFlow: entry.oauthFlow }),
+    ...(entry?.oauthLabel === undefined ? {} : { oauthLabel: entry.oauthLabel }),
+  };
 }
 
 let cachedSummaries: readonly ProviderSummary[] | undefined;
@@ -583,13 +664,26 @@ const PROBE_OAUTH_CREDENTIAL: OAuthCredential = {
   expires: 0,
 };
 
-export function serializeProviderCatalogEntry(provider: Provider): ProviderCatalogEntry {
-  const allModels = provider.getAllModels?.() ?? provider.getModels();
+export function serializeProviderCatalogEntry(
+  provider: Provider,
+  credential?: Credential,
+): ProviderCatalogEntry {
+  const rawChatModels = provider.getModels();
+  const chatModels =
+    credential !== undefined && provider.filterModels !== undefined
+      ? provider.filterModels(rawChatModels, credential)
+      : rawChatModels;
+  const rawAllModels = provider.getAllModels?.() ?? rawChatModels;
+  const allModels =
+    credential !== undefined && provider.filterAllModels !== undefined
+      ? provider.filterAllModels(rawAllModels, credential)
+      : rawAllModels;
+  const probeCredential = credential?.type === "oauth" ? credential : PROBE_OAUTH_CREDENTIAL;
   const oauthAllowedIds =
     provider.auth.oauth !== undefined && provider.filterAllModels !== undefined
       ? new Set(
           provider
-            .filterAllModels(allModels, PROBE_OAUTH_CREDENTIAL)
+            .filterAllModels(allModels, probeCredential)
             .map((model) => `${getModelType(model)}\0${model.id}`),
         )
       : null;
@@ -623,7 +717,7 @@ export function serializeProviderCatalogEntry(provider: Provider): ProviderCatal
   return {
     ...summarizeProvider(provider),
     dynamic: provider.refreshModels !== undefined,
-    models: provider.getModels().map((model) => ({
+    models: chatModels.map((model) => ({
       id: model.id,
       name: model.name,
       reasoning: model.reasoning,

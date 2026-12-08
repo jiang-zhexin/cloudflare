@@ -3,6 +3,7 @@ import {
   ApiError,
   UnauthorizedError,
   type CreateCredentialInput,
+  type DeviceOAuthStartInput,
   type ProjectListItem,
   type UserCredential,
   type UserEnvHost,
@@ -94,6 +95,8 @@ async function detectPiEnvDownload(): Promise<PiEnvDownloadTarget> {
 class WorkspaceHome extends HTMLElement {
   #controller?: AbortController;
   #oauthAbort: AbortController | undefined;
+  #devicePollTimer: number | null = null;
+  #deviceFlowActive = false;
   #credentials: UserCredential[] = [];
   #mcpServers: UserMcpServer[] = [];
   #envHosts: UserEnvHost[] = [];
@@ -255,6 +258,9 @@ class WorkspaceHome extends HTMLElement {
   get #createOAuthRadio() {
     return this.querySelector<HTMLInputElement>("#cred-auth-oauth");
   }
+  get #createOAuthRadioLabel() {
+    return this.querySelector<HTMLElement>("[data-create-oauth-radio-label]");
+  }
   get #createApiKeyField() {
     return this.querySelector<HTMLElement>("[data-create-api-key-field]");
   }
@@ -263,6 +269,30 @@ class WorkspaceHome extends HTMLElement {
   }
   get #createOAuthSection() {
     return this.querySelector<HTMLElement>("[data-create-oauth-section]");
+  }
+  get #createDeviceOAuthSection() {
+    return this.querySelector<HTMLElement>("[data-create-device-oauth-section]");
+  }
+  get #createDeviceOAuthHint() {
+    return this.querySelector<HTMLElement>("[data-device-oauth-hint]");
+  }
+  get #createDeviceEnterpriseField() {
+    return this.querySelector<HTMLElement>("[data-device-enterprise-field]");
+  }
+  get #createDeviceEnterpriseInput() {
+    return this.querySelector<HTMLInputElement>("#cred-enterprise-domain");
+  }
+  get #createDeviceOAuthPanel() {
+    return this.querySelector<HTMLElement>("[data-device-oauth-panel]");
+  }
+  get #createDeviceOAuthCode() {
+    return this.querySelector<HTMLElement>("[data-device-oauth-code]");
+  }
+  get #createDeviceOAuthLink() {
+    return this.querySelector<HTMLAnchorElement>("[data-device-oauth-link]");
+  }
+  get #createDeviceOAuthStatus() {
+    return this.querySelector<HTMLElement>("[data-device-oauth-status]");
   }
   get #createCredSubmit() {
     return this.querySelector<HTMLButtonElement>("[data-create-cred-submit]");
@@ -329,6 +359,7 @@ class WorkspaceHome extends HTMLElement {
       "change",
       () => {
         this.#abortOAuthFlow();
+        if (this.#createOAuthRadio) this.#createOAuthRadio.checked = true;
         this.#syncCreateCredentialMode();
       },
       { signal },
@@ -361,7 +392,7 @@ class WorkspaceHome extends HTMLElement {
           this.#abortOAuthFlow();
           this.#createOAuthReady = false;
           this.#resetCreateOAuthPanel();
-          if (this.#createApiKeyRadio) this.#createApiKeyRadio.checked = true;
+          if (this.#createOAuthRadio) this.#createOAuthRadio.checked = true;
           this.#syncCreateCredentialMode();
           return;
         }
@@ -770,12 +801,22 @@ class WorkspaceHome extends HTMLElement {
     }
   }
 
+  #stopDeviceOAuthPolling() {
+    if (this.#devicePollTimer !== null) {
+      window.clearTimeout(this.#devicePollTimer);
+      this.#devicePollTimer = null;
+    }
+    this.#deviceFlowActive = false;
+  }
+
   #abortOAuthFlow() {
+    this.#stopDeviceOAuthPolling();
     this.#oauthAbort?.abort();
     this.#oauthAbort = undefined;
   }
 
   #resetCreateOAuthPanel() {
+    this.#stopDeviceOAuthPolling();
     if (this.#createOAuthLink) {
       this.#createOAuthLink.href = "#";
       this.#createOAuthLink.hidden = true;
@@ -785,10 +826,28 @@ class WorkspaceHome extends HTMLElement {
       this.#createOAuthCallbackInput.value = "";
       this.#createOAuthCallbackInput.required = false;
     }
+    if (this.#createDeviceOAuthPanel) this.#createDeviceOAuthPanel.hidden = true;
+    if (this.#createDeviceOAuthCode) this.#createDeviceOAuthCode.textContent = "";
+    if (this.#createDeviceOAuthLink) {
+      this.#createDeviceOAuthLink.href = "#";
+      this.#createDeviceOAuthLink.hidden = true;
+    }
+    if (this.#createDeviceOAuthStatus) this.#createDeviceOAuthStatus.textContent = "";
+    if (this.#createDeviceEnterpriseInput) this.#createDeviceEnterpriseInput.disabled = false;
+  }
+
+  #selectedProviderOption(): HTMLOptionElement | undefined {
+    return this.#providerSelect?.selectedOptions[0];
   }
 
   #selectedAuthTypes(): string[] {
-    return this.#providerSelect?.selectedOptions[0]?.dataset.authTypes?.split(" ") ?? [];
+    return this.#selectedProviderOption()?.dataset.authTypes?.split(" ").filter(Boolean) ?? [];
+  }
+
+  #selectedOAuthFlow(): "openai_callback" | "device_code" | null {
+    const flow = this.#selectedProviderOption()?.dataset.oauthFlow;
+    if (flow === "openai_callback" || flow === "device_code") return flow;
+    return null;
   }
 
   #isCreateOAuthSelected(authTypes = this.#selectedAuthTypes()): boolean {
@@ -797,36 +856,88 @@ class WorkspaceHome extends HTMLElement {
     return this.#createOAuthRadio?.checked ?? false;
   }
 
+  #deviceOAuthHintFor(providerId: string): string {
+    switch (providerId) {
+      case "github-copilot":
+        return "使用 GitHub Copilot 订阅账号授权，填写备注名称后点击下方按钮获取设备授权码。";
+      case "kimi-coding":
+        return "使用 Kimi Code 订阅账号授权，填写备注名称后点击下方按钮获取设备授权码。";
+      case "xai":
+        return "使用 SuperGrok / X Premium 订阅账号授权，填写备注名称后点击下方按钮获取设备授权码。";
+      case "radius":
+        return "使用 Radius 网关账号授权，授权完成后将自动同步可用模型目录。";
+      default:
+        return "通过设备授权码在浏览器中完成 OAuth 登录。";
+    }
+  }
+
   #syncCreateCredentialMode() {
+    const option = this.#selectedProviderOption();
+    const providerId = option?.value ?? "";
     const authTypes = this.#selectedAuthTypes();
     const supportsBoth = authTypes.includes("api_key") && authTypes.includes("oauth");
     if (this.#createAuthModeField) {
       this.#createAuthModeField.hidden = !supportsBoth;
     }
-    if (!supportsBoth && this.#createApiKeyRadio) {
-      this.#createApiKeyRadio.checked = authTypes.includes("api_key");
+    if (this.#createOAuthRadioLabel) {
+      this.#createOAuthRadioLabel.textContent = option?.dataset.oauthLabel || "OAuth 授权";
+    }
+    if (!supportsBoth) {
+      if (this.#createApiKeyRadio) {
+        this.#createApiKeyRadio.checked = authTypes.includes("api_key");
+      }
+      if (this.#createOAuthRadio) {
+        this.#createOAuthRadio.checked =
+          !authTypes.includes("api_key") && authTypes.includes("oauth");
+      }
     }
 
     const isOAuth = this.#isCreateOAuthSelected(authTypes);
+    const oauthFlow = isOAuth ? this.#selectedOAuthFlow() : null;
+    const isCallbackFlow = oauthFlow === "openai_callback";
+    const isDeviceFlow = oauthFlow === "device_code";
 
     if (this.#createApiKeyField) this.#createApiKeyField.hidden = isOAuth;
     if (this.#createApiKeyInput) {
       this.#createApiKeyInput.required = !isOAuth;
       if (isOAuth) this.#createApiKeyInput.value = "";
     }
-    if (this.#createOAuthSection) this.#createOAuthSection.hidden = !isOAuth;
+    if (this.#createOAuthSection) this.#createOAuthSection.hidden = !isCallbackFlow;
     if (this.#createOAuthCallbackInput) {
-      this.#createOAuthCallbackInput.required = isOAuth;
+      this.#createOAuthCallbackInput.required = isCallbackFlow;
+    }
+    if (this.#createDeviceOAuthSection) this.#createDeviceOAuthSection.hidden = !isDeviceFlow;
+    if (this.#createDeviceOAuthHint && isDeviceFlow) {
+      this.#createDeviceOAuthHint.textContent = this.#deviceOAuthHintFor(providerId);
+    }
+    if (this.#createDeviceEnterpriseField) {
+      this.#createDeviceEnterpriseField.hidden = !(isDeviceFlow && providerId === "github-copilot");
+    }
+
+    if (!isCallbackFlow) {
+      this.#createOAuthReady = false;
     }
     if (!isOAuth) {
-      this.#createOAuthReady = false;
+      this.#abortOAuthFlow();
       this.#resetCreateOAuthPanel();
-    } else if (this.#createCredentialDialog?.matches(":popover-open") && !this.#createOAuthReady) {
-      void this.#startChatGPTOAuthFlow();
+    } else if (isCallbackFlow) {
+      this.#stopDeviceOAuthPolling();
+      if (this.#createDeviceOAuthPanel) this.#createDeviceOAuthPanel.hidden = true;
+      if (this.#createCredentialDialog?.matches(":popover-open") && !this.#createOAuthReady) {
+        void this.#startChatGPTOAuthFlow();
+      }
+    } else if (isDeviceFlow) {
+      this.#abortOAuthFlow();
+      this.#resetCreateOAuthPanel();
     }
+
     if (this.#createCredSubmit) {
       this.#createCredSubmit.disabled = false;
-      this.#createCredSubmit.textContent = isOAuth ? "完成授权并保存" : "保存凭证";
+      this.#createCredSubmit.textContent = isCallbackFlow
+        ? "完成授权并保存"
+        : isDeviceFlow
+          ? "获取授权码"
+          : "保存凭证";
     }
     if (this.#createCredentialError) {
       this.#createCredentialError.hidden = true;
@@ -881,6 +992,162 @@ class WorkspaceHome extends HTMLElement {
         this.#createCredentialError.hidden = false;
       }
     }
+  }
+
+  async #startDeviceOAuthFlow(
+    provider: DeviceOAuthStartInput["provider"],
+    initialName: string,
+    enterpriseDomain?: string,
+  ) {
+    this.#abortOAuthFlow();
+    const flowController = new AbortController();
+    this.#oauthAbort = flowController;
+    const { signal } = flowController;
+    this.#deviceFlowActive = true;
+
+    const submitBtn = this.#createCredSubmit;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "正在获取授权码…";
+    }
+    if (this.#createDeviceEnterpriseInput) {
+      this.#createDeviceEnterpriseInput.disabled = true;
+    }
+    if (this.#createCredentialError) {
+      this.#createCredentialError.hidden = true;
+      this.#createCredentialError.textContent = "";
+    }
+    if (this.#createDeviceOAuthPanel) this.#createDeviceOAuthPanel.hidden = true;
+
+    let started;
+    try {
+      started = await apiClient.startDeviceOAuth(
+        {
+          provider,
+          ...(enterpriseDomain ? { enterpriseDomain } : {}),
+        },
+        signal,
+      );
+    } catch (error) {
+      if (
+        signal.aborted ||
+        error instanceof UnauthorizedError ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        return;
+      }
+      this.#deviceFlowActive = false;
+      if (this.#createDeviceEnterpriseInput) {
+        this.#createDeviceEnterpriseInput.disabled = false;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "获取授权码";
+      }
+      if (this.#createCredentialError) {
+        this.#createCredentialError.textContent =
+          error instanceof ApiError || error instanceof Error
+            ? error.message
+            : "获取设备授权码失败，请重试。";
+        this.#createCredentialError.hidden = false;
+      }
+      return;
+    }
+
+    if (signal.aborted) return;
+
+    if (this.#createDeviceOAuthCode) {
+      this.#createDeviceOAuthCode.textContent = started.userCode;
+    }
+    if (this.#createDeviceOAuthLink) {
+      this.#createDeviceOAuthLink.href = started.verificationUri;
+      this.#createDeviceOAuthLink.hidden = false;
+    }
+    if (this.#createDeviceOAuthStatus) {
+      this.#createDeviceOAuthStatus.textContent =
+        "请点击上方按钮在浏览器中输入授权码完成登录，系统正在自动检测授权结果…";
+    }
+    if (this.#createDeviceOAuthPanel) {
+      this.#createDeviceOAuthPanel.hidden = false;
+    }
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "等待授权完成…";
+    }
+
+    const schedulePoll = (delaySeconds: number) => {
+      if (signal.aborted) return;
+      this.#devicePollTimer = window.setTimeout(
+        () => {
+          this.#devicePollTimer = null;
+          void runPoll();
+        },
+        Math.max(delaySeconds, 1) * 1000,
+      );
+    };
+
+    const failFlow = (message: string) => {
+      this.#stopDeviceOAuthPolling();
+      if (this.#createDeviceOAuthStatus) this.#createDeviceOAuthStatus.textContent = "";
+      if (this.#createDeviceEnterpriseInput) {
+        this.#createDeviceEnterpriseInput.disabled = false;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "重新获取授权码";
+      }
+      if (this.#createCredentialError) {
+        this.#createCredentialError.textContent = message;
+        this.#createCredentialError.hidden = false;
+      }
+    };
+
+    const runPoll = async () => {
+      if (signal.aborted) return;
+      const nameInput = this.#createCredentialForm?.querySelector<HTMLInputElement>("#cred-name");
+      const name = nameInput?.value.trim() || initialName;
+      try {
+        const res = await apiClient.pollDeviceOAuth({ flowId: started.flowId, name }, signal);
+        if (signal.aborted) return;
+
+        if (res.status === "pending") {
+          schedulePoll(res.intervalSeconds);
+          return;
+        }
+        if (res.status === "failed") {
+          failFlow(res.error);
+          return;
+        }
+
+        this.#stopDeviceOAuthPolling();
+        this.#credentials = [res.credential, ...this.#credentials];
+        this.#createCredentialForm?.reset();
+        this.#renderCredentials();
+        this.#createCredentialDialog?.hidePopover();
+      } catch (error) {
+        if (
+          signal.aborted ||
+          error instanceof UnauthorizedError ||
+          (error instanceof DOMException && error.name === "AbortError")
+        ) {
+          return;
+        }
+        if (Date.now() < started.expiresAt) {
+          if (this.#createDeviceOAuthStatus) {
+            this.#createDeviceOAuthStatus.textContent = "网络波动，正在继续检测授权状态…";
+          }
+          schedulePoll(started.intervalSeconds);
+        } else {
+          failFlow(
+            error instanceof ApiError || error instanceof Error
+              ? error.message
+              : "授权状态检测失败，请重试。",
+          );
+        }
+      }
+    };
+
+    schedulePoll(started.intervalSeconds);
   }
 
   #setGlobalStatus(message: string) {
@@ -1102,6 +1369,18 @@ class WorkspaceHome extends HTMLElement {
     }
 
     if (this.#isCreateOAuthSelected()) {
+      const oauthFlow = this.#selectedOAuthFlow();
+      if (oauthFlow === "device_code") {
+        if (this.#deviceFlowActive) return;
+        const enterpriseDomain = String(formData.get("enterpriseDomain") ?? "").trim();
+        await this.#startDeviceOAuthFlow(
+          provider as DeviceOAuthStartInput["provider"],
+          name,
+          enterpriseDomain || undefined,
+        );
+        return;
+      }
+
       const callbackUrl = String(formData.get("callbackUrl") ?? "").trim();
       if (!callbackUrl) return;
       if (button) {
@@ -1302,6 +1581,21 @@ class WorkspaceHome extends HTMLElement {
           }
         } finally {
           button.disabled = false;
+        }
+        break;
+      }
+      case "copy-device-code": {
+        const code = this.#createDeviceOAuthCode?.textContent?.trim();
+        if (!code) return;
+        try {
+          await navigator.clipboard.writeText(code);
+          const original = button.textContent ?? "复制授权码";
+          button.textContent = "已复制";
+          window.setTimeout(() => {
+            if (button.isConnected) button.textContent = original;
+          }, 1500);
+        } catch {
+          // Ignore clipboard permission errors.
         }
         break;
       }
