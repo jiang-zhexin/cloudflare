@@ -13,13 +13,12 @@ import Layout from "@/layouts/Layout.astro";
         Account center
       </p>
       <h1>账户设置</h1>
-      <p class="intro">查看你的个人资料、登录方式和已登录的设备。</p>
+      <p class="intro">查看个人资料和登录方式，管理账号的登录状态。</p>
       <noscript>请启用 JavaScript 以查看账户信息。</noscript>
 
       <account-workspace class="workspace" hidden>
         <nav aria-label="账户设置目录">
           <a href="#profile">个人资料</a>
-          <a href="#sessions">活跃会话</a>
           <a href="#access">登录管理</a>
         </nav>
         <div class="cards">
@@ -52,30 +51,6 @@ import Layout from "@/layouts/Layout.astro";
             </div>
           </section>
 
-          <section class="card" id="sessions">
-            <h2>活跃会话</h2>
-            <p data-status role="status">
-              正在读取会话…
-            </p>
-            <ul data-session-list></ul>
-            <template data-session-template>
-              <li class="row session">
-                <div>
-                  <div class="session-title">
-                    <strong data-label></strong>
-                    <span class="badge" hidden>
-                      当前会话
-                    </span>
-                  </div>
-                  <p data-details></p>
-                </div>
-                <button type="button" data-action="revoke-session" disabled>
-                  撤销会话
-                </button>
-              </li>
-            </template>
-          </section>
-
           <section class="card danger" id="access">
             <h2>登录管理</h2>
             <div class="row">
@@ -94,6 +69,7 @@ import Layout from "@/layouts/Layout.astro";
                 撤销其他会话
               </button>
             </div>
+            <p data-status role="status"></p>
           </section>
         </div>
       </account-workspace>
@@ -116,7 +92,6 @@ import Layout from "@/layouts/Layout.astro";
   }
   .identity,
   .row,
-  .session-title,
   .provider strong {
     display: flex;
     align-items: center;
@@ -134,8 +109,7 @@ import Layout from "@/layouts/Layout.astro";
   }
   h1,
   h2,
-  p,
-  ul {
+  p {
     margin: 0;
   }
   h1 {
@@ -232,30 +206,17 @@ import Layout from "@/layouts/Layout.astro";
     display: none;
   }
   .provider,
-  .session,
   .danger .row + .row {
     margin-block-start: 1rem;
     padding-block-start: 0.85rem;
     border-block-start: 1px solid var(--border);
   }
-  .provider strong,
-  .session-title {
+  .provider strong {
     flex-wrap: wrap;
     gap: 0.45rem;
   }
-  ul {
-    list-style: none;
-    padding: 0;
-  }
   [data-status]:not(:empty) {
     margin-block-start: 1rem;
-  }
-  .badge {
-    padding: 0.1rem 0.5rem;
-    border-radius: 1rem;
-    background: var(--success-bg);
-    color: var(--success-fg);
-    font-size: 0.75rem;
   }
   button {
     padding: 0.3rem 0.75rem;
