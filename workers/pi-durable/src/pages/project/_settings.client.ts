@@ -33,11 +33,13 @@ import {
   isBuiltinToolExposure,
   isBuiltinToolId,
   type BuiltinToolConfig,
+  type BuiltinToolExposure,
   type BuiltinToolId,
 } from "@/shared/builtin-tools.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "@/shared/protocol.ts";
 
 type ModelStatusFilter = "all" | "enabled" | "disabled";
+type BuiltinToolMode = "disabled" | BuiltinToolExposure;
 
 interface FilteredProviderGroup {
   readonly provider: ProviderCatalogItem;
@@ -68,7 +70,7 @@ class ProjectSettings extends HTMLElement {
   #draftDefaultThinkingLevel: ThinkingLevel = "off";
   #savingDefaultThinking = false;
   #defaultThinkingStatusNotice = "";
-  #draftBuiltinTools = new Map<BuiltinToolId, BuiltinToolConfig>();
+  #draftBuiltinTools = new Map<BuiltinToolId, BuiltinToolMode>();
   #savingBuiltinTools = false;
   #builtinToolsStatusNotice = "";
 
@@ -1578,34 +1580,27 @@ class ProjectSettings extends HTMLElement {
     }
   }
 
+  #savedBuiltinToolMode(tool: (typeof BUILTIN_TOOLS_CATALOG)[number]): BuiltinToolMode {
+    const saved = this.#detail?.settings.builtinTools[tool.id];
+    return (saved?.enabled ?? tool.defaultEnabled)
+      ? (saved?.exposure ?? tool.defaultExposure)
+      : "disabled";
+  }
+
   #resetBuiltinToolsDraftFromDetail() {
     this.#draftBuiltinTools.clear();
-    const detail = this.#detail;
-    if (!detail) return;
+    if (!this.#detail) return;
     for (const tool of BUILTIN_TOOLS_CATALOG) {
-      const saved = detail.settings.builtinTools[tool.id];
-      this.#draftBuiltinTools.set(tool.id, {
-        enabled: saved?.enabled ?? tool.defaultEnabled,
-        exposure: saved?.exposure ?? tool.defaultExposure,
-      });
+      this.#draftBuiltinTools.set(tool.id, this.#savedBuiltinToolMode(tool));
     }
     this.#builtinToolsStatusNotice = "";
   }
 
   #hasBuiltinToolsDraftChanges(): boolean {
-    const detail = this.#detail;
-    if (!detail) return false;
-    for (const tool of BUILTIN_TOOLS_CATALOG) {
-      const saved = detail.settings.builtinTools[tool.id];
-      const savedEnabled = saved?.enabled ?? tool.defaultEnabled;
-      const savedExposure = saved?.exposure ?? tool.defaultExposure;
+    return BUILTIN_TOOLS_CATALOG.some((tool) => {
       const draft = this.#draftBuiltinTools.get(tool.id);
-      if (!draft) continue;
-      if (draft.enabled !== savedEnabled || draft.exposure !== savedExposure) {
-        return true;
-      }
-    }
-    return false;
+      return draft !== undefined && draft !== this.#savedBuiltinToolMode(tool);
+    });
   }
 
   #renderBuiltinTools() {
@@ -1615,37 +1610,14 @@ class ProjectSettings extends HTMLElement {
     for (const row of list.querySelectorAll<HTMLLIElement>("[data-tool-id]")) {
       const toolId = row.dataset.toolId;
       if (toolId === undefined || !isBuiltinToolId(toolId)) continue;
-      const draft = this.#draftBuiltinTools.get(toolId);
-      if (!draft) continue;
+      const mode = this.#draftBuiltinTools.get(toolId);
+      const group = row.querySelector<HTMLFieldSetElement>("[data-builtin-tool-modes]");
+      if (mode === undefined || !group) continue;
 
-      const enabledInput = row.querySelector<HTMLInputElement>("[data-builtin-tool-enabled]");
-      const stateEl = row.querySelector<HTMLElement>("[data-builtin-tool-state]");
-      const exposureGroup = row.querySelector<HTMLFieldSetElement>(
-        "[data-builtin-tool-exposure-group]",
-      );
-      const directInput = row.querySelector<HTMLInputElement>(
-        "[data-builtin-tool-exposure-direct]",
-      );
-      const codemodeInput = row.querySelector<HTMLInputElement>(
-        "[data-builtin-tool-exposure-codemode]",
-      );
-
-      const readonly = !this.#isOwner || this.#savingBuiltinTools;
-      if (enabledInput) {
-        enabledInput.checked = draft.enabled;
-        enabledInput.disabled = readonly;
+      group.disabled = !this.#isOwner || this.#savingBuiltinTools;
+      for (const input of group.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
+        input.checked = input.value === mode;
       }
-      if (stateEl) {
-        stateEl.textContent = draft.enabled
-          ? draft.exposure === "direct"
-            ? "Direct"
-            : "仅 Codemode"
-          : "已禁用";
-        stateEl.classList.toggle("neutral", !draft.enabled);
-      }
-      if (exposureGroup) exposureGroup.disabled = readonly || !draft.enabled;
-      if (directInput) directInput.checked = draft.exposure === "direct";
-      if (codemodeInput) codemodeInput.checked = draft.exposure === "codemode";
     }
 
     this.#renderBuiltinToolsFooter();
@@ -1673,22 +1645,18 @@ class ProjectSettings extends HTMLElement {
   }
 
   #onBuiltinToolsListChange(event: Event) {
-    if (!this.#isOwner || !(event.target instanceof HTMLInputElement)) return;
+    if (!this.#isOwner || this.#savingBuiltinTools) return;
     const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.type !== "radio" || !input.checked) return;
+
     const toolId = input.closest<HTMLElement>("[data-tool-id]")?.dataset.toolId;
     if (toolId === undefined || !isBuiltinToolId(toolId)) return;
+    const mode = input.value;
+    if (mode !== "disabled" && !isBuiltinToolExposure(mode)) return;
 
-    const current = this.#draftBuiltinTools.get(toolId);
-    if (!current) return;
-
-    if (input.hasAttribute("data-builtin-tool-enabled")) {
-      this.#draftBuiltinTools.set(toolId, { ...current, enabled: input.checked });
-    } else if (input.type === "radio" && input.checked && isBuiltinToolExposure(input.value)) {
-      this.#draftBuiltinTools.set(toolId, { ...current, exposure: input.value });
-    }
-
+    this.#draftBuiltinTools.set(toolId, mode);
     this.#builtinToolsStatusNotice = "";
-    this.#renderBuiltinTools();
+    this.#renderBuiltinToolsFooter();
   }
 
   async #onSaveBuiltinTools(event: SubmitEvent) {
@@ -1696,7 +1664,16 @@ class ProjectSettings extends HTMLElement {
     if (!this.#isOwner || !this.#detail || this.#savingBuiltinTools) return;
     if (!this.#hasBuiltinToolsDraftChanges()) return;
 
-    const payload = Object.fromEntries(this.#draftBuiltinTools);
+    const savedTools = this.#detail.settings.builtinTools;
+    const payload: Record<string, BuiltinToolConfig> = {};
+    for (const tool of BUILTIN_TOOLS_CATALOG) {
+      const mode = this.#draftBuiltinTools.get(tool.id);
+      if (mode === undefined) continue;
+      payload[tool.id] =
+        mode === "disabled"
+          ? { enabled: false, exposure: savedTools[tool.id]?.exposure ?? tool.defaultExposure }
+          : { enabled: true, exposure: mode };
+    }
 
     this.#savingBuiltinTools = true;
     this.#builtinToolsStatusNotice = "正在保存内置工具配置…";

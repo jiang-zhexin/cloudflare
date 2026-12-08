@@ -17,14 +17,14 @@ export const BUILTIN_TOOLS_CATALOG = [
   {
     id: "fetch",
     name: "fetch",
-    description: "Fetch API 工具。",
+    description: "发起 HTTP 请求",
     defaultEnabled: true,
     defaultExposure: "direct",
   },
   {
     id: "schedule",
     name: "schedule",
-    description: "定时唤醒工作流的工具。",
+    description: "定时唤醒会话",
     defaultEnabled: true,
     defaultExposure: "direct",
   },

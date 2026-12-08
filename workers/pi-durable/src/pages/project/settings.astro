@@ -318,58 +318,35 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
             >
               <ul class="item-list builtin-tool-list" data-builtin-tools-list>
                 {BUILTIN_TOOLS_CATALOG.map((tool) => {
-                  const enabledId = `builtin-tool-enabled-${tool.id}`;
-                  const exposureName = `builtin-tool-exposure-${tool.id}`;
-                  const directId = `${exposureName}-direct`;
-                  const codemodeId = `${exposureName}-codemode`;
+                  const modeName = `builtin-tool-mode-${tool.id}`;
                   return (
-                    <li class="row item builtin-tool-item" data-tool-id={tool.id}>
-                      <label class="builtin-tool-toggle" for={enabledId}>
-                        <input
-                          id={enabledId}
-                          name={enabledId}
-                          type="checkbox"
-                          class="model-checkbox"
-                          data-builtin-tool-enabled
-                          disabled
-                        />
-                        <span class="builtin-tool-body">
-                          <span class="builtin-tool-head">
-                            <code class="mcp-alias">{tool.name}</code>
-                            <span class="badge" data-builtin-tool-state />
-                          </span>
-                          <span class="builtin-tool-desc">{tool.description}</span>
-                        </span>
-                      </label>
-                      <fieldset class="exposure-group" data-builtin-tool-exposure-group disabled>
-                        <legend class="visually-hidden">{tool.name} 的可见形式</legend>
-                        <div class="exposure-options">
-                          <div class="exposure-option">
-                            <input
-                              id={directId}
-                              name={exposureName}
-                              type="radio"
-                              class="visually-hidden"
-                              value="direct"
-                              data-builtin-tool-exposure-direct
-                            />
-                            <label class="exposure-option-label" for={directId}>
-                              Direct
-                            </label>
-                          </div>
-                          <div class="exposure-option">
-                            <input
-                              id={codemodeId}
-                              name={exposureName}
-                              type="radio"
-                              class="visually-hidden"
-                              value="codemode"
-                              data-builtin-tool-exposure-codemode
-                            />
-                            <label class="exposure-option-label" for={codemodeId}>
-                              Codemode
-                            </label>
-                          </div>
+                    <li class="row item builtin-tool-row" data-tool-id={tool.id}>
+                      <div class="builtin-tool-body">
+                        <code class="mcp-alias">{tool.name}</code>
+                        <span class="builtin-tool-desc">{tool.description}</span>
+                      </div>
+                      <fieldset class="builtin-tool-modes" data-builtin-tool-modes disabled>
+                        <legend class="visually-hidden">{tool.name} 的使用方式</legend>
+                        <div class="builtin-tool-options">
+                          {[
+                            { value: "direct", label: "direct" },
+                            { value: "codemode", label: "codemode" },
+                            { value: "disabled", label: "disable" },
+                          ].map(({ value, label }) => {
+                            const id = `${modeName}-${value}`;
+                            return (
+                              <div class="builtin-tool-option">
+                                <input
+                                  id={id}
+                                  name={modeName}
+                                  type="radio"
+                                  class="visually-hidden"
+                                  value={value}
+                                />
+                                <label for={id}>{label}</label>
+                              </div>
+                            );
+                          })}
                         </div>
                       </fieldset>
                     </li>
@@ -1655,65 +1632,49 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
 
   .builtin-tools-form {
     margin-block-start: 0.25rem;
+    container: builtin-tools / inline-size;
   }
-  .builtin-tool-item {
+  .builtin-tool-row {
     flex-wrap: nowrap;
-    align-items: center;
-    gap: 0.75rem;
-  }
-  .builtin-tool-toggle {
-    flex: 1 1 auto;
-    min-inline-size: 0;
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-    cursor: pointer;
-  }
-  .builtin-tool-toggle:has(input:disabled) {
-    cursor: default;
+    gap: 0.5rem;
   }
   .builtin-tool-body {
     flex: 1 1 auto;
     min-inline-size: 0;
     display: grid;
     gap: 0.18rem;
-  }
-  .builtin-tool-head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.45rem;
+    overflow-wrap: anywhere;
   }
   .builtin-tool-desc {
     font-size: 0.84rem;
     color: var(--fg-muted);
     line-height: 1.45;
   }
-  .exposure-group {
+  .builtin-tool-modes {
     position: relative;
     flex: none;
     margin: 0;
     padding: 0;
     border: 0;
-    min-inline-size: 0;
   }
-  .exposure-options {
-    display: inline-flex;
+  .builtin-tool-options {
+    display: flex;
     padding: 0.16rem;
     border: 1px solid var(--border);
     border-radius: 0.45rem;
     background: var(--surface-subtle);
     gap: 0.12rem;
   }
-  .exposure-option {
+  .builtin-tool-option {
     position: relative;
-    display: inline-flex;
+    display: flex;
   }
-  .exposure-option-label {
+  .builtin-tool-option label {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 0.24rem 0.6rem;
+    min-block-size: 1.75rem;
+    padding-inline: 0.6rem;
     border-radius: 0.34rem;
     font-size: 0.8rem;
     font-weight: 500;
@@ -1722,25 +1683,32 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
     white-space: nowrap;
     cursor: pointer;
     user-select: none;
-    transition:
-      background-color var(--control-transition, 0s),
-      color var(--control-transition, 0s);
   }
-  .exposure-option input:checked + .exposure-option-label {
+  .builtin-tool-option input:checked + label {
     background: var(--surface);
     color: var(--fg);
-    font-weight: 550;
+    font-weight: 650;
     box-shadow: 0 1px 2px oklch(0.15 0.01 65 / 0.08);
   }
-  .exposure-option input:focus-visible + .exposure-option-label {
+  .builtin-tool-option input:focus-visible + label {
     outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
-  .exposure-group:disabled .exposure-options {
-    opacity: 0.55;
-  }
-  .exposure-group:disabled .exposure-option-label {
+  .builtin-tool-modes:disabled label {
     cursor: not-allowed;
+  }
+  @container builtin-tools (inline-size < 18rem) {
+    .builtin-tool-row {
+      gap: 0.375rem;
+    }
+    .builtin-tool-option label {
+      padding-inline: 0.125rem;
+    }
+  }
+  @media (forced-colors: active) {
+    .builtin-tool-option input:checked + label {
+      text-decoration: underline;
+    }
   }
   .builtin-tools-footer {
     margin-block-start: 0.35rem;
