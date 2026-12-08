@@ -4,7 +4,6 @@ import {
   UnauthorizedError,
   type CreateCredentialInput,
   type ProjectListItem,
-  type ProviderCatalogItem,
   type UserCredential,
   type UserEnvHost,
   type UserMcpServer,
@@ -95,7 +94,6 @@ async function detectPiEnvDownload(): Promise<PiEnvDownloadTarget> {
 class WorkspaceHome extends HTMLElement {
   #controller?: AbortController;
   #oauthAbort: AbortController | undefined;
-  #providers: readonly ProviderCatalogItem[] = [];
   #credentials: UserCredential[] = [];
   #mcpServers: UserMcpServer[] = [];
   #envHosts: UserEnvHost[] = [];
@@ -789,20 +787,18 @@ class WorkspaceHome extends HTMLElement {
     }
   }
 
-  #selectedProvider(): ProviderCatalogItem | undefined {
-    const id = this.#providerSelect?.value;
-    return this.#providers.find((provider) => provider.id === id);
+  #selectedAuthTypes(): string[] {
+    return this.#providerSelect?.selectedOptions[0]?.dataset.authTypes?.split(" ") ?? [];
   }
 
-  #isCreateOAuthSelected(): boolean {
-    const authTypes = this.#selectedProvider()?.authTypes ?? [];
+  #isCreateOAuthSelected(authTypes = this.#selectedAuthTypes()): boolean {
     if (!authTypes.includes("oauth")) return false;
     if (!authTypes.includes("api_key")) return true;
     return this.#createOAuthRadio?.checked ?? false;
   }
 
   #syncCreateCredentialMode() {
-    const authTypes = this.#selectedProvider()?.authTypes ?? [];
+    const authTypes = this.#selectedAuthTypes();
     const supportsBoth = authTypes.includes("api_key") && authTypes.includes("oauth");
     if (this.#createAuthModeField) {
       this.#createAuthModeField.hidden = !supportsBoth;
@@ -811,7 +807,7 @@ class WorkspaceHome extends HTMLElement {
       this.#createApiKeyRadio.checked = authTypes.includes("api_key");
     }
 
-    const isOAuth = this.#isCreateOAuthSelected();
+    const isOAuth = this.#isCreateOAuthSelected(authTypes);
 
     if (this.#createApiKeyField) this.#createApiKeyField.hidden = isOAuth;
     if (this.#createApiKeyInput) {
@@ -940,9 +936,8 @@ class WorkspaceHome extends HTMLElement {
 
   async #load(signal: AbortSignal) {
     try {
-      const [me, providersRes, projectsRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
+      const [me, projectsRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
         apiClient.getMe(signal),
-        apiClient.listProviders(signal),
         apiClient.listProjects(signal),
         apiClient.listCredentials(signal),
         apiClient.listMcpServers(signal),
@@ -950,14 +945,13 @@ class WorkspaceHome extends HTMLElement {
       ]);
       if (signal.aborted) return;
 
-      this.#providers = providersRes.providers;
       this.#projects = projectsRes.projects;
       this.#credentials = credsRes.credentials;
       this.#mcpServers = mcpRes.servers;
       this.#envHosts = envHostsRes.hosts;
 
       this.#renderUserChip(me, signal);
-      this.#renderProviderOptions();
+      this.#syncCreateCredentialMode();
       this.#renderProjects();
       this.#renderCredentials();
       this.#renderMcpServers();
@@ -974,20 +968,10 @@ class WorkspaceHome extends HTMLElement {
   }
 
   #providerName(providerId: string): string {
-    return this.#providers.find((p) => p.id === providerId)?.name ?? providerId;
-  }
-
-  #renderProviderOptions() {
-    const select = this.#providerSelect;
-    if (!select) return;
-    const options = this.#providers.map((provider) => {
-      const option = document.createElement("option");
-      option.value = provider.id;
-      option.textContent = provider.name;
-      return option;
-    });
-    select.replaceChildren(...options);
-    this.#syncCreateCredentialMode();
+    for (const option of this.#providerSelect?.options ?? []) {
+      if (option.value === providerId) return option.label;
+    }
+    return providerId;
   }
 
   #renderProjects() {

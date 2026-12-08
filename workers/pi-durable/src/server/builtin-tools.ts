@@ -8,51 +8,19 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, lit, map, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 
+import {
+  BUILTIN_TOOLS_CATALOG,
+  isBuiltinToolExposure,
+  type BuiltinToolConfig,
+  type BuiltinToolExposure,
+  type BuiltinToolId,
+} from "../shared/builtin-tools.ts";
 import { createScheduleTool, type createScheduleRuntimeExtension } from "./schedule.ts";
 import { withToolPrompt } from "./system-prompt.ts";
 
-export type BuiltinToolExposure = "direct" | "codemode";
-
-export interface BuiltinToolConfig {
-  readonly enabled: boolean;
-  readonly exposure: BuiltinToolExposure;
-}
-
 export type BuiltinToolSettingsMap = Readonly<Record<string, BuiltinToolConfig>>;
 
-export const BUILTIN_TOOL_IDS = ["fetch", "schedule"] as const;
-export type BuiltinToolId = (typeof BUILTIN_TOOL_IDS)[number];
-
-export interface BuiltinToolCatalogItem {
-  readonly id: BuiltinToolId;
-  readonly name: string;
-  readonly description: string;
-  readonly defaultEnabled: boolean;
-  readonly defaultExposure: BuiltinToolExposure;
-}
-
 export const BUILTIN_EXTENSION_PREFIX = "builtin:";
-
-export const BUILTIN_TOOLS_CATALOG: readonly BuiltinToolCatalogItem[] = [
-  {
-    id: "fetch",
-    name: "fetch",
-    description: "Fetch API 工具。",
-    defaultEnabled: true,
-    defaultExposure: "direct",
-  },
-  {
-    id: "schedule",
-    name: "schedule",
-    description: "定时唤醒工作流的工具。",
-    defaultEnabled: true,
-    defaultExposure: "direct",
-  },
-];
-
-const BUILTIN_TOOL_BY_ID = new Map<BuiltinToolId, BuiltinToolCatalogItem>(
-  BUILTIN_TOOLS_CATALOG.map((item) => [item.id, item]),
-);
 
 const FETCH_TIMEOUT_MS = 15_000;
 
@@ -73,16 +41,8 @@ const TEXT_APPLICATION_MIME_TYPES = new Set([
   "application/sql",
 ]);
 
-export function isBuiltinToolId(id: string): id is BuiltinToolId {
-  return BUILTIN_TOOL_BY_ID.has(id as BuiltinToolId);
-}
-
-export function isBuiltinToolExposure(value: unknown): value is BuiltinToolExposure {
-  return value === "direct" || value === "codemode";
-}
-
 export function defaultBuiltinToolConfig(id: BuiltinToolId): BuiltinToolConfig {
-  const item = BUILTIN_TOOL_BY_ID.get(id);
+  const item = BUILTIN_TOOLS_CATALOG.find((tool) => tool.id === id);
   if (item === undefined) {
     return { enabled: false, exposure: "direct" };
   }

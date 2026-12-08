@@ -2,15 +2,12 @@ import {
   apiClient,
   ApiError,
   UnauthorizedError,
-  type BuiltinToolConfig,
-  type BuiltinToolExposure,
   type ModelRef,
   type ProjectDetail,
   type ProviderCatalogItem,
   type UserCredential,
   type UserEnvHost,
   type UserMcpServer,
-  type UserProfile,
 } from "@/client/api.ts";
 import {
   buildProjectUrl,
@@ -31,6 +28,13 @@ import {
   resolveDefaultProjectModel,
   type ProviderModelItem,
 } from "@/client/models.ts";
+import {
+  BUILTIN_TOOLS_CATALOG,
+  isBuiltinToolExposure,
+  isBuiltinToolId,
+  type BuiltinToolConfig,
+  type BuiltinToolId,
+} from "@/shared/builtin-tools.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "@/shared/protocol.ts";
 
 type ModelStatusFilter = "all" | "enabled" | "disabled";
@@ -43,7 +47,6 @@ interface FilteredProviderGroup {
 class ProjectSettings extends HTMLElement {
   #controller?: AbortController;
   #projectId = "";
-  #me: UserProfile | null = null;
   #detail: ProjectDetail | null = null;
   #providers: readonly ProviderCatalogItem[] = [];
   #userCredentials: UserCredential[] = [];
@@ -65,7 +68,7 @@ class ProjectSettings extends HTMLElement {
   #draftDefaultThinkingLevel: ThinkingLevel = "off";
   #savingDefaultThinking = false;
   #defaultThinkingStatusNotice = "";
-  #draftBuiltinTools = new Map<string, BuiltinToolConfig>();
+  #draftBuiltinTools = new Map<BuiltinToolId, BuiltinToolConfig>();
   #savingBuiltinTools = false;
   #builtinToolsStatusNotice = "";
 
@@ -170,9 +173,6 @@ class ProjectSettings extends HTMLElement {
   }
   get #builtinToolsList() {
     return this.querySelector<HTMLUListElement>("[data-builtin-tools-list]");
-  }
-  get #builtinToolTemplate() {
-    return this.querySelector<HTMLTemplateElement>("[data-builtin-tool-template]");
   }
   get #builtinToolsStatus() {
     return this.querySelector<HTMLElement>("[data-builtin-tools-status]");
@@ -692,8 +692,7 @@ class ProjectSettings extends HTMLElement {
 
   async #load(signal: AbortSignal) {
     try {
-      const [me, detail, providersRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
-        apiClient.getMe(signal),
+      const [detail, providersRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
         apiClient.getProject(this.#projectId, signal),
         apiClient.listProviders(signal),
         apiClient.listCredentials(signal),
@@ -702,7 +701,6 @@ class ProjectSettings extends HTMLElement {
       ]);
       if (signal.aborted) return;
 
-      this.#me = me;
       this.#detail = detail;
       this.#providers = providersRes.providers;
       this.#userCredentials = credsRes.credentials;
@@ -1581,10 +1579,10 @@ class ProjectSettings extends HTMLElement {
   }
 
   #resetBuiltinToolsDraftFromDetail() {
-    this.#draftBuiltinTools = new Map();
+    this.#draftBuiltinTools.clear();
     const detail = this.#detail;
     if (!detail) return;
-    for (const tool of detail.builtinTools) {
+    for (const tool of BUILTIN_TOOLS_CATALOG) {
       const saved = detail.settings.builtinTools[tool.id];
       this.#draftBuiltinTools.set(tool.id, {
         enabled: saved?.enabled ?? tool.defaultEnabled,
@@ -1597,7 +1595,7 @@ class ProjectSettings extends HTMLElement {
   #hasBuiltinToolsDraftChanges(): boolean {
     const detail = this.#detail;
     if (!detail) return false;
-    for (const tool of detail.builtinTools) {
+    for (const tool of BUILTIN_TOOLS_CATALOG) {
       const saved = detail.settings.builtinTools[tool.id];
       const savedEnabled = saved?.enabled ?? tool.defaultEnabled;
       const savedExposure = saved?.exposure ?? tool.defaultExposure;
@@ -1612,76 +1610,30 @@ class ProjectSettings extends HTMLElement {
 
   #renderBuiltinTools() {
     const list = this.#builtinToolsList;
-    const template = this.#builtinToolTemplate;
-    const detail = this.#detail;
-    if (!list || !template || !detail) return;
+    if (!list || !this.#detail) return;
 
-    const existingById = new Map<string, HTMLLIElement>();
-    for (const child of list.children) {
-      if (child instanceof HTMLLIElement && child.dataset.toolId) {
-        existingById.set(child.dataset.toolId, child);
-      }
-    }
-
-    const activeIds = new Set<string>();
-    for (const tool of detail.builtinTools) {
-      activeIds.add(tool.id);
-      let row = existingById.get(tool.id);
-      if (!row) {
-        const fragment = template.content.cloneNode(true) as DocumentFragment;
-        const created = fragment.firstElementChild;
-        if (!(created instanceof HTMLLIElement)) continue;
-        created.dataset.toolId = tool.id;
-        list.appendChild(created);
-        row = created;
-      }
-
-      const draft = this.#draftBuiltinTools.get(tool.id) ?? {
-        enabled: tool.defaultEnabled,
-        exposure: tool.defaultExposure,
-      };
+    for (const row of list.querySelectorAll<HTMLLIElement>("[data-tool-id]")) {
+      const toolId = row.dataset.toolId;
+      if (toolId === undefined || !isBuiltinToolId(toolId)) continue;
+      const draft = this.#draftBuiltinTools.get(toolId);
+      if (!draft) continue;
 
       const enabledInput = row.querySelector<HTMLInputElement>("[data-builtin-tool-enabled]");
-      const labelEl = row.querySelector<HTMLLabelElement>("[data-builtin-tool-label]");
-      const nameEl = row.querySelector<HTMLElement>("[data-builtin-tool-name]");
       const stateEl = row.querySelector<HTMLElement>("[data-builtin-tool-state]");
-      const descEl = row.querySelector<HTMLElement>("[data-builtin-tool-desc]");
       const exposureGroup = row.querySelector<HTMLFieldSetElement>(
         "[data-builtin-tool-exposure-group]",
-      );
-      const exposureLegend = row.querySelector<HTMLLegendElement>(
-        "[data-builtin-tool-exposure-legend]",
       );
       const directInput = row.querySelector<HTMLInputElement>(
         "[data-builtin-tool-exposure-direct]",
       );
-      const directLabel = row.querySelector<HTMLLabelElement>(
-        "[data-builtin-tool-exposure-direct-label]",
-      );
       const codemodeInput = row.querySelector<HTMLInputElement>(
         "[data-builtin-tool-exposure-codemode]",
       );
-      const codemodeLabel = row.querySelector<HTMLLabelElement>(
-        "[data-builtin-tool-exposure-codemode-label]",
-      );
 
-      const enabledId = `builtin-tool-enabled-${tool.id}`;
-      const exposureName = `builtin-tool-exposure-${tool.id}`;
-      const directId = `builtin-tool-exposure-${tool.id}-direct`;
-      const codemodeId = `builtin-tool-exposure-${tool.id}-codemode`;
-
+      const readonly = !this.#isOwner || this.#savingBuiltinTools;
       if (enabledInput) {
-        enabledInput.id = enabledId;
-        enabledInput.name = enabledId;
         enabledInput.checked = draft.enabled;
-        enabledInput.disabled = !this.#isOwner || this.#savingBuiltinTools;
-        enabledInput.dataset.toolId = tool.id;
-      }
-      if (labelEl) {
-        labelEl.htmlFor = enabledId;
-      }
-      if (nameEl) {
-        nameEl.textContent = tool.name;
+        enabledInput.disabled = readonly;
       }
       if (stateEl) {
         stateEl.textContent = draft.enabled
@@ -1691,39 +1643,9 @@ class ProjectSettings extends HTMLElement {
           : "已禁用";
         stateEl.classList.toggle("neutral", !draft.enabled);
       }
-      if (descEl) {
-        descEl.textContent = tool.description;
-      }
-      if (exposureLegend) {
-        exposureLegend.textContent = `${tool.name} 的可见形式`;
-      }
-      if (exposureGroup) {
-        exposureGroup.disabled = !this.#isOwner || !draft.enabled || this.#savingBuiltinTools;
-      }
-      if (directInput) {
-        directInput.id = directId;
-        directInput.name = exposureName;
-        directInput.checked = draft.exposure === "direct";
-        directInput.dataset.toolId = tool.id;
-      }
-      if (directLabel) {
-        directLabel.htmlFor = directId;
-      }
-      if (codemodeInput) {
-        codemodeInput.id = codemodeId;
-        codemodeInput.name = exposureName;
-        codemodeInput.checked = draft.exposure === "codemode";
-        codemodeInput.dataset.toolId = tool.id;
-      }
-      if (codemodeLabel) {
-        codemodeLabel.htmlFor = codemodeId;
-      }
-    }
-
-    for (const [id, row] of existingById) {
-      if (!activeIds.has(id)) {
-        row.remove();
-      }
+      if (exposureGroup) exposureGroup.disabled = readonly || !draft.enabled;
+      if (directInput) directInput.checked = draft.exposure === "direct";
+      if (codemodeInput) codemodeInput.checked = draft.exposure === "codemode";
     }
 
     this.#renderBuiltinToolsFooter();
@@ -1753,25 +1675,16 @@ class ProjectSettings extends HTMLElement {
   #onBuiltinToolsListChange(event: Event) {
     if (!this.#isOwner || !(event.target instanceof HTMLInputElement)) return;
     const input = event.target;
-    const toolId = input.dataset.toolId;
-    if (!toolId) return;
+    const toolId = input.closest<HTMLElement>("[data-tool-id]")?.dataset.toolId;
+    if (toolId === undefined || !isBuiltinToolId(toolId)) return;
 
     const current = this.#draftBuiltinTools.get(toolId);
     if (!current) return;
 
     if (input.hasAttribute("data-builtin-tool-enabled")) {
-      this.#draftBuiltinTools.set(toolId, {
-        ...current,
-        enabled: input.checked,
-      });
-    } else if (input.type === "radio" && input.checked) {
-      const exposure = input.value as BuiltinToolExposure;
-      if (exposure === "direct" || exposure === "codemode") {
-        this.#draftBuiltinTools.set(toolId, {
-          ...current,
-          exposure,
-        });
-      }
+      this.#draftBuiltinTools.set(toolId, { ...current, enabled: input.checked });
+    } else if (input.type === "radio" && input.checked && isBuiltinToolExposure(input.value)) {
+      this.#draftBuiltinTools.set(toolId, { ...current, exposure: input.value });
     }
 
     this.#builtinToolsStatusNotice = "";
@@ -1783,16 +1696,7 @@ class ProjectSettings extends HTMLElement {
     if (!this.#isOwner || !this.#detail || this.#savingBuiltinTools) return;
     if (!this.#hasBuiltinToolsDraftChanges()) return;
 
-    const payload: Record<string, BuiltinToolConfig> = {};
-    for (const tool of this.#detail.builtinTools) {
-      const draft = this.#draftBuiltinTools.get(tool.id);
-      if (draft) {
-        payload[tool.id] = {
-          enabled: draft.enabled,
-          exposure: draft.exposure,
-        };
-      }
-    }
+    const payload = Object.fromEntries(this.#draftBuiltinTools);
 
     this.#savingBuiltinTools = true;
     this.#builtinToolsStatusNotice = "正在保存内置工具配置…";
@@ -1872,7 +1776,6 @@ class ProjectSettings extends HTMLElement {
     const detail = this.#detail;
     if (!list || !template || !detail) return;
 
-    const currentUserId = this.#me?.id;
     const nodes = detail.mcpGrants.map((grant) => {
       const fragment = template.content.cloneNode(true) as DocumentFragment;
       const aliasEl = fragment.querySelector<HTMLElement>("[data-mcp-alias]");
@@ -1894,7 +1797,7 @@ class ProjectSettings extends HTMLElement {
       }
       if (revokeBtn) {
         revokeBtn.dataset.grantId = grant.id;
-        revokeBtn.hidden = !this.#isOwner && grant.grantedBy !== currentUserId;
+        revokeBtn.hidden = !this.#isOwner && grant.grantedBy !== detail.viewerId;
       }
       return fragment;
     });
@@ -2407,7 +2310,6 @@ class ProjectSettings extends HTMLElement {
     const detail = this.#detail;
     if (!list || !template || !detail) return;
 
-    const currentUserId = this.#me?.id;
     const nodes = detail.envGrants.map((grant) => {
       const fragment = template.content.cloneNode(true) as DocumentFragment;
       const aliasEl = fragment.querySelector<HTMLElement>("[data-env-alias]");
@@ -2437,7 +2339,7 @@ class ProjectSettings extends HTMLElement {
         detailEl.textContent = parts.join(" · ");
       }
 
-      const canManage = this.#isOwner || grant.grantedBy === currentUserId;
+      const canManage = this.#isOwner || grant.grantedBy === detail.viewerId;
       if (menuBtn) {
         menuBtn.dataset.grantId = grant.id;
         menuBtn.hidden = !canManage;

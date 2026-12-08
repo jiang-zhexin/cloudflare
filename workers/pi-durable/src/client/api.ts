@@ -60,10 +60,7 @@ export type ProjectMember = ProjectDetail["members"][number];
 export type ProjectBoundCredential = ProjectDetail["credentials"][number];
 export type ProjectMcpGrant = ProjectDetail["mcpGrants"][number];
 export type ProjectEnvGrant = ProjectDetail["envGrants"][number];
-export type BuiltinToolCatalogItem = ProjectDetail["builtinTools"][number];
 export type ProjectSettings = ProjectDetail["settings"];
-export type BuiltinToolConfig = ProjectSettings["builtinTools"][BuiltinToolCatalogItem["id"]];
-export type BuiltinToolExposure = BuiltinToolConfig["exposure"];
 export type UserEnvHost = InferResponseType<
   (typeof rpc.api)["env-hosts"]["$get"],
   200

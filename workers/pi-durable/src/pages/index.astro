@@ -6,6 +6,9 @@ import SettingsIcon from "@/assets/icons/settings.svg";
 import "@/client/markdown/prose.css";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
+import { listProviderSummaries } from "@/server/providers.ts";
+
+const providers = listProviderSummaries();
 ---
 
 <Layout title="工作台 · Zhexin Cloud">
@@ -292,7 +295,13 @@ import Layout from "@/layouts/Layout.astro";
             </div>
             <div class="field">
               <label for="cred-provider">模型提供商</label>
-              <select id="cred-provider" name="provider" required></select>
+              <select id="cred-provider" name="provider" required>
+                {providers.map(({ id, name, authTypes }) => (
+                  <option value={id} data-auth-types={authTypes.join(" ")}>
+                    {name}
+                  </option>
+                ))}
+              </select>
             </div>
             <fieldset class="auth-mode-fieldset" data-create-auth-mode-field hidden>
               <legend>认证方式</legend>

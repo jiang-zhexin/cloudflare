@@ -1,9 +1,11 @@
 import { sValidator } from "@hono/standard-validator";
 import { Hono } from "hono";
+import { cache } from "hono/cache";
 import { logger } from "hono/logger";
 import { prettyJSON } from "hono/pretty-json";
 import * as v from "valibot";
 
+import { isBuiltinToolId } from "../shared/builtin-tools.ts";
 import { thinkingLevelSchema } from "../shared/protocol.ts";
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
@@ -54,7 +56,6 @@ import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserEnvHostName from "../sql/update_user_env_host_name.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
-import { BUILTIN_TOOLS_CATALOG, isBuiltinToolId } from "./builtin-tools.ts";
 import { formatCredentialHint } from "./credentials.ts";
 import { generateEnrollmentCode, sha256Hex } from "./env-crypto.ts";
 import type { EnvHostLiveStatus } from "./env-relay.ts";
@@ -361,39 +362,32 @@ if (import.meta.env.DEV) {
   baseApp.use(prettyJSON({ force: true }));
 }
 
-// Public OAuth Client ID Metadata Documents (CIMD) fetched by third-party MCP authorization servers.
-baseApp.get("/mcp/oauth/client.json", (c) => {
-  return c.json(buildCimdDocument(new URL(c.req.url).origin), 200, {
-    "Cache-Control": "public, max-age=3600",
-  });
-});
-
-baseApp.get("/mcp/oauth/:callbackId/client.json", (c) => {
-  const callbackId = c.req.param("callbackId");
-  return c.json(buildCimdDocument(new URL(c.req.url).origin, callbackId), 200, {
-    "Cache-Control": "public, max-age=3600",
-  });
-});
-
-// Verify session via AuthService RPC on every protected /api/* route.
-// With Workers Cache enabled on this Worker, every authenticated API response must
-// explicitly opt out of shared caching via `Cache-Control: private, no-store`.
-baseApp.use("*", async (c, next) => {
-  const cookie = c.req.header("cookie") ?? null;
-  const session = await c.env.AUTH.getSession(cookie);
-  if (session === null) {
-    return c.json({ error: "Unauthorized" }, 401, {
-      "Cache-Control": "private, no-store",
-    });
-  }
-  c.set("auth", session);
-  await next();
-  if (c.res.status !== 101 && !c.res.headers.has("Cache-Control")) {
-    c.header("Cache-Control", "private, no-store");
-  }
-});
+const cimdCache = cache({ cacheName: "pi-public-api", cacheControl: "public, max-age=3600" });
 
 const api = baseApp
+  // OAuth Client ID Metadata Documents (CIMD) fetched by third-party MCP authorization servers.
+  .get("/mcp/oauth/client.json", cimdCache, (c) => {
+    return c.json(buildCimdDocument(new URL(c.req.url).origin), 200);
+  })
+  .get("/mcp/oauth/:callbackId/client.json", cimdCache, (c) => {
+    const callbackId = c.req.param("callbackId");
+    return c.json(buildCimdDocument(new URL(c.req.url).origin, callbackId), 200);
+  })
+  // Authenticated responses must opt out of shared caching when Workers Cache is enabled.
+  .use("*", async (c, next) => {
+    const cookie = c.req.header("cookie") ?? null;
+    const session = await c.env.AUTH.getSession(cookie);
+    if (session === null) {
+      return c.json({ error: "Unauthorized" }, 401, {
+        "Cache-Control": "private, no-store",
+      });
+    }
+    c.set("auth", session);
+    await next();
+    if (c.res.status !== 101 && !c.res.headers.has("Cache-Control")) {
+      c.header("Cache-Control", "private, no-store");
+    }
+  })
   .get("/me", (c) => {
     const { user } = c.get("auth");
     return c.json(
@@ -406,9 +400,7 @@ const api = baseApp
       200,
     );
   })
-  .get("/providers", (c) => {
-    return c.json({ providers: listProviderCatalog() }, 200);
-  })
+  .get("/providers", (c) => c.json({ providers: listProviderCatalog() }, 200))
   // --- User-owned credentials ---
   .get("/credentials", async (c) => {
     const { user } = c.get("auth");
@@ -1100,11 +1092,11 @@ const api = baseApp
     return c.json(
       {
         project: membership,
+        viewerId: user.id,
         members,
         credentials,
         mcpGrants,
         envGrants,
-        builtinTools: BUILTIN_TOOLS_CATALOG,
         settings,
       },
       200,

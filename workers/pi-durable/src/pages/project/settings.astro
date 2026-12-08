@@ -4,6 +4,7 @@ import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
+import { BUILTIN_TOOLS_CATALOG } from "@/shared/builtin-tools.ts";
 import { THINKING_LEVELS } from "@/shared/protocol.ts";
 ---
 
@@ -315,7 +316,66 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
               data-builtin-tools-form
               aria-labelledby="builtin-tools-heading"
             >
-              <ul class="item-list builtin-tool-list" data-builtin-tools-list></ul>
+              <ul class="item-list builtin-tool-list" data-builtin-tools-list>
+                {BUILTIN_TOOLS_CATALOG.map((tool) => {
+                  const enabledId = `builtin-tool-enabled-${tool.id}`;
+                  const exposureName = `builtin-tool-exposure-${tool.id}`;
+                  const directId = `${exposureName}-direct`;
+                  const codemodeId = `${exposureName}-codemode`;
+                  return (
+                    <li class="row item builtin-tool-item" data-tool-id={tool.id}>
+                      <label class="builtin-tool-toggle" for={enabledId}>
+                        <input
+                          id={enabledId}
+                          name={enabledId}
+                          type="checkbox"
+                          class="model-checkbox"
+                          data-builtin-tool-enabled
+                          disabled
+                        />
+                        <span class="builtin-tool-body">
+                          <span class="builtin-tool-head">
+                            <code class="mcp-alias">{tool.name}</code>
+                            <span class="badge" data-builtin-tool-state />
+                          </span>
+                          <span class="builtin-tool-desc">{tool.description}</span>
+                        </span>
+                      </label>
+                      <fieldset class="exposure-group" data-builtin-tool-exposure-group disabled>
+                        <legend class="visually-hidden">{tool.name} 的可见形式</legend>
+                        <div class="exposure-options">
+                          <div class="exposure-option">
+                            <input
+                              id={directId}
+                              name={exposureName}
+                              type="radio"
+                              class="visually-hidden"
+                              value="direct"
+                              data-builtin-tool-exposure-direct
+                            />
+                            <label class="exposure-option-label" for={directId}>
+                              Direct
+                            </label>
+                          </div>
+                          <div class="exposure-option">
+                            <input
+                              id={codemodeId}
+                              name={exposureName}
+                              type="radio"
+                              class="visually-hidden"
+                              value="codemode"
+                              data-builtin-tool-exposure-codemode
+                            />
+                            <label class="exposure-option-label" for={codemodeId}>
+                              Codemode
+                            </label>
+                          </div>
+                        </div>
+                      </fieldset>
+                    </li>
+                  );
+                })}
+              </ul>
               <div class="form-footer builtin-tools-footer">
                 <span class="inline-status" data-builtin-tools-status role="status"></span>
                 <div class="form-footer-actions">
@@ -328,51 +388,6 @@ import { THINKING_LEVELS } from "@/shared/protocol.ts";
                 </div>
               </div>
             </form>
-
-            <template data-builtin-tool-template>
-              <li class="row item builtin-tool-item">
-                <label class="builtin-tool-toggle" data-builtin-tool-label>
-                  <input type="checkbox" class="model-checkbox" data-builtin-tool-enabled />
-                  <span class="builtin-tool-body">
-                    <span class="builtin-tool-head">
-                      <code class="mcp-alias" data-builtin-tool-name></code>
-                      <span class="badge neutral" data-builtin-tool-state></span>
-                    </span>
-                    <span class="builtin-tool-desc" data-builtin-tool-desc></span>
-                  </span>
-                </label>
-                <fieldset class="exposure-group" data-builtin-tool-exposure-group>
-                  <legend class="visually-hidden" data-builtin-tool-exposure-legend></legend>
-                  <div class="exposure-options">
-                    <div class="exposure-option">
-                      <input
-                        type="radio"
-                        class="visually-hidden"
-                        value="direct"
-                        data-builtin-tool-exposure-direct
-                      />
-                      <label class="exposure-option-label" data-builtin-tool-exposure-direct-label>
-                        Direct
-                      </label>
-                    </div>
-                    <div class="exposure-option">
-                      <input
-                        type="radio"
-                        class="visually-hidden"
-                        value="codemode"
-                        data-builtin-tool-exposure-codemode
-                      />
-                      <label
-                        class="exposure-option-label"
-                        data-builtin-tool-exposure-codemode-label
-                      >
-                        Codemode
-                      </label>
-                    </div>
-                  </div>
-                </fieldset>
-              </li>
-            </template>
           </section>
 
           <section class="card" id="mcp">

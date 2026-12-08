@@ -189,10 +189,21 @@ export interface ProviderModelCatalogEntry {
   readonly contextWindow: number;
 }
 
-export interface ProviderCatalogEntry {
+interface ProviderSummary {
   readonly id: string;
   readonly name: string;
   readonly authTypes: readonly ProviderAuthType[];
+}
+
+function summarizeProvider({ id, name }: Pick<Provider, "id" | "name">): ProviderSummary {
+  return { id, name, authTypes: getProviderAuthTypes(id) };
+}
+
+export function listProviderSummaries(): readonly ProviderSummary[] {
+  return providerFactories.map((factory) => summarizeProvider(factory()));
+}
+
+export interface ProviderCatalogEntry extends ProviderSummary {
   readonly models: readonly ProviderModelCatalogEntry[];
 }
 
@@ -200,22 +211,19 @@ let cachedCatalog: readonly ProviderCatalogEntry[] | undefined;
 
 export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
   if (cachedCatalog !== undefined) return cachedCatalog;
-  const models = createModels();
-  for (const factory of providerFactories) {
-    models.setProvider(factory() as Provider);
-  }
-  cachedCatalog = models.getProviders().map((provider) => ({
-    id: provider.id,
-    name: provider.name,
-    authTypes: getProviderAuthTypes(provider.id),
-    models: provider.getModels().map((model) => ({
-      id: model.id,
-      name: model.name,
-      reasoning: model.reasoning,
-      thinkingLevels: getSupportedThinkingLevels(model),
-      supportsImages: model.input.includes("image"),
-      contextWindow: model.contextWindow,
-    })),
-  }));
+  cachedCatalog = providerFactories.map((factory) => {
+    const provider = factory() as Provider;
+    return {
+      ...summarizeProvider(provider),
+      models: provider.getModels().map((model) => ({
+        id: model.id,
+        name: model.name,
+        reasoning: model.reasoning,
+        thinkingLevels: getSupportedThinkingLevels(model),
+        supportsImages: model.input.includes("image"),
+        contextWindow: model.contextWindow,
+      })),
+    };
+  });
   return cachedCatalog;
 }

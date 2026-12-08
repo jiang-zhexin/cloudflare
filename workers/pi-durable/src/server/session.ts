@@ -41,6 +41,12 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  isBuiltinToolExposure,
+  isBuiltinToolId,
+  type BuiltinToolConfig,
+  type BuiltinToolId,
+} from "../shared/builtin-tools.ts";
+import {
   DEFAULT_INITIAL_WINDOW_ENTRIES,
   InvalidClientCommand,
   isThinkingLevel,
@@ -60,12 +66,8 @@ import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
 import {
   buildProjectBuiltinExtensions,
-  isBuiltinToolExposure,
-  isBuiltinToolId,
   normalizeBuiltinToolOverrides,
   resolveAllBuiltinToolSettings,
-  type BuiltinToolConfig,
-  type BuiltinToolId,
 } from "./builtin-tools.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore } from "./credentials.ts";
