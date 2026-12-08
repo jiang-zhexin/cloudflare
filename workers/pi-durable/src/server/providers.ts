@@ -30,6 +30,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import {
   createModels,
+  createProvider,
   getModelType,
   getSupportedThinkingLevels,
   isModelType,
@@ -74,6 +75,10 @@ import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiao
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
 
+import { agyApi } from "./agy-api.ts";
+import { agyImagesApi } from "./agy-images.ts";
+import { createWorkersAgyOAuth } from "./agy-oauth.ts";
+import { agyCredential, fetchAgyModels, AGY_IMAGE_API, AGY_PROVIDER_ID } from "./agy.ts";
 import {
   createWorkersGitHubCopilotOAuth,
   createWorkersKimiCodingOAuth,
@@ -81,6 +86,23 @@ import {
   createWorkersXaiOAuth,
 } from "./device-oauth.ts";
 import { createWorkersOpenAIChatGPTOAuth, OPENAI_PROVIDER_ID } from "./openai-chatgpt-oauth.ts";
+
+function workersAgyProvider(fetchImpl?: FetchFunction): Provider {
+  return createProvider({
+    id: AGY_PROVIDER_ID,
+    name: "Antigravity",
+    auth: { oauth: createWorkersAgyOAuth(fetchImpl) },
+    models: [],
+    fetchModels: async ({ credential, signal }) => {
+      if (credential?.type !== "oauth") {
+        throw new Error("Antigravity 凭证缺失，请重新授权。");
+      }
+      return fetchAgyModels(agyCredential(credential), signal, fetchImpl);
+    },
+    images: { [AGY_IMAGE_API]: agyImagesApi },
+    api: agyApi,
+  }) as Provider;
+}
 
 function workersOpenAIProvider(fetchImpl?: FetchFunction): Provider {
   const base = openaiProvider();
@@ -212,7 +234,8 @@ function withDefaultFetch(provider: Provider, fetchImpl: FetchFunction): Provide
 }
 
 export type ProviderAuthType = "api_key" | "oauth";
-export type ProviderOAuthFlow = "openai_callback" | "device_code";
+export type ProviderOAuthFlow = "callback_url" | "device_code";
+export type CallbackOAuthProviderId = "openai" | "agy";
 
 interface ProviderRegistryEntry<TId extends string = string> {
   readonly id: TId;
@@ -234,6 +257,14 @@ const defineProvider = <const TId extends string>(
 ): ProviderRegistryEntry<TId> => entry;
 
 const PROVIDER_REGISTRY = [
+  defineProvider({
+    id: AGY_PROVIDER_ID,
+    factory: workersAgyProvider,
+    authTypes: ["oauth"],
+    oauthFlow: "callback_url",
+    oauthLabel: "Sign in with Google (Antigravity)",
+    cleanFetch: true,
+  }),
   defineProvider({
     id: "ant-ling",
     factory: () => antLingProvider() as Provider,
@@ -336,7 +367,7 @@ const PROVIDER_REGISTRY = [
     id: OPENAI_PROVIDER_ID,
     factory: workersOpenAIProvider,
     authTypes: ["api_key", "oauth"],
-    oauthFlow: "openai_callback",
+    oauthFlow: "callback_url",
     oauthLabel: "Sign in with ChatGPT",
     cleanFetch: true,
   }),
@@ -452,6 +483,13 @@ export const API_KEY_PROVIDER_IDS = PROVIDER_REGISTRY.filter((entry) =>
 export const OAUTH_PROVIDER_IDS = PROVIDER_REGISTRY.filter((entry) =>
   entry.authTypes.includes("oauth"),
 ).map((entry) => entry.id) as unknown as readonly [SupportedProviderId, ...SupportedProviderId[]];
+
+export const CALLBACK_OAUTH_PROVIDER_IDS = PROVIDER_REGISTRY.filter(
+  (entry) => entry.oauthFlow === "callback_url",
+).map((entry) => entry.id) as unknown as readonly [
+  CallbackOAuthProviderId,
+  ...CallbackOAuthProviderId[],
+];
 
 const PROVIDER_REGISTRY_BY_ID = new Map<string, ProviderRegistryEntry>(
   PROVIDER_REGISTRY.map((entry) => [entry.id, entry]),

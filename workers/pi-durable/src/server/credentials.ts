@@ -49,6 +49,8 @@ export function formatCredentialHint(input: {
         return account ? `xAI · ${account}` : "xAI";
       case "radius":
         return account ? `Radius · ${account}` : "Radius";
+      case "agy":
+        return account ? `Antigravity · ${account}` : "Antigravity";
       default:
         return account ? `OAuth · ${account}` : "OAuth";
     }

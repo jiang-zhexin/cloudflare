@@ -40,15 +40,18 @@ export type CreateCredentialInput = InferRequestType<typeof rpc.api.credentials.
 export type UpdateCredentialInput = InferRequestType<
   (typeof rpc.api.credentials)[":credentialId"]["$patch"]
 >["json"];
-export type OpenAIChatGPTAuthStart = InferResponseType<
-  (typeof rpc.api.credentials)["openai"]["chatgpt"]["start"]["$post"],
+export type CallbackOAuthStartInput = InferRequestType<
+  (typeof rpc.api.credentials)["oauth"]["callback"]["start"]["$post"]
+>["json"];
+export type CallbackOAuthStartResult = InferResponseType<
+  (typeof rpc.api.credentials)["oauth"]["callback"]["start"]["$post"],
   200
 >;
-export type OpenAIChatGPTAuthCompleteInput = InferRequestType<
-  (typeof rpc.api.credentials)["openai"]["chatgpt"]["complete"]["$post"]
+export type CallbackOAuthCompleteInput = InferRequestType<
+  (typeof rpc.api.credentials)["oauth"]["callback"]["complete"]["$post"]
 >["json"];
-export type OpenAIChatGPTAuthCompleteResult = InferResponseType<
-  (typeof rpc.api.credentials)["openai"]["chatgpt"]["complete"]["$post"],
+export type CallbackOAuthCompleteResult = InferResponseType<
+  (typeof rpc.api.credentials)["oauth"]["callback"]["complete"]["$post"],
   201
 >;
 export type DeviceOAuthStartInput = InferRequestType<
@@ -171,21 +174,24 @@ export const apiClient = {
     return unwrap(rpc.api.credentials.$post({ json }));
   },
 
-  startOpenAIChatGPTAuth(signal?: AbortSignal): Promise<OpenAIChatGPTAuthStart> {
+  startCallbackOAuth(
+    provider: CallbackOAuthStartInput["provider"],
+    signal?: AbortSignal,
+  ): Promise<CallbackOAuthStartResult> {
     return unwrap(
-      rpc.api.credentials.openai.chatgpt.start.$post(
-        undefined,
+      rpc.api.credentials.oauth.callback.start.$post(
+        { json: { provider } },
         signal ? { init: { signal } } : undefined,
       ),
     );
   },
 
-  completeOpenAIChatGPTAuth(
-    json: OpenAIChatGPTAuthCompleteInput,
+  completeCallbackOAuth(
+    json: CallbackOAuthCompleteInput,
     signal?: AbortSignal,
-  ): Promise<OpenAIChatGPTAuthCompleteResult> {
+  ): Promise<CallbackOAuthCompleteResult> {
     return unwrap(
-      rpc.api.credentials.openai.chatgpt.complete.$post(
+      rpc.api.credentials.oauth.callback.complete.$post(
         { json },
         signal ? { init: { signal } } : undefined,
       ),

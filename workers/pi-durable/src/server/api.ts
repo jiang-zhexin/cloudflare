@@ -1,3 +1,4 @@
+import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { sValidator } from "@hono/standard-validator";
 import { Hono } from "hono";
 import { cache } from "hono/cache";
@@ -61,6 +62,12 @@ import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserEnvHostName from "../sql/update_user_env_host_name.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
+import {
+  AgyOAuthCallbackError,
+  buildAgyAuthorizationStart,
+  exchangeAgyAuthorizationCode,
+  parseAgyCallbackUrl,
+} from "./agy-oauth.ts";
 import { extractOAuthMetaJson, formatCredentialHint } from "./credentials.ts";
 import {
   DEVICE_OAUTH_PROVIDER_IDS,
@@ -103,8 +110,10 @@ import {
 import { isTrustedOrigin } from "./origins.ts";
 import {
   API_KEY_PROVIDER_IDS,
+  CALLBACK_OAUTH_PROVIDER_IDS,
   isSupportedProviderId,
   SUPPORTED_PROVIDER_IDS,
+  type CallbackOAuthProviderId,
 } from "./providers.ts";
 import {
   INTERNAL_PROJECT_ID_HEADER,
@@ -137,7 +146,12 @@ const updateCredentialBody = v.object({
   apiKey: v.optional(apiKeySchema),
 });
 
-const completeOpenAIChatGPTBody = v.object({
+const callbackOAuthStartBody = v.object({
+  provider: v.picklist(CALLBACK_OAUTH_PROVIDER_IDS),
+});
+
+const callbackOAuthCompleteBody = v.object({
+  provider: v.picklist(CALLBACK_OAUTH_PROVIDER_IDS),
   callbackUrl: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4096)),
   name: nameSchema,
 });
@@ -387,6 +401,34 @@ function formatUserCredential(row: {
   };
 }
 
+interface CallbackOAuthStart {
+  readonly authorizationUrl: string;
+  readonly redirectUri: string;
+  readonly state: string;
+  readonly codeVerifier: string;
+  readonly nonce: string;
+  readonly hostId: string;
+  readonly expiresAt: number;
+}
+
+async function startCallbackOAuth(
+  provider: CallbackOAuthProviderId,
+  env: Env,
+  userId: string,
+): Promise<CallbackOAuthStart> {
+  if (provider === OPENAI_PROVIDER_ID) {
+    const existingHost = await getUserOAuthHostId.run(env.DB, {
+      user_id: userId,
+      provider: OPENAI_PROVIDER_ID,
+    });
+    const hostId = existingHost?.oauth_host_id ?? createAgentHostId();
+    return buildOpenAIChatGPTAuthorizationStart(hostId);
+  }
+
+  const started = await buildAgyAuthorizationStart();
+  return { ...started, nonce: "", hostId: "" };
+}
+
 const baseApp = new Hono<AppEnv>().basePath("/api");
 
 if (import.meta.env.DEV) {
@@ -453,65 +495,74 @@ const api = baseApp
     });
     return c.json({ credential: formatUserCredential(created) }, 201);
   })
-  .post("/credentials/openai/chatgpt/start", async (c) => {
-    const { user } = c.get("auth");
-
-    const existingHost = await getUserOAuthHostId.run(c.env.DB, {
-      user_id: user.id,
-      provider: OPENAI_PROVIDER_ID,
-    });
-    const hostId = existingHost?.oauth_host_id ?? createAgentHostId();
-
-    const now = Date.now();
-    await deleteExpiredOAuthPendingFlows.run(c.env.DB, {
-      user_id: user.id,
-      now,
-    });
-
-    const started = await buildOpenAIChatGPTAuthorizationStart(hostId);
-    await createOAuthPendingFlow.run(c.env.DB, {
-      state: started.state,
-      user_id: user.id,
-      provider: OPENAI_PROVIDER_ID,
-      credential_id: null,
-      host_id: started.hostId,
-      code_verifier: started.codeVerifier,
-      nonce: started.nonce,
-      redirect_uri: started.redirectUri,
-      expires_at: started.expiresAt,
-      created_at: now,
-    });
-
-    return c.json(
-      {
-        authorizationUrl: started.authorizationUrl,
-        redirectUri: started.redirectUri,
-        expiresAt: started.expiresAt,
-      },
-      200,
-    );
-  })
   .post(
-    "/credentials/openai/chatgpt/complete",
-    sValidator("json", completeOpenAIChatGPTBody),
+    "/credentials/oauth/callback/start",
+    sValidator("json", callbackOAuthStartBody),
     async (c) => {
       const { user } = c.get("auth");
-      const { callbackUrl, name } = c.req.valid("json");
+      const { provider } = c.req.valid("json");
 
-      let parsed;
+      const now = Date.now();
+      await deleteExpiredOAuthPendingFlows.run(c.env.DB, {
+        user_id: user.id,
+        now,
+      });
+
+      const started = await startCallbackOAuth(provider, c.env, user.id);
+      await createOAuthPendingFlow.run(c.env.DB, {
+        state: started.state,
+        user_id: user.id,
+        provider,
+        credential_id: null,
+        host_id: started.hostId,
+        code_verifier: started.codeVerifier,
+        nonce: started.nonce,
+        redirect_uri: started.redirectUri,
+        expires_at: started.expiresAt,
+        created_at: now,
+      });
+
+      return c.json(
+        {
+          authorizationUrl: started.authorizationUrl,
+          redirectUri: started.redirectUri,
+          expiresAt: started.expiresAt,
+        },
+        200,
+      );
+    },
+  )
+  .post(
+    "/credentials/oauth/callback/complete",
+    sValidator("json", callbackOAuthCompleteBody),
+    async (c) => {
+      const { user } = c.get("auth");
+      const { provider, callbackUrl, name } = c.req.valid("json");
+
+      let openaiCallback: ReturnType<typeof parseOpenAIChatGPTCallbackUrl> | null = null;
+      let code: string;
+      let state: string;
       try {
-        parsed = parseOpenAIChatGPTCallbackUrl(callbackUrl);
+        if (provider === OPENAI_PROVIDER_ID) {
+          openaiCallback = parseOpenAIChatGPTCallbackUrl(callbackUrl);
+          code = openaiCallback.code;
+          state = openaiCallback.state;
+        } else {
+          const parsed = parseAgyCallbackUrl(callbackUrl);
+          code = parsed.code;
+          state = parsed.state;
+        }
       } catch (error) {
-        if (error instanceof OpenAIChatGPTCallbackError) {
+        if (error instanceof OpenAIChatGPTCallbackError || error instanceof AgyOAuthCallbackError) {
           return c.json({ error: error.message }, 400);
         }
         throw error;
       }
 
       const pending = await consumeOAuthPendingFlow.run(c.env.DB, {
-        state: parsed.state,
+        state,
         user_id: user.id,
-        provider: OPENAI_PROVIDER_ID,
+        provider,
       });
       if (pending === null) {
         return c.json({ error: "授权状态无效或已被使用，请重新打开弹窗发起授权。" }, 400);
@@ -522,27 +573,35 @@ const api = baseApp
         return c.json({ error: "授权链接已过期，请重新打开弹窗发起授权。" }, 400);
       }
 
-      let oauthCredential;
+      let credential: OAuthCredential;
+      let oauthClientId: string | null = null;
+      let oauthHostId: string | null = null;
       try {
-        oauthCredential = await exchangeOpenAIChatGPTAuthorizationCode({
-          code: parsed.code,
-          codeVerifier: pending.code_verifier,
-          clientId: parsed.clientId,
-          redirectUri: pending.redirect_uri,
-          expectedNonce: pending.nonce,
-          signal: AbortSignal.timeout(15_000),
-        });
+        if (openaiCallback !== null) {
+          credential = await exchangeOpenAIChatGPTAuthorizationCode({
+            code: openaiCallback.code,
+            codeVerifier: pending.code_verifier,
+            clientId: openaiCallback.clientId,
+            redirectUri: pending.redirect_uri,
+            expectedNonce: pending.nonce,
+            signal: AbortSignal.timeout(15_000),
+          });
+          oauthClientId = typeof credential.clientId === "string" ? credential.clientId : null;
+          oauthHostId = pending.host_id;
+        } else {
+          credential = await exchangeAgyAuthorizationCode({
+            code,
+            codeVerifier: pending.code_verifier,
+            redirectUri: pending.redirect_uri,
+            signal: AbortSignal.timeout(45_000),
+          });
+        }
       } catch (error) {
-        if (error instanceof OpenAIChatGPTCallbackError) {
+        if (error instanceof OpenAIChatGPTCallbackError || error instanceof AgyOAuthCallbackError) {
           return c.json({ error: error.message }, 400);
         }
         return c.json(
-          {
-            error:
-              error instanceof Error
-                ? error.message
-                : "Failed to complete Sign in with ChatGPT token exchange",
-          },
+          { error: error instanceof Error ? error.message : "完成 OAuth 授权失败，请稍后重试。" },
           502,
         );
       }
@@ -551,14 +610,14 @@ const api = baseApp
         id: crypto.randomUUID(),
         user_id: user.id,
         name,
-        provider: OPENAI_PROVIDER_ID,
-        oauth_access: oauthCredential.access,
-        oauth_refresh: oauthCredential.refresh,
-        oauth_expires: oauthCredential.expires,
-        oauth_client_id: oauthCredential.clientId,
-        oauth_host_id: pending.host_id,
-        oauth_account_id: oauthCredential.accountId ?? null,
-        oauth_meta_json: null,
+        provider,
+        oauth_access: credential.access,
+        oauth_refresh: credential.refresh,
+        oauth_expires: credential.expires,
+        oauth_client_id: oauthClientId,
+        oauth_host_id: oauthHostId,
+        oauth_account_id: typeof credential.accountId === "string" ? credential.accountId : null,
+        oauth_meta_json: extractOAuthMetaJson(credential),
         created_at: now,
         updated_at: now,
       });

@@ -2,6 +2,8 @@ import {
   apiClient,
   ApiError,
   UnauthorizedError,
+  type CallbackOAuthCompleteInput,
+  type CallbackOAuthStartInput,
   type CreateCredentialInput,
   type DeviceOAuthStartInput,
   type ProjectListItem,
@@ -324,6 +326,9 @@ class WorkspaceHome extends HTMLElement {
   get #createOAuthStatus() {
     return this.querySelector<HTMLElement>("[data-create-oauth-status]");
   }
+  get #createOAuthDescription() {
+    return this.querySelector<HTMLElement>("[data-create-oauth-description]");
+  }
   get #createOAuthCallbackInput() {
     return this.querySelector<HTMLInputElement>("#create-oauth-callback");
   }
@@ -362,6 +367,8 @@ class WorkspaceHome extends HTMLElement {
       "change",
       () => {
         this.#abortOAuthFlow();
+        this.#createOAuthReady = false;
+        this.#resetCreateOAuthPanel();
         if (this.#createOAuthRadio) this.#createOAuthRadio.checked = true;
         this.#syncCreateCredentialMode();
       },
@@ -847,10 +854,39 @@ class WorkspaceHome extends HTMLElement {
     return this.#selectedProviderOption()?.dataset.authTypes?.split(" ").filter(Boolean) ?? [];
   }
 
-  #selectedOAuthFlow(): "openai_callback" | "device_code" | null {
+  #selectedOAuthFlow(): "callback_url" | "device_code" | null {
     const flow = this.#selectedProviderOption()?.dataset.oauthFlow;
-    if (flow === "openai_callback" || flow === "device_code") return flow;
+    if (flow === "callback_url" || flow === "device_code") return flow;
     return null;
+  }
+
+  #callbackOAuthProviderId(): CallbackOAuthStartInput["provider"] | undefined {
+    if (this.#selectedOAuthFlow() !== "callback_url") return undefined;
+    return this.#selectedProviderOption()?.value as CallbackOAuthStartInput["provider"];
+  }
+
+  #callbackOAuthCopy(providerId: string): {
+    readonly action: string;
+    readonly description: string;
+    readonly status: string;
+    readonly placeholder: string;
+  } {
+    switch (providerId) {
+      case "agy":
+        return {
+          action: "使用 Google 账号授权 ↗",
+          description: "使用 Google 账号授权 Antigravity。",
+          status: "点击上方按钮完成 Google 授权后，请复制地址栏中的完整 URL 粘贴到下方。",
+          placeholder: "http://127.0.0.1:34115/?code=...",
+        };
+      default:
+        return {
+          action: "Continue with ChatGPT ↗",
+          description: "使用 ChatGPT Plus / Pro 订阅账号授权。",
+          status: "点击上方按钮完成 ChatGPT 授权后，请复制地址栏中的完整 URL 粘贴到下方。",
+          placeholder: "http://127.0.0.1:1455/auth/callback?code=...",
+        };
+    }
   }
 
   #isCreateOAuthSelected(authTypes = this.#selectedAuthTypes()): boolean {
@@ -903,8 +939,9 @@ class WorkspaceHome extends HTMLElement {
 
     const isOAuth = this.#isCreateOAuthSelected(authTypes);
     const oauthFlow = isOAuth ? this.#selectedOAuthFlow() : null;
-    const isCallbackFlow = oauthFlow === "openai_callback";
+    const isCallbackFlow = oauthFlow === "callback_url";
     const isDeviceFlow = oauthFlow === "device_code";
+    const callbackProvider = isCallbackFlow ? this.#callbackOAuthProviderId() : undefined;
 
     if (this.#createApiKeyField) this.#createApiKeyField.hidden = isOAuth;
     if (this.#createApiKeyInput) {
@@ -922,6 +959,16 @@ class WorkspaceHome extends HTMLElement {
     if (this.#createDeviceEnterpriseField) {
       this.#createDeviceEnterpriseField.hidden = !(isDeviceFlow && providerId === "github-copilot");
     }
+    if (callbackProvider !== undefined) {
+      const copy = this.#callbackOAuthCopy(callbackProvider);
+      if (this.#createOAuthDescription) {
+        this.#createOAuthDescription.textContent = copy.description;
+      }
+      if (this.#createOAuthLink) this.#createOAuthLink.textContent = copy.action;
+      if (this.#createOAuthCallbackInput) {
+        this.#createOAuthCallbackInput.placeholder = copy.placeholder;
+      }
+    }
 
     if (!isCallbackFlow) {
       this.#createOAuthReady = false;
@@ -932,8 +979,12 @@ class WorkspaceHome extends HTMLElement {
     } else if (isCallbackFlow) {
       this.#stopDeviceOAuthPolling();
       if (this.#createDeviceOAuthPanel) this.#createDeviceOAuthPanel.hidden = true;
-      if (this.#createCredentialDialog?.matches(":popover-open") && !this.#createOAuthReady) {
-        void this.#startChatGPTOAuthFlow();
+      if (
+        callbackProvider !== undefined &&
+        this.#createCredentialDialog?.matches(":popover-open") &&
+        !this.#createOAuthReady
+      ) {
+        void this.#startCallbackOAuthFlow(callbackProvider);
       }
     } else if (isDeviceFlow) {
       this.#abortOAuthFlow();
@@ -954,11 +1005,12 @@ class WorkspaceHome extends HTMLElement {
     }
   }
 
-  async #startChatGPTOAuthFlow() {
+  async #startCallbackOAuthFlow(providerId: CallbackOAuthStartInput["provider"]) {
     this.#abortOAuthFlow();
     const flowController = new AbortController();
     this.#oauthAbort = flowController;
     const { signal } = flowController;
+    const copy = this.#callbackOAuthCopy(providerId);
 
     if (this.#createCredentialError) {
       this.#createCredentialError.hidden = true;
@@ -973,7 +1025,7 @@ class WorkspaceHome extends HTMLElement {
     }
 
     try {
-      const started = await apiClient.startOpenAIChatGPTAuth(signal);
+      const started = await apiClient.startCallbackOAuth(providerId, signal);
       if (signal.aborted) return;
 
       if (this.#createOAuthLink) {
@@ -981,7 +1033,7 @@ class WorkspaceHome extends HTMLElement {
         this.#createOAuthLink.hidden = false;
       }
       if (this.#createOAuthStatus) {
-        this.#createOAuthStatus.textContent = `点击上方按钮完成 ChatGPT 授权后，请复制地址栏中的完整 URL 粘贴到下方。`;
+        this.#createOAuthStatus.textContent = copy.status;
       }
       this.#createOAuthReady = true;
     } catch (error) {
@@ -997,7 +1049,7 @@ class WorkspaceHome extends HTMLElement {
         this.#createCredentialError.textContent =
           error instanceof ApiError || error instanceof Error
             ? error.message
-            : "生成 ChatGPT 授权链接失败，请重试。";
+            : "生成授权链接失败，请重试。";
         this.#createCredentialError.hidden = false;
       }
     }
@@ -1396,7 +1448,8 @@ class WorkspaceHome extends HTMLElement {
         button.textContent = "正在验证授权…";
       }
       try {
-        const { credential } = await apiClient.completeOpenAIChatGPTAuth({
+        const { credential } = await apiClient.completeCallbackOAuth({
+          provider: provider as CallbackOAuthCompleteInput["provider"],
           callbackUrl,
           name,
         });
@@ -1409,7 +1462,7 @@ class WorkspaceHome extends HTMLElement {
         if (error instanceof UnauthorizedError) return;
         if (this.#createCredentialError) {
           this.#createCredentialError.textContent =
-            error instanceof ApiError ? error.message : "完成 ChatGPT 授权失败，请重试。";
+            error instanceof ApiError ? error.message : "完成授权失败，请重试。";
           this.#createCredentialError.hidden = false;
         }
       } finally {
