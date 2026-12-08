@@ -249,6 +249,9 @@ class WorkspaceHome extends HTMLElement {
   get #providerSelect() {
     return this.querySelector("#cred-provider") as HTMLSelectElement | null;
   }
+  get #createNameInput() {
+    return this.querySelector<HTMLInputElement>("#cred-name");
+  }
   get #createAuthModeField() {
     return this.querySelector<HTMLFieldSetElement>("[data-create-auth-mode-field]");
   }
@@ -859,11 +862,11 @@ class WorkspaceHome extends HTMLElement {
   #deviceOAuthHintFor(providerId: string): string {
     switch (providerId) {
       case "github-copilot":
-        return "使用 GitHub Copilot 订阅账号授权，填写备注名称后点击下方按钮获取设备授权码。";
+        return "使用 GitHub Copilot 订阅账号授权，点击下方按钮获取设备授权码。";
       case "kimi-coding":
-        return "使用 Kimi Code 订阅账号授权，填写备注名称后点击下方按钮获取设备授权码。";
+        return "使用 Kimi Code 订阅账号授权，点击下方按钮获取设备授权码。";
       case "xai":
-        return "使用 SuperGrok / X Premium 订阅账号授权，填写备注名称后点击下方按钮获取设备授权码。";
+        return "使用 SuperGrok / X Premium 订阅账号授权，点击下方按钮获取设备授权码。";
       case "radius":
         return "使用 Radius 网关账号授权，授权完成后将自动同步可用模型目录。";
       default:
@@ -874,6 +877,12 @@ class WorkspaceHome extends HTMLElement {
   #syncCreateCredentialMode() {
     const option = this.#selectedProviderOption();
     const providerId = option?.value ?? "";
+    const providerName = option?.label.trim() ?? "";
+    if (this.#createNameInput) {
+      this.#createNameInput.placeholder = providerName
+        ? `留空默认 ${providerName}`
+        : "留空默认使用提供商名称";
+    }
     const authTypes = this.#selectedAuthTypes();
     const supportsBoth = authTypes.includes("api_key") && authTypes.includes("oauth");
     if (this.#createAuthModeField) {
@@ -1104,8 +1113,7 @@ class WorkspaceHome extends HTMLElement {
 
     const runPoll = async () => {
       if (signal.aborted) return;
-      const nameInput = this.#createCredentialForm?.querySelector<HTMLInputElement>("#cred-name");
-      const name = nameInput?.value.trim() || initialName;
+      const name = this.#createNameInput?.value.trim() || initialName;
       try {
         const res = await apiClient.pollDeviceOAuth({ flowId: started.flowId, name }, signal);
         if (signal.aborted) return;
@@ -1358,9 +1366,9 @@ class WorkspaceHome extends HTMLElement {
     if (!form) return;
 
     const formData = new FormData(form);
-    const name = String(formData.get("name") ?? "").trim();
     const provider = String(formData.get("provider") ?? "");
-    if (!name || !provider) return;
+    if (!provider) return;
+    const name = String(formData.get("name") ?? "").trim() || this.#providerName(provider);
 
     const button = this.#createCredSubmit;
     if (this.#createCredentialError) {

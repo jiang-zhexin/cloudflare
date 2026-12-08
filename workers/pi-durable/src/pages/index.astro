@@ -283,14 +283,13 @@ const providers = listProviderSummaries();
           </h1>
           <form class="dialog-form" data-create-credential-form>
             <div class="field">
-              <label for="cred-name">备注名称</label>
+              <label for="cred-name">凭证名称</label>
               <input
                 id="cred-name"
                 name="name"
                 type="text"
-                placeholder="例如：个人 OpenAI"
+                placeholder="留空默认使用提供商名称"
                 maxlength="100"
-                required
               />
             </div>
             <div class="field">
