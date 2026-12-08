@@ -92,7 +92,6 @@ import { isTrustedOrigin } from "./origins.ts";
 import {
   API_KEY_PROVIDER_IDS,
   isSupportedProviderId,
-  listProviderCatalog,
   SUPPORTED_PROVIDER_IDS,
 } from "./providers.ts";
 import {
@@ -166,7 +165,7 @@ const builtinToolsPatchSchema = v.pipe(
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
   defaultThinkingLevel: v.optional(v.nullable(thinkingLevelSchema)),
-  enabledModels: v.optional(v.nullable(v.pipe(v.array(scopedModelRefSchema), v.maxLength(2000)))),
+  enabledModels: v.optional(v.nullable(v.pipe(v.array(scopedModelRefSchema), v.maxLength(5000)))),
   builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),
   defaultEnvGrantId: v.optional(v.nullable(v.pipe(v.string(), v.trim(), v.maxLength(128)))),
 });
@@ -195,6 +194,10 @@ const ENV_ENROLLMENT_CODE_TTL_MS = 10 * 60 * 1000;
 
 const bindCredentialBody = v.object({
   credentialId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+});
+
+const projectProvidersQuery = v.object({
+  refresh: v.optional(v.picklist(["1", "true"] as const)),
 });
 
 const addMemberBody = v.object({
@@ -406,7 +409,6 @@ const api = baseApp
       200,
     );
   })
-  .get("/providers", (c) => c.json({ providers: listProviderCatalog() }, 200))
   // --- User-owned credentials ---
   .get("/credentials", async (c) => {
     const { user } = c.get("auth");
@@ -1176,6 +1178,24 @@ const api = baseApp
       );
     }
   })
+  .get("/projects/:projectId/providers", sValidator("query", projectProvidersQuery), async (c) => {
+    const { user } = c.get("auth");
+    const projectId = c.req.param("projectId");
+    const membership = await getProjectMembership.run(c.env.DB, {
+      project_id: projectId,
+      user_id: user.id,
+    });
+    if (membership === null) {
+      return c.json({ error: "Project not found" }, 404);
+    }
+
+    const { refresh } = c.req.valid("query");
+    const providers = await c.env.SESSIONS.getByName(projectId).getProjectProviders(
+      projectId,
+      refresh !== undefined ? { refresh: true } : undefined,
+    );
+    return c.json({ providers }, 200);
+  })
   .put(
     "/projects/:projectId/providers/:providerId",
     sValidator("json", bindCredentialBody),
@@ -1221,7 +1241,7 @@ const api = baseApp
         granted_by: user.id,
         created_at: now,
       });
-      await c.env.SESSIONS.getByName(projectId).initProject(projectId);
+      await c.env.SESSIONS.getByName(projectId).syncProviderCatalog(projectId, providerId);
 
       return c.json(
         {
@@ -1266,6 +1286,7 @@ const api = baseApp
       project_id: projectId,
       provider: providerId,
     });
+    await c.env.SESSIONS.getByName(projectId).resetProviderCatalog(projectId, providerId);
     return c.json({ ok: true as const }, 200);
   })
   .post("/projects/:projectId/mcp-servers", sValidator("json", grantProjectMcpBody), async (c) => {

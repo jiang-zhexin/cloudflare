@@ -29,7 +29,7 @@ export class ApiError extends Error {
 
 export type UserProfile = InferResponseType<typeof rpc.api.me.$get, 200>;
 export type ProviderCatalogItem = InferResponseType<
-  typeof rpc.api.providers.$get,
+  (typeof rpc.api.projects)[":projectId"]["providers"]["$get"],
   200
 >["providers"][number];
 export type UserCredential = InferResponseType<
@@ -130,10 +130,19 @@ export const apiClient = {
     );
   },
 
-  listProviders(
-    signal?: AbortSignal,
-  ): Promise<InferResponseType<typeof rpc.api.providers.$get, 200>> {
-    return unwrap(rpc.api.providers.$get(undefined, signal ? { init: { signal } } : undefined));
+  listProjectProviders(
+    projectId: string,
+    options?: { readonly refresh?: boolean; readonly signal?: AbortSignal },
+  ): Promise<InferResponseType<(typeof rpc.api.projects)[":projectId"]["providers"]["$get"], 200>> {
+    return unwrap(
+      rpc.api.projects[":projectId"].providers.$get(
+        {
+          param: { projectId },
+          query: options?.refresh === true ? { refresh: "1" } : {},
+        },
+        options?.signal ? { init: { signal: options.signal } } : undefined,
+      ),
+    );
   },
 
   listCredentials(

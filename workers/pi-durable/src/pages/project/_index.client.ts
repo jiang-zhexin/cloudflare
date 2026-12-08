@@ -1115,7 +1115,7 @@ class ProjectChat extends HTMLElement {
     try {
       const [detail, providersRes] = await Promise.all([
         apiClient.getProject(this.#projectId, signal),
-        apiClient.listProviders(signal),
+        apiClient.listProjectProviders(this.#projectId, { signal }),
       ]);
       if (signal.aborted) return;
 

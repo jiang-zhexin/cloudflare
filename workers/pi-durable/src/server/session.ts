@@ -74,7 +74,7 @@ import {
   resolveAllBuiltinToolSettings,
 } from "./builtin-tools.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
-import { D1ProjectCredentialStore } from "./credentials.ts";
+import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./credentials.ts";
 import {
   ConversationEnvDoc,
   POWERSHELL_TOOL_EXTENSION_NAME,
@@ -97,8 +97,11 @@ import {
 } from "./media.ts";
 import {
   createProjectModels,
+  createRegisteredProvider,
   createScopedProjectModels,
   isSupportedProviderId,
+  serializeProviderCatalogEntry,
+  type ProviderCatalogEntry,
 } from "./providers.ts";
 import type { LockedEnvPromptContext } from "./remote-context.ts";
 import type { createScheduleRuntimeExtension } from "./schedule.ts";
@@ -124,6 +127,7 @@ const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
+const DYNAMIC_CATALOG_TTL_MS = 15 * 60 * 1000;
 
 type ConversationCommandReceipt = {
   command: "prompt.submit" | "conversation.fork";
@@ -375,7 +379,14 @@ function hasCompactableRange(view: ContextView, keepRecentTokens: number): boole
 
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
+  #credentials!: D1ProjectCredentialStore;
+  #modelsStore!: D1ProjectModelsStore;
   #models!: MutableModels;
+  readonly #dynamicCatalogState = new Map<
+    string,
+    { readonly credentialId: string; readonly syncedAt: number | null }
+  >();
+  readonly #providerSyncQueue = new KeyedSerialQueue<string>();
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
   #mcpClients!: McpClientManager;
@@ -478,8 +489,15 @@ export class Session extends DurableObject<Env> {
     this.#projectId = projectId;
     this.#conversationMeta = conversationMeta ?? {};
 
-    const credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
-    this.#models = createProjectModels(credentials, this.#cleanFetch);
+    this.#credentials = new D1ProjectCredentialStore(this.env.DB, () => this.#projectId);
+    this.#modelsStore = new D1ProjectModelsStore(this.env.DB, () => this.#projectId);
+    this.#models = createProjectModels(this.#credentials, {
+      modelsStore: this.#modelsStore,
+      fetchImpl: this.#cleanFetch,
+    });
+    if (this.#projectId !== undefined) {
+      await this.#restoreDynamicCatalogsFromCache();
+    }
 
     let settingsChanged = false;
     let cleanedEnabledModels = settings?.enabledModels;
@@ -657,7 +675,107 @@ export class Session extends DurableObject<Env> {
     if (this.#projectId === projectId) return;
     await this.ctx.storage.put(PROJECT_ID_STORAGE_KEY, projectId);
     this.#projectId = projectId;
-    await this.#syncMcpExtensions();
+    await Promise.all([this.#restoreDynamicCatalogsFromCache(), this.#syncMcpExtensions()]);
+  }
+
+  async #restoreDynamicCatalogsFromCache(): Promise<void> {
+    if (this.#projectId === undefined) return;
+    const dynamicIds = this.#models
+      .getProviders()
+      .filter((provider) => provider.refreshModels !== undefined)
+      .map((provider) => provider.id);
+    if (dynamicIds.length === 0) return;
+
+    try {
+      await this.#models.refresh({ providers: dynamicIds, allowNetwork: false });
+      await Promise.all(
+        dynamicIds.map(async (providerId) => {
+          const meta = await this.#modelsStore.getCacheMeta(providerId);
+          if (meta === undefined) {
+            this.#dynamicCatalogState.delete(providerId);
+          } else {
+            this.#dynamicCatalogState.set(providerId, meta);
+          }
+        }),
+      );
+    } catch (error) {
+      reportError("Failed to restore dynamic provider catalogs from cache", error, {
+        projectId: this.#projectId,
+      });
+    }
+  }
+
+  #resetDynamicProviderInMemory(providerId: string): void {
+    const fresh = createRegisteredProvider(providerId, this.#cleanFetch);
+    if (fresh !== undefined) {
+      this.#models.setProvider(fresh);
+    }
+    this.#dynamicCatalogState.delete(providerId);
+  }
+
+  #syncDynamicProvider(
+    providerId: string,
+    options?: { readonly forceNetwork?: boolean },
+  ): Promise<void> {
+    return this.#providerSyncQueue.run(providerId, async () => {
+      const provider = this.#models.getProvider(providerId);
+      if (provider?.refreshModels === undefined) return;
+
+      const meta = await this.#modelsStore.getCacheMeta(providerId);
+      if (meta === undefined) {
+        this.#resetDynamicProviderInMemory(providerId);
+        return;
+      }
+
+      const prev = this.#dynamicCatalogState.get(providerId);
+      const credentialChanged = prev !== undefined && prev.credentialId !== meta.credentialId;
+      const cacheOutOfSync =
+        prev === undefined || credentialChanged || prev.syncedAt !== meta.syncedAt;
+      const isStale =
+        meta.syncedAt === null || Date.now() - meta.syncedAt >= DYNAMIC_CATALOG_TTL_MS;
+      const shouldFetchNetwork = options?.forceNetwork === true || isStale;
+
+      if (credentialChanged && meta.syncedAt === null) {
+        this.#resetDynamicProviderInMemory(providerId);
+      }
+
+      if (shouldFetchNetwork) {
+        try {
+          const result = await this.#models.refresh({
+            providers: [providerId],
+            allowNetwork: true,
+          });
+          for (const [failedProviderId, error] of result.errors) {
+            reportError("Dynamic provider catalog refresh failed", error, {
+              projectId: this.#projectId,
+              providerId: failedProviderId,
+            });
+          }
+        } catch (error) {
+          reportError("Dynamic provider catalog refresh threw", error, {
+            projectId: this.#projectId,
+            providerId,
+          });
+        }
+        const latestMeta = await this.#modelsStore.getCacheMeta(providerId);
+        if (latestMeta !== undefined) {
+          this.#dynamicCatalogState.set(providerId, latestMeta);
+        }
+        return;
+      }
+
+      if (cacheOutOfSync) {
+        try {
+          await this.#models.refresh({ providers: [providerId], allowNetwork: false });
+          this.#dynamicCatalogState.set(providerId, meta);
+        } catch (error) {
+          reportError("Failed to reload dynamic provider catalog from cache", error, {
+            projectId: this.#projectId,
+            providerId,
+          });
+        }
+      }
+    });
   }
 
   #syncBuiltinExtensions(): void {
@@ -720,6 +838,45 @@ export class Session extends DurableObject<Env> {
 
   async initProject(projectId: string): Promise<void> {
     await this.#ensureProjectId(projectId);
+  }
+
+  async getProjectProviders(
+    projectId: string,
+    options?: { readonly refresh?: boolean },
+  ): Promise<readonly ProviderCatalogEntry[]> {
+    await this.#ensureProjectId(projectId);
+    const bound = await this.#credentials.list();
+    const boundIds = [...new Set(bound.map((item) => item.providerId))];
+    await Promise.all(
+      boundIds.map((providerId) =>
+        this.#syncDynamicProvider(
+          providerId,
+          options?.refresh === true ? { forceNetwork: true } : undefined,
+        ),
+      ),
+    );
+    const entries: ProviderCatalogEntry[] = [];
+    for (const providerId of boundIds) {
+      const provider = this.#models.getProvider(providerId);
+      if (provider === undefined) continue;
+      entries.push(serializeProviderCatalogEntry(provider));
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+    return entries;
+  }
+
+  async syncProviderCatalog(projectId: string, providerId: string): Promise<void> {
+    await this.#ensureProjectId(projectId);
+    await this.#syncDynamicProvider(providerId);
+  }
+
+  async resetProviderCatalog(projectId: string, providerId: string): Promise<void> {
+    await this.#ensureProjectId(projectId);
+    await this.#providerSyncQueue.run(providerId, async () => {
+      const provider = this.#models.getProvider(providerId);
+      if (provider?.refreshModels === undefined) return;
+      this.#resetDynamicProviderInMemory(providerId);
+    });
   }
 
   async syncMcpTools(projectId: string): Promise<void> {
@@ -828,6 +985,25 @@ export class Session extends DurableObject<Env> {
     patch: ProjectSettingsPatch,
   ): Promise<ProjectSettingsSnapshot> {
     await this.#ensureProjectId(projectId);
+
+    const dynamicProvidersToSync = new Set<string>();
+    if (patch.defaultModel !== undefined && patch.defaultModel !== null) {
+      if (this.#models.getProvider(patch.defaultModel.provider)?.refreshModels !== undefined) {
+        dynamicProvidersToSync.add(patch.defaultModel.provider);
+      }
+    }
+    if (Array.isArray(patch.enabledModels)) {
+      for (const item of patch.enabledModels) {
+        if (this.#models.getProvider(item.provider)?.refreshModels !== undefined) {
+          dynamicProvidersToSync.add(item.provider);
+        }
+      }
+    }
+    if (dynamicProvidersToSync.size > 0) {
+      await Promise.all(
+        Array.from(dynamicProvidersToSync, (providerId) => this.#syncDynamicProvider(providerId)),
+      );
+    }
 
     let nextEnabledModels = this.#settings.enabledModels;
     if (patch.enabledModels !== undefined) {

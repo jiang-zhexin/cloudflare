@@ -4,8 +4,11 @@ import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
+import { listProviderSummaries } from "@/server/providers.ts";
 import { BUILTIN_TOOLS_CATALOG } from "@/shared/builtin-tools.ts";
 import { THINKING_LEVELS } from "@/shared/protocol.ts";
+
+const providerSummaries = listProviderSummaries().map(({ id, name }) => ({ id, name }));
 
 const CODEMODE_MODEL_SECTIONS = [
   {
@@ -51,6 +54,12 @@ const CODEMODE_MODEL_SECTIONS = [
       </p>
 
       <project-settings class="workspace" hidden>
+        <script
+          type="application/json"
+          data-provider-summaries
+          is:inline
+          set:html={JSON.stringify(providerSummaries)}
+        />
         <nav aria-label="项目设置目录">
           <a class="nav-back" data-back-chat href="/">
             <ArrowLeftIcon width={14} height={14} aria-hidden="true" />
@@ -157,7 +166,7 @@ const CODEMODE_MODEL_SECTIONS = [
             </form>
 
             <p class="section-status" data-models-empty-state hidden>
-              暂未授权任何模型凭证，请先在下方
+              <span data-models-empty-lead>暂未授权任何模型凭证，请先在下方</span>
               <a class="text-link" href="#credentials">
                 凭证授权
               </a>

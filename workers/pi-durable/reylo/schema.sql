@@ -27,6 +27,8 @@ create table "user_credential" (
   "oauth_client_id" text,
   "oauth_host_id" text,
   "oauth_account_id" text,
+  "cached_models_json" text,
+  "models_synced_at" integer,
   "created_at" integer not null,
   "updated_at" integer not null
 );

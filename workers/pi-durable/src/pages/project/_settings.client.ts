@@ -87,6 +87,7 @@ class ProjectSettings extends HTMLElement {
   #projectId = "";
   #detail: ProjectDetail | null = null;
   #providers: readonly ProviderCatalogItem[] = [];
+  #providerSummaries: readonly { readonly id: string; readonly name: string }[] = [];
   #userCredentials: UserCredential[] = [];
   #userMcpServers: UserMcpServer[] = [];
   #userEnvHosts: UserEnvHost[] = [];
@@ -727,9 +728,10 @@ class ProjectSettings extends HTMLElement {
 
   async #load(signal: AbortSignal) {
     try {
+      this.#providerSummaries = this.#readCompiledProviderSummaries();
       const [detail, providersRes, credsRes, mcpRes, envHostsRes] = await Promise.all([
         apiClient.getProject(this.#projectId, signal),
-        apiClient.listProviders(signal),
+        apiClient.listProjectProviders(this.#projectId, { signal }),
         apiClient.listCredentials(signal),
         apiClient.listMcpServers(signal),
         apiClient.listEnvHosts(signal),
@@ -994,8 +996,18 @@ class ProjectSettings extends HTMLElement {
     if (refs.panel) refs.panel.hidden = !hasBound;
 
     if (!hasBound) {
+      const hasAnyCredential = (this.#detail?.credentials.length ?? 0) > 0;
+      if (type === "chat" && refs.emptyState) {
+        const lead = refs.emptyState.querySelector<HTMLElement>("[data-models-empty-lead]");
+        if (lead) {
+          lead.textContent = hasAnyCredential
+            ? "当前已授权的凭证暂不提供语言模型，可在下方"
+            : "暂未授权任何模型凭证，请先在下方";
+        }
+      }
       if (refs.scopeBadge) {
-        refs.scopeBadge.textContent = type === "chat" ? "未授权凭证" : "暂无可用";
+        refs.scopeBadge.textContent =
+          type === "chat" && !hasAnyCredential ? "未授权凭证" : "暂无可用";
         refs.scopeBadge.className = "badge neutral scope-badge";
       }
       if (type === "chat") {
@@ -1681,8 +1693,32 @@ class ProjectSettings extends HTMLElement {
     }
   }
 
+  #readCompiledProviderSummaries(): readonly { readonly id: string; readonly name: string }[] {
+    const raw = this.querySelector<HTMLScriptElement>(
+      'script[type="application/json"][data-provider-summaries]',
+    )?.textContent;
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is { readonly id: string; readonly name: string } =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as Record<string, unknown>).id === "string" &&
+          typeof (item as Record<string, unknown>).name === "string",
+      );
+    } catch {
+      return [];
+    }
+  }
+
   #providerName(providerId: string): string {
-    return this.#providers.find((p) => p.id === providerId)?.name ?? providerId;
+    return (
+      this.#providerSummaries.find((p) => p.id === providerId)?.name ??
+      this.#providers.find((p) => p.id === providerId)?.name ??
+      providerId
+    );
   }
 
   #renderBindCredentialOptions() {
@@ -1703,7 +1739,9 @@ class ProjectSettings extends HTMLElement {
 
     const boundIds = new Set((this.#detail?.credentials ?? []).map((item) => item.credentialId));
     const groups: HTMLOptGroupElement[] = [];
-    for (const provider of this.#providers) {
+    const providerList =
+      this.#providerSummaries.length > 0 ? this.#providerSummaries : this.#providers;
+    for (const provider of providerList) {
       const creds = this.#userCredentials.filter((cred) => cred.provider === provider.id);
       if (creds.length === 0) continue;
       const group = document.createElement("optgroup");
@@ -2083,10 +2121,13 @@ class ProjectSettings extends HTMLElement {
         selected.provider,
         selected.id,
       );
+      const { providers } = await apiClient.listProjectProviders(this.#projectId);
+      this.#providers = providers;
       if (this.#detail) {
         const others = this.#detail.credentials.filter((c) => c.provider !== selected.provider);
         this.#detail = { ...this.#detail, credentials: [...others, credential] };
         this.#renderProviderBindings();
+        this.#renderBindCredentialOptions();
         this.#renderScopedModels();
       }
       this.#bindCredDialog?.hidePopover();
@@ -2247,12 +2288,14 @@ class ProjectSettings extends HTMLElement {
         if (this.#credsStatus) this.#credsStatus.textContent = "";
         try {
           await apiClient.unbindProjectCredential(this.#projectId, providerId);
+          this.#providers = this.#providers.filter((p) => p.id !== providerId);
           if (this.#detail) {
             this.#detail = {
               ...this.#detail,
               credentials: this.#detail.credentials.filter((c) => c.provider !== providerId),
             };
             this.#renderProviderBindings();
+            this.#renderBindCredentialOptions();
             this.#renderScopedModels();
           }
         } catch (error) {

@@ -19,6 +19,7 @@ import type {
   ImagesOptions,
   Model,
   Models,
+  ModelsStore,
   ModelThinkingLevel,
   ModelType,
   ModelTypeMap,
@@ -34,11 +35,42 @@ import {
   type MutableModels,
   type Provider,
 } from "@earendil-works/pi-ai/models";
+import { antLingProvider } from "@earendil-works/pi-ai/providers/ant-ling";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { basetenProvider } from "@earendil-works/pi-ai/providers/baseten";
+import { cerebrasProvider } from "@earendil-works/pi-ai/providers/cerebras";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
+import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
+import { huggingfaceProvider } from "@earendil-works/pi-ai/providers/huggingface";
+import { kimiCodingProvider } from "@earendil-works/pi-ai/providers/kimi-coding";
+import { metaProvider } from "@earendil-works/pi-ai/providers/meta";
+import { minimaxProvider } from "@earendil-works/pi-ai/providers/minimax";
+import { minimaxCnProvider } from "@earendil-works/pi-ai/providers/minimax-cn";
+import { mistralProvider } from "@earendil-works/pi-ai/providers/mistral";
+import { moonshotaiProvider } from "@earendil-works/pi-ai/providers/moonshotai";
+import { moonshotaiCnProvider } from "@earendil-works/pi-ai/providers/moonshotai-cn";
+import { nvidiaProvider } from "@earendil-works/pi-ai/providers/nvidia";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { opencodeProvider } from "@earendil-works/pi-ai/providers/opencode";
+import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
+import { qwenTokenPlanProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan";
+import { qwenTokenPlanCnProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan-cn";
+import { qwenTokenPlanIndividualProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan-individual";
+import { qwenTokenPlanIndividualCnProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan-individual-cn";
+import { radiusProvider } from "@earendil-works/pi-ai/providers/radius";
+import { togetherProvider } from "@earendil-works/pi-ai/providers/together";
+import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
+import { vercelAIGatewayProvider } from "@earendil-works/pi-ai/providers/vercel-ai-gateway";
+import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
+import { xiaomiProvider } from "@earendil-works/pi-ai/providers/xiaomi";
+import { xiaomiTokenPlanAmsProvider } from "@earendil-works/pi-ai/providers/xiaomi-token-plan-ams";
+import { xiaomiTokenPlanCnProvider } from "@earendil-works/pi-ai/providers/xiaomi-token-plan-cn";
+import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiaomi-token-plan-sgp";
+import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
+import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
 
 import { createWorkersOpenAIChatGPTOAuth, OPENAI_PROVIDER_ID } from "./openai-chatgpt-oauth.ts";
 
@@ -127,64 +159,267 @@ function withDefaultFetch(provider: Provider, fetchImpl: FetchFunction): Provide
   };
 }
 
-const providerFactories = [
-  workersOpenAIProvider,
-  anthropicProvider,
-  googleProvider,
-  deepseekProvider,
-  openrouterProvider,
+export type ProviderAuthType = "api_key" | "oauth";
+
+interface ProviderRegistryEntry<TId extends string = string> {
+  readonly id: TId;
+  readonly factory: (fetchImpl?: FetchFunction) => Provider;
+  readonly authTypes: readonly ProviderAuthType[];
+  /**
+   * 仅对接入了 Cloudflare 且对 CN 地区存在访问限制的提供商启用 `cleanFetch`：
+   * 在 workerd 中，浏览器事件（WebSocket / fetch / RPC）会让 DO 的 `IoContext` 继承请求来源的地域信息，
+   * 通过 DO `alarm()` 派发出站请求可剥离该地域上下文以绕过 Cloudflare 地区拦截；
+   * 未受影响的提供商直接走 `globalThis.fetch`，避免每次请求额外增加一次 alarm 调度开销。
+   */
+  readonly cleanFetch?: boolean;
+}
+
+const defineProvider = <const TId extends string>(
+  entry: ProviderRegistryEntry<TId>,
+): ProviderRegistryEntry<TId> => entry;
+
+const PROVIDER_REGISTRY = [
+  defineProvider({
+    id: "ant-ling",
+    factory: () => antLingProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "anthropic",
+    factory: () => anthropicProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "baseten",
+    factory: () => basetenProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "cerebras",
+    factory: () => cerebrasProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "deepseek",
+    factory: () => deepseekProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "fireworks",
+    factory: () => fireworksProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "google",
+    factory: () => googleProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "groq",
+    factory: () => groqProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "huggingface",
+    factory: () => huggingfaceProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "kimi-coding",
+    factory: () => kimiCodingProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "meta",
+    factory: () => metaProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "minimax",
+    factory: () => minimaxProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "minimax-cn",
+    factory: () => minimaxCnProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "mistral",
+    factory: () => mistralProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "moonshotai",
+    factory: () => moonshotaiProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "moonshotai-cn",
+    factory: () => moonshotaiCnProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "nvidia",
+    factory: () => nvidiaProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: OPENAI_PROVIDER_ID,
+    factory: workersOpenAIProvider,
+    authTypes: ["api_key", "oauth"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "opencode",
+    factory: () => opencodeProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "opencode-go",
+    factory: () => opencodeGoProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "openrouter",
+    factory: () => openrouterProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "qwen-token-plan",
+    factory: () => qwenTokenPlanProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "qwen-token-plan-cn",
+    factory: () => qwenTokenPlanCnProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "qwen-token-plan-individual",
+    factory: () => qwenTokenPlanIndividualProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "qwen-token-plan-individual-cn",
+    factory: () => qwenTokenPlanIndividualCnProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "radius",
+    factory: () => radiusProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "together",
+    factory: () => togetherProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "typesafe",
+    factory: () => typesafeProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "vercel-ai-gateway",
+    factory: () => vercelAIGatewayProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "xai",
+    factory: () => xaiProvider() as Provider,
+    authTypes: ["api_key"],
+    cleanFetch: true,
+  }),
+  defineProvider({
+    id: "xiaomi",
+    factory: () => xiaomiProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "xiaomi-token-plan-ams",
+    factory: () => xiaomiTokenPlanAmsProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "xiaomi-token-plan-cn",
+    factory: () => xiaomiTokenPlanCnProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "xiaomi-token-plan-sgp",
+    factory: () => xiaomiTokenPlanSgpProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "zai",
+    factory: () => zaiProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
+  defineProvider({
+    id: "zai-coding-cn",
+    factory: () => zaiCodingCnProvider() as Provider,
+    authTypes: ["api_key"],
+  }),
 ] as const;
 
-export const API_KEY_PROVIDER_IDS = [
-  OPENAI_PROVIDER_ID,
-  "anthropic",
-  "google",
-  "deepseek",
-  "openrouter",
-] as const;
+export type SupportedProviderId = (typeof PROVIDER_REGISTRY)[number]["id"];
+
+export const SUPPORTED_PROVIDER_IDS = PROVIDER_REGISTRY.map(
+  (entry) => entry.id,
+) as unknown as readonly [SupportedProviderId, ...SupportedProviderId[]];
+
+export const API_KEY_PROVIDER_IDS = PROVIDER_REGISTRY.filter((entry) =>
+  entry.authTypes.includes("api_key"),
+).map((entry) => entry.id) as unknown as readonly [SupportedProviderId, ...SupportedProviderId[]];
 
 export const OAUTH_PROVIDER_IDS = [OPENAI_PROVIDER_ID] as const;
 
-export const SUPPORTED_PROVIDER_IDS = [
-  OPENAI_PROVIDER_ID,
-  "anthropic",
-  "google",
-  "deepseek",
-  "openrouter",
-] as const;
-
-export type SupportedProviderId = (typeof SUPPORTED_PROVIDER_IDS)[number];
-export type ProviderAuthType = "api_key" | "oauth";
+const PROVIDER_REGISTRY_BY_ID = new Map<string, ProviderRegistryEntry>(
+  PROVIDER_REGISTRY.map((entry) => [entry.id, entry]),
+);
 
 export function isSupportedProviderId(value: string): value is SupportedProviderId {
-  return (SUPPORTED_PROVIDER_IDS as readonly string[]).includes(value);
+  return PROVIDER_REGISTRY_BY_ID.has(value);
 }
 
 export function getProviderAuthTypes(providerId: string): readonly ProviderAuthType[] {
-  const types: ProviderAuthType[] = [];
-  if ((API_KEY_PROVIDER_IDS as readonly string[]).includes(providerId)) {
-    types.push("api_key");
-  }
-  if ((OAUTH_PROVIDER_IDS as readonly string[]).includes(providerId)) {
-    types.push("oauth");
-  }
-  return types;
+  return PROVIDER_REGISTRY_BY_ID.get(providerId)?.authTypes ?? [];
+}
+
+export function createRegisteredProvider(
+  providerId: string,
+  fetchImpl?: FetchFunction,
+): Provider | undefined {
+  const entry = PROVIDER_REGISTRY_BY_ID.get(providerId);
+  if (entry === undefined) return undefined;
+  const scopedFetch = entry.cleanFetch === true ? fetchImpl : undefined;
+  const provider = entry.factory(scopedFetch);
+  return scopedFetch === undefined ? provider : withDefaultFetch(provider, scopedFetch);
 }
 
 export function createProjectModels(
   credentials: CredentialStore,
-  fetchImpl?: FetchFunction,
+  options?: {
+    readonly modelsStore?: ModelsStore;
+    readonly fetchImpl?: FetchFunction;
+  },
 ): MutableModels {
-  const models = createModels({ credentials });
-  const providers: Provider[] = [
-    workersOpenAIProvider(fetchImpl),
-    anthropicProvider() as Provider,
-    googleProvider() as Provider,
-    deepseekProvider() as Provider,
-    openrouterProvider() as Provider,
-  ];
-  for (const provider of providers) {
-    models.setProvider(fetchImpl === undefined ? provider : withDefaultFetch(provider, fetchImpl));
+  const models = createModels({
+    credentials,
+    ...(options?.modelsStore === undefined ? {} : { modelsStore: options.modelsStore }),
+  });
+  for (const entry of PROVIDER_REGISTRY) {
+    const provider = createRegisteredProvider(entry.id, options?.fetchImpl);
+    if (provider !== undefined) {
+      models.setProvider(provider);
+    }
   }
   return models;
 }
@@ -314,24 +549,31 @@ export interface ProviderImageModelCatalogEntry {
   readonly oauthSupported: boolean;
 }
 
-interface ProviderSummary {
+export interface ProviderSummary {
   readonly id: string;
   readonly name: string;
   readonly authTypes: readonly ProviderAuthType[];
+}
+
+export interface ProviderCatalogEntry extends ProviderSummary {
+  readonly dynamic: boolean;
+  readonly models: readonly ProviderModelCatalogEntry[];
+  readonly classifierModels: readonly ProviderClassifierModelCatalogEntry[];
+  readonly imageModels: readonly ProviderImageModelCatalogEntry[];
 }
 
 function summarizeProvider({ id, name }: Pick<Provider, "id" | "name">): ProviderSummary {
   return { id, name, authTypes: getProviderAuthTypes(id) };
 }
 
-export function listProviderSummaries(): readonly ProviderSummary[] {
-  return providerFactories.map((factory) => summarizeProvider(factory()));
-}
+let cachedSummaries: readonly ProviderSummary[] | undefined;
 
-export interface ProviderCatalogEntry extends ProviderSummary {
-  readonly models: readonly ProviderModelCatalogEntry[];
-  readonly classifierModels: readonly ProviderClassifierModelCatalogEntry[];
-  readonly imageModels: readonly ProviderImageModelCatalogEntry[];
+export function listProviderSummaries(): readonly ProviderSummary[] {
+  if (cachedSummaries !== undefined) return cachedSummaries;
+  cachedSummaries = PROVIDER_REGISTRY.map((entry) => summarizeProvider(entry.factory())).sort(
+    (a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }),
+  );
+  return cachedSummaries;
 }
 
 const PROBE_OAUTH_CREDENTIAL: OAuthCredential = {
@@ -341,61 +583,55 @@ const PROBE_OAUTH_CREDENTIAL: OAuthCredential = {
   expires: 0,
 };
 
-let cachedCatalog: readonly ProviderCatalogEntry[] | undefined;
+export function serializeProviderCatalogEntry(provider: Provider): ProviderCatalogEntry {
+  const allModels = provider.getAllModels?.() ?? provider.getModels();
+  const oauthAllowedIds =
+    provider.auth.oauth !== undefined && provider.filterAllModels !== undefined
+      ? new Set(
+          provider
+            .filterAllModels(allModels, PROBE_OAUTH_CREDENTIAL)
+            .map((model) => `${getModelType(model)}\0${model.id}`),
+        )
+      : null;
+  const supportsOAuth = (type: ModelType, id: string): boolean => {
+    if (provider.auth.oauth === undefined) return false;
+    if (oauthAllowedIds === null) return true;
+    return oauthAllowedIds.has(`${type}\0${id}`);
+  };
 
-export function listProviderCatalog(): readonly ProviderCatalogEntry[] {
-  if (cachedCatalog !== undefined) return cachedCatalog;
-  cachedCatalog = providerFactories.map((factory) => {
-    const provider = factory() as Provider;
-    const allModels = provider.getAllModels?.() ?? provider.getModels();
-    const oauthAllowedIds =
-      provider.auth.oauth !== undefined && provider.filterAllModels !== undefined
-        ? new Set(
-            provider
-              .filterAllModels(allModels, PROBE_OAUTH_CREDENTIAL)
-              .map((model) => `${getModelType(model)}\0${model.id}`),
-          )
-        : null;
-    const supportsOAuth = (type: ModelType, id: string): boolean => {
-      if (provider.auth.oauth === undefined) return false;
-      if (oauthAllowedIds === null) return true;
-      return oauthAllowedIds.has(`${type}\0${id}`);
-    };
-
-    const classifierModels: ProviderClassifierModelCatalogEntry[] = [];
-    const imageModels: ProviderImageModelCatalogEntry[] = [];
-    for (const model of allModels) {
-      if (isModelType(model, "classifier")) {
-        classifierModels.push({
-          id: model.id,
-          name: model.name,
-          supportsImages: model.input.includes("image"),
-          contextWindow: model.contextWindow,
-          oauthSupported: supportsOAuth("classifier", model.id),
-        });
-      } else if (isModelType(model, "image")) {
-        imageModels.push({
-          id: model.id,
-          name: model.name,
-          supportsImages: model.input.includes("image"),
-          oauthSupported: supportsOAuth("image", model.id),
-        });
-      }
-    }
-
-    return {
-      ...summarizeProvider(provider),
-      models: provider.getModels().map((model) => ({
+  const classifierModels: ProviderClassifierModelCatalogEntry[] = [];
+  const imageModels: ProviderImageModelCatalogEntry[] = [];
+  for (const model of allModels) {
+    if (isModelType(model, "classifier")) {
+      classifierModels.push({
         id: model.id,
         name: model.name,
-        reasoning: model.reasoning,
-        thinkingLevels: getSupportedThinkingLevels(model),
         supportsImages: model.input.includes("image"),
         contextWindow: model.contextWindow,
-      })),
-      classifierModels,
-      imageModels,
-    };
-  });
-  return cachedCatalog;
+        oauthSupported: supportsOAuth("classifier", model.id),
+      });
+    } else if (isModelType(model, "image")) {
+      imageModels.push({
+        id: model.id,
+        name: model.name,
+        supportsImages: model.input.includes("image"),
+        oauthSupported: supportsOAuth("image", model.id),
+      });
+    }
+  }
+
+  return {
+    ...summarizeProvider(provider),
+    dynamic: provider.refreshModels !== undefined,
+    models: provider.getModels().map((model) => ({
+      id: model.id,
+      name: model.name,
+      reasoning: model.reasoning,
+      thinkingLevels: getSupportedThinkingLevels(model),
+      supportsImages: model.input.includes("image"),
+      contextWindow: model.contextWindow,
+    })),
+    classifierModels,
+    imageModels,
+  };
 }

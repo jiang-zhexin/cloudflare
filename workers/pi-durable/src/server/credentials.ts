@@ -1,14 +1,20 @@
 import type {
+  AnyModel,
   AuthOperationOptions,
   Credential,
   CredentialInfo,
   CredentialStore,
+  ModelsStore,
+  ModelsStoreEntry,
+  ModelsStoreOperationOptions,
   OAuthCredential,
 } from "@earendil-works/pi-ai";
 
 import getProjectProviderCredential from "../sql/get_project_provider_credential.sql";
+import getProjectProviderModelsCache from "../sql/get_project_provider_models_cache.sql";
 import listProjectCredentials from "../sql/list_project_credentials.sql";
 import refreshUserCredentialOAuth from "../sql/refresh_user_credential_oauth.sql";
+import updateUserCredentialModelsCache from "../sql/update_user_credential_models_cache.sql";
 import { KeyedSerialQueue } from "./serial.ts";
 
 export function maskApiKey(apiKey: string): string {
@@ -166,5 +172,114 @@ export class D1ProjectCredentialStore implements CredentialStore {
 
   async delete(): Promise<void> {
     throw new Error("Project credentials are managed through the user credential API");
+  }
+}
+
+export interface ProjectProviderModelsCacheMeta {
+  readonly credentialId: string;
+  readonly syncedAt: number | null;
+}
+
+function parseModelsStoreEntry(raw: string | null): ModelsStoreEntry | undefined {
+  if (raw === null) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.models)) return undefined;
+  return {
+    models: obj.models as readonly AnyModel[],
+    ...(typeof obj.lastModified === "number" ? { lastModified: obj.lastModified } : {}),
+    ...(typeof obj.checkedAt === "number" ? { checkedAt: obj.checkedAt } : {}),
+    ...(typeof obj.etag === "string" ? { etag: obj.etag } : {}),
+  };
+}
+
+/**
+ * pi-ai ModelsStore backed by D1 `user_credential.cached_models_json`.
+ * Persists dynamic provider catalogs (e.g. Radius) per user credential so every
+ * project bound to the same credential shares the cached catalog.
+ */
+export class D1ProjectModelsStore implements ModelsStore {
+  readonly #db: D1Database;
+  readonly #getProjectId: () => string | undefined;
+
+  constructor(db: D1Database, getProjectId: () => string | undefined) {
+    this.#db = db;
+    this.#getProjectId = getProjectId;
+  }
+
+  async getCacheMeta(providerId: string): Promise<ProjectProviderModelsCacheMeta | undefined> {
+    const projectId = this.#getProjectId();
+    if (projectId === undefined) return undefined;
+    const row = await getProjectProviderModelsCache.run(this.#db, {
+      project_id: projectId,
+      provider: providerId,
+    });
+    if (row === null) return undefined;
+    return {
+      credentialId: row.credential_id,
+      syncedAt: row.models_synced_at,
+    };
+  }
+
+  async read(
+    providerId: string,
+    options?: ModelsStoreOperationOptions,
+  ): Promise<ModelsStoreEntry | undefined> {
+    options?.signal?.throwIfAborted();
+    const projectId = this.#getProjectId();
+    if (projectId === undefined) return undefined;
+    const row = await getProjectProviderModelsCache.run(this.#db, {
+      project_id: projectId,
+      provider: providerId,
+    });
+    if (row === null) return undefined;
+    return parseModelsStoreEntry(row.cached_models_json);
+  }
+
+  async write(
+    providerId: string,
+    entry: ModelsStoreEntry,
+    options?: ModelsStoreOperationOptions,
+  ): Promise<void> {
+    options?.signal?.throwIfAborted();
+    const projectId = this.#getProjectId();
+    if (projectId === undefined) return;
+    const row = await getProjectProviderModelsCache.run(this.#db, {
+      project_id: projectId,
+      provider: providerId,
+    });
+    if (row === null) return;
+    const now = Date.now();
+    await updateUserCredentialModelsCache.run(this.#db, {
+      id: row.credential_id,
+      cached_models_json: JSON.stringify(entry),
+      models_synced_at: entry.checkedAt ?? now,
+      updated_at: now,
+    });
+  }
+
+  async delete(providerId: string, options?: ModelsStoreOperationOptions): Promise<void> {
+    options?.signal?.throwIfAborted();
+    const projectId = this.#getProjectId();
+    if (projectId === undefined) return;
+    const row = await getProjectProviderModelsCache.run(this.#db, {
+      project_id: projectId,
+      provider: providerId,
+    });
+    if (row === null) return;
+    await updateUserCredentialModelsCache.run(this.#db, {
+      id: row.credential_id,
+      cached_models_json: null,
+      models_synced_at: null,
+      updated_at: Date.now(),
+    });
   }
 }
