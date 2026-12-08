@@ -2378,9 +2378,7 @@ class ProjectChat extends HTMLElement {
       const nestedSection = details.querySelector<HTMLElement>("[data-tool-nested-section]");
       const nestedList = details.querySelector<HTMLUListElement>("[data-tool-nested-list]");
       const outputSection = details.querySelector<HTMLElement>("[data-tool-output-section]");
-      const outputPre = details.querySelector<HTMLElement>("[data-tool-output-pre]");
       const outputEl = details.querySelector<HTMLElement>("[data-tool-output]");
-      const outputImagesEl = details.querySelector<HTMLElement>("[data-tool-output-images]");
 
       if (nameEl && nameEl.textContent !== call.name) {
         nameEl.textContent = call.name;
@@ -2417,14 +2415,9 @@ class ProjectChat extends HTMLElement {
       }
 
       const outputText = call.output ?? "";
-      const hasOutputImages = (call.images?.length ?? 0) > 0;
       if (outputSection && outputEl) {
-        outputSection.hidden = outputText.length === 0 && !hasOutputImages;
-        if (outputPre) outputPre.hidden = outputText.length === 0;
+        outputSection.hidden = outputText.length === 0;
         if (outputEl.textContent !== outputText) outputEl.textContent = outputText;
-      }
-      if (outputImagesEl) {
-        this.#renderMessageImages(outputImagesEl, call.images, "工具输出图片");
       }
 
       previous = details;
