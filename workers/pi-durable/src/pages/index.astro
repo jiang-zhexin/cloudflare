@@ -501,7 +501,12 @@ const providers = listProviderSummaries();
           <h1 id="mcp-dialog-title" class="dialog-title" data-mcp-dialog-title>
             添加 MCP 服务器
           </h1>
-          <form class="dialog-form mcp-dialog-form" data-mcp-server-form>
+          <form
+            class="dialog-form mcp-dialog-form"
+            method="post"
+            aria-labelledby="mcp-dialog-title"
+            data-mcp-server-form
+          >
             <div class="mcp-dialog-scroll">
               <div class="field">
                 <label for="mcp-name">服务器名称</label>
@@ -510,7 +515,7 @@ const providers = listProviderSummaries();
                   name="name"
                   type="text"
                   placeholder="例如：github、linear、notion"
-                  pattern="[A-Za-z0-9_-]{1,48}"
+                  pattern="[A-Za-z0-9_\-]{1,48}"
                   maxlength="48"
                   autocomplete="off"
                   aria-describedby="mcp-name-hint"
@@ -546,39 +551,76 @@ const providers = listProviderSummaries();
                 />
               </div>
 
-              <details class="mcp-advanced" data-mcp-advanced>
-                <summary>高级选项（请求头、OAuth 与超时）</summary>
-                <div class="mcp-advanced-body">
-                  <div class="mcp-headers-section">
-                    <div class="mcp-headers-head">
-                      <span class="mcp-headers-title">自定义请求头（可选）</span>
-                      <button type="button" data-action="add-mcp-header-row">
-                        + 添加 Header
-                      </button>
-                    </div>
-                    <p class="field-hint" data-mcp-headers-hint>
-                      例如 <code>Authorization: Bearer ...</code> 或 <code>X-API-Key</code>。
-                    </p>
-                    <label class="mcp-clear-headers" data-mcp-clear-headers-wrap hidden>
-                      <input type="checkbox" name="clearHeaders" />
-                      <span>清除已保存的请求头</span>
-                    </label>
-                    <div class="mcp-headers-rows" data-mcp-headers-rows></div>
+              <fieldset class="auth-mode-fieldset">
+                <legend>认证方式</legend>
+                <div class="auth-mode-options three-col mcp-auth-options">
+                  <div class="auth-mode-option">
+                    <input
+                      id="mcp-auth-oauth"
+                      type="radio"
+                      name="authentication"
+                      value="oauth"
+                      checked
+                    />
+                    <label for="mcp-auth-oauth">OAuth（自动）</label>
                   </div>
+                  <div class="auth-mode-option">
+                    <input
+                      id="mcp-auth-authorization"
+                      type="radio"
+                      name="authentication"
+                      value="authorization"
+                    />
+                    <label for="mcp-auth-authorization">Authorization</label>
+                  </div>
+                  <div class="auth-mode-option">
+                    <input
+                      id="mcp-auth-provider"
+                      type="radio"
+                      name="authentication"
+                      value="provider"
+                    />
+                    <label for="mcp-auth-provider">Provider</label>
+                  </div>
+                </div>
+              </fieldset>
 
-                  <div class="mcp-oauth-grid">
-                    <div class="field">
-                      <label for="mcp-timeout">请求超时（秒）</label>
-                      <input
-                        id="mcp-timeout"
-                        name="timeout"
-                        type="number"
-                        min="1"
-                        max="300"
-                        step="1"
-                        placeholder="30"
-                      />
-                    </div>
+              <div class="field" data-mcp-provider-field hidden>
+                <label for="mcp-provider-credential">模型凭证</label>
+                <select
+                  id="mcp-provider-credential"
+                  name="providerCredentialId"
+                  aria-describedby="mcp-provider-hint"
+                  required
+                  disabled
+                ></select>
+                <p id="mcp-provider-hint" class="field-hint">
+                  凭证将发送到 mcp 服务器，请确认你信任它。
+                </p>
+              </div>
+
+              <div class="field" data-mcp-authorization-field hidden>
+                <label for="mcp-authorization-key">Bearer Key</label>
+                <input
+                  id="mcp-authorization-key"
+                  name="authorizationKey"
+                  type="password"
+                  maxlength="4089"
+                  autocomplete="new-password"
+                  aria-describedby="mcp-authorization-hint"
+                  disabled
+                />
+                <p id="mcp-authorization-hint" class="field-hint" data-mcp-authorization-hint></p>
+              </div>
+
+              <div class="field" data-mcp-oauth-section>
+                <p class="field-hint" data-mcp-oauth-hint>
+                  仅在服务器要求时进行 OAuth 授权。
+                </p>
+                <details class="mcp-advanced" data-mcp-oauth-advanced>
+                  <summary>OAuth 高级设置</summary>
+                  <fieldset class="mcp-advanced-body" data-mcp-oauth-settings>
+                    <legend class="visually-hidden">OAuth 高级设置</legend>
                     <div class="field">
                       <label for="mcp-oauth-registration">OAuth 注册方式</label>
                       <select id="mcp-oauth-registration" name="oauthClientRegistration">
@@ -588,60 +630,78 @@ const providers = listProviderSummaries();
                         <option value="cimd">cimd（Metadata 文档）</option>
                       </select>
                     </div>
-                  </div>
 
-                  <div class="field">
-                    <label for="mcp-oauth-scope">OAuth Scope（可选）</label>
-                    <input
-                      id="mcp-oauth-scope"
-                      name="oauthScope"
-                      type="text"
-                      placeholder="留空则使用服务端默认声明的 scope"
-                      maxlength="512"
-                      autocomplete="off"
-                    />
-                  </div>
-
-                  <div class="mcp-oauth-grid">
                     <div class="field">
-                      <label for="mcp-oauth-client-id">OAuth Client ID（可选）</label>
+                      <label for="mcp-oauth-scope">OAuth Scope（可选）</label>
                       <input
-                        id="mcp-oauth-client-id"
-                        name="oauthClientId"
+                        id="mcp-oauth-scope"
+                        name="oauthScope"
                         type="text"
-                        placeholder="预注册应用时填写"
+                        placeholder="留空则使用服务端默认声明的 scope"
                         maxlength="512"
                         autocomplete="off"
                       />
                     </div>
+
+                    <div class="mcp-oauth-grid">
+                      <div class="field">
+                        <label for="mcp-oauth-client-id">OAuth Client ID（可选）</label>
+                        <input
+                          id="mcp-oauth-client-id"
+                          name="oauthClientId"
+                          type="text"
+                          placeholder="预注册应用时填写"
+                          maxlength="512"
+                          autocomplete="off"
+                        />
+                      </div>
+                      <div class="field">
+                        <label for="mcp-oauth-client-secret">OAuth Client Secret（可选）</label>
+                        <input
+                          id="mcp-oauth-client-secret"
+                          name="oauthClientSecret"
+                          type="password"
+                          placeholder="留空保持不变"
+                          maxlength="512"
+                          autocomplete="new-password"
+                        />
+                      </div>
+                    </div>
+
                     <div class="field">
-                      <label for="mcp-oauth-client-secret">OAuth Client Secret（可选）</label>
+                      <label for="mcp-oauth-metadata-url">
+                        Authorization Server Metadata URL（可选）
+                      </label>
                       <input
-                        id="mcp-oauth-client-secret"
-                        name="oauthClientSecret"
-                        type="password"
-                        placeholder="留空保持不变"
-                        maxlength="512"
-                        autocomplete="new-password"
+                        id="mcp-oauth-metadata-url"
+                        name="oauthAuthServerMetadataUrl"
+                        type="url"
+                        placeholder="https://auth.example.com/.well-known/oauth-authorization-server"
+                        maxlength="2048"
+                        autocomplete="off"
                       />
                     </div>
-                  </div>
+                  </fieldset>
+                </details>
+              </div>
 
-                  <div class="field">
-                    <label for="mcp-oauth-metadata-url">
-                      Authorization Server Metadata URL（可选）
-                    </label>
-                    <input
-                      id="mcp-oauth-metadata-url"
-                      name="oauthAuthServerMetadataUrl"
-                      type="url"
-                      placeholder="https://auth.example.com/.well-known/oauth-authorization-server"
-                      maxlength="2048"
-                      autocomplete="off"
-                    />
-                  </div>
+              <div class="mcp-headers-section" role="group" aria-labelledby="mcp-headers-title">
+                <div class="mcp-headers-head">
+                  <span id="mcp-headers-title" class="mcp-headers-title">
+                    其他请求头（可选）
+                  </span>
+                  <button
+                    type="button"
+                    class="card-add-btn"
+                    data-action="add-mcp-header-row"
+                    aria-label="添加请求头"
+                    title="添加请求头"
+                  >
+                    <PlusIcon width={18} height={18} aria-hidden="true" />
+                  </button>
                 </div>
-              </details>
+                <div class="mcp-headers-rows" data-mcp-headers-rows></div>
+              </div>
             </div>
 
             <p class="dialog-error" data-mcp-form-error role="alert" hidden></p>
@@ -660,17 +720,21 @@ const providers = listProviderSummaries();
               <input
                 type="text"
                 name="headerKey"
-                placeholder="Header 名称，如 Authorization"
-                aria-label="Header 名称"
+                placeholder="名称，如 X-API-Key"
+                aria-label="请求头名称"
                 maxlength="128"
+                autocapitalize="none"
+                spellcheck="false"
                 autocomplete="off"
               />
               <input
-                type="password"
+                type="text"
                 name="headerValue"
-                placeholder="Header 值"
-                aria-label="Header 值"
+                placeholder="值"
+                aria-label="请求头值"
                 maxlength="4096"
+                autocapitalize="none"
+                spellcheck="false"
                 autocomplete="off"
               />
               <button
@@ -1264,7 +1328,7 @@ const providers = listProviderSummaries();
     color: var(--fg);
     user-select: all;
   }
-  input:not([type="radio"]),
+  input:not([type="checkbox"], [type="radio"]),
   select {
     box-sizing: border-box;
     inline-size: 100%;
@@ -1280,7 +1344,7 @@ const providers = listProviderSummaries();
       border-color var(--control-transition, 0s),
       background-color var(--control-transition, 0s);
   }
-  input:not([type="radio"]):focus-visible,
+  input:not([type="checkbox"], [type="radio"]):focus-visible,
   select:focus-visible {
     border-color: var(--ring);
     outline: 1px solid var(--ring);
@@ -1661,7 +1725,19 @@ const providers = listProviderSummaries();
   .mcp-advanced-body {
     display: grid;
     gap: 0.7rem;
-    margin-block-start: 0.65rem;
+    min-inline-size: 0;
+    margin: 0.65rem 0 0;
+    padding: 0;
+    border: 0;
+  }
+  @media (max-width: 440px) {
+    .mcp-auth-options.three-col {
+      grid-template-columns: 1fr;
+      block-size: auto;
+    }
+    .mcp-auth-options label {
+      min-block-size: 2rem;
+    }
   }
   .mcp-oauth-grid {
     display: grid;
@@ -1677,15 +1753,7 @@ const providers = listProviderSummaries();
     display: grid;
     gap: 0.5rem;
   }
-  .mcp-clear-headers {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 0.82rem;
-    color: var(--fg-muted);
-    cursor: pointer;
-  }
-  .mcp-clear-headers[hidden] {
+  .mcp-headers-rows:empty {
     display: none;
   }
   .mcp-headers-head {

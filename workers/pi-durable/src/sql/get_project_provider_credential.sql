@@ -1,5 +1,5 @@
 select
-  uc."id" as "credential_id",
+  uc."id",
   uc."auth_type",
   uc."api_key",
   uc."oauth_access",

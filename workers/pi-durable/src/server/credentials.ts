@@ -10,8 +10,11 @@ import type {
   OAuthCredential,
 } from "@earendil-works/pi-ai";
 
-import getProjectProviderCredential from "../sql/get_project_provider_credential.sql";
+import getProjectProviderCredential, {
+  type Row as StoredCredentialRow,
+} from "../sql/get_project_provider_credential.sql";
 import getProjectProviderModelsCache from "../sql/get_project_provider_models_cache.sql";
+import getUserCredential from "../sql/get_user_credential.sql";
 import listProjectCredentials from "../sql/list_project_credentials.sql";
 import refreshUserCredentialOAuth from "../sql/refresh_user_credential_oauth.sql";
 import updateUserCredentialModelsCache from "../sql/update_user_credential_models_cache.sql";
@@ -91,16 +94,7 @@ function parseOAuthMetaJson(raw: string | null): Record<string, unknown> {
   return {};
 }
 
-function toCredential(row: {
-  readonly auth_type: string;
-  readonly api_key: string;
-  readonly oauth_access: string | null;
-  readonly oauth_refresh: string | null;
-  readonly oauth_expires: number | null;
-  readonly oauth_client_id: string | null;
-  readonly oauth_account_id: string | null;
-  readonly oauth_meta_json: string | null;
-}): Credential | undefined {
+function toCredential(row: StoredCredentialRow): Credential | undefined {
   if (row.auth_type === "oauth") {
     if (row.oauth_access === null || row.oauth_refresh === null || row.oauth_expires === null) {
       return undefined;
@@ -118,16 +112,100 @@ function toCredential(row: {
   return { type: "api_key", key: row.api_key };
 }
 
-/**
- * pi-ai CredentialStore backed by D1 `project_credential` + `user_credential`.
- * API keys are read-only from the Session DO; OAuth refreshes are serialized per
- * provider inside the Session DO and fall back to re-reading D1 if another project
- * rotated the shared credential concurrently.
- */
+const credentialRefreshQueue = new KeyedSerialQueue<string>();
+
+async function modifyStoredCredential(
+  db: D1Database,
+  load: () => Promise<StoredCredentialRow | null>,
+  fn: Parameters<CredentialStore["modify"]>[1],
+  options?: AuthOperationOptions,
+): Promise<Credential | undefined> {
+  options?.signal?.throwIfAborted();
+  const initial = await load();
+  if (!initial) return undefined;
+
+  return credentialRefreshQueue.run(initial.id, async () => {
+    options?.signal?.throwIfAborted();
+    const row = await load();
+    if (!row || row.id !== initial.id) return undefined;
+    const current = toCredential(row);
+    if (current?.type !== "oauth") return current;
+
+    const readLatest = async () => {
+      const latest = await load();
+      return latest?.id === row.id ? toCredential(latest) : undefined;
+    };
+    let next;
+    try {
+      next = await fn(current);
+    } catch (error) {
+      const latest = await readLatest();
+      if (
+        latest?.type === "oauth" &&
+        (latest.refresh !== current.refresh || latest.expires > current.expires)
+      ) {
+        return latest;
+      }
+      throw error;
+    }
+    if (next?.type !== "oauth") return current;
+
+    const saved = await refreshUserCredentialOAuth.run(db, {
+      id: row.id,
+      previous_refresh: current.refresh,
+      previous_expires: current.expires,
+      oauth_access: next.access,
+      oauth_refresh: next.refresh,
+      oauth_expires: next.expires,
+      oauth_client_id: typeof next.clientId === "string" ? next.clientId : null,
+      oauth_account_id: typeof next.accountId === "string" ? next.accountId : null,
+      oauth_meta_json: extractOAuthMetaJson(next),
+      updated_at: Date.now(),
+    });
+    // Another isolate may have refreshed or deleted the credential while OAuth was in flight.
+    return saved === null ? readLatest() : toCredential({ ...row, ...saved });
+  });
+}
+
+export function createOwnerCredentialStore(
+  db: D1Database,
+  userId: string,
+  credentialId: string,
+  provider: string,
+): CredentialStore {
+  const load = async () => {
+    const row = await getUserCredential.run(db, { id: credentialId, user_id: userId });
+    return row?.provider === provider ? row : null;
+  };
+  return {
+    async read(providerId, options) {
+      options?.signal?.throwIfAborted();
+      if (providerId !== provider) return undefined;
+      const row = await load();
+      const credential = row && toCredential(row);
+      // An explicit binding cannot fall back to an ambient credential.
+      if (!credential) throw new Error("Bound credential is unavailable");
+      return credential;
+    },
+    async list(options) {
+      options?.signal?.throwIfAborted();
+      const row = await load();
+      const credential = row && toCredential(row);
+      return credential ? [{ providerId: provider, type: credential.type }] : [];
+    },
+    async modify(providerId, fn, options) {
+      return providerId === provider ? modifyStoredCredential(db, load, fn, options) : undefined;
+    },
+    async delete() {
+      throw new Error("Provider credentials are managed through the user credential API");
+    },
+  };
+}
+
+/** pi-ai CredentialStore backed by D1 `project_credential` + `user_credential`. */
 export class D1ProjectCredentialStore implements CredentialStore {
   readonly #db: D1Database;
   readonly #getProjectId: () => string | undefined;
-  readonly #modifyQueue = new KeyedSerialQueue<string>();
 
   constructor(db: D1Database, getProjectId: () => string | undefined) {
     this.#db = db;
@@ -161,59 +239,15 @@ export class D1ProjectCredentialStore implements CredentialStore {
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
     options?: AuthOperationOptions,
   ): Promise<Credential | undefined> {
-    return this.#modifyQueue.run(providerId, async () => {
-      options?.signal?.throwIfAborted();
-      const projectId = this.#getProjectId();
-      if (projectId === undefined) return undefined;
-
-      const row = await getProjectProviderCredential.run(this.#db, {
-        project_id: projectId,
-        provider: providerId,
-      });
-      if (row === null) return undefined;
-      if (row.auth_type !== "oauth") {
-        throw new Error("Project API key credentials are managed through the user credential API");
-      }
-
-      const current = toCredential(row);
-      if (current?.type !== "oauth") return undefined;
-
-      let next: Credential | undefined;
-      try {
-        next = await fn(current);
-      } catch (error) {
-        // Fallback for cross-project refresh race: another Session DO may have
-        // rotated and persisted a fresh token while this refresh was in flight.
-        const latestRow = await getProjectProviderCredential.run(this.#db, {
-          project_id: projectId,
-          provider: providerId,
-        });
-        const latest = latestRow === null ? undefined : toCredential(latestRow);
-        if (
-          latest?.type === "oauth" &&
-          (latest.refresh !== current.refresh || latest.expires > current.expires)
-        ) {
-          return latest;
-        }
-        throw error;
-      }
-
-      if (next === undefined) return current;
-      if (next.type !== "oauth") return current;
-
-      const oauthNext: OAuthCredential = next;
-      await refreshUserCredentialOAuth.run(this.#db, {
-        id: row.credential_id,
-        oauth_access: oauthNext.access,
-        oauth_refresh: oauthNext.refresh,
-        oauth_expires: oauthNext.expires,
-        oauth_client_id: typeof oauthNext.clientId === "string" ? oauthNext.clientId : null,
-        oauth_account_id: typeof oauthNext.accountId === "string" ? oauthNext.accountId : null,
-        oauth_meta_json: extractOAuthMetaJson(oauthNext),
-        updated_at: Date.now(),
-      });
-      return oauthNext;
-    });
+    const projectId = this.#getProjectId();
+    if (projectId === undefined) return Promise.resolve(undefined);
+    return modifyStoredCredential(
+      this.#db,
+      () =>
+        getProjectProviderCredential.run(this.#db, { project_id: projectId, provider: providerId }),
+      fn,
+      options,
+    );
   }
 
   async delete(): Promise<void> {

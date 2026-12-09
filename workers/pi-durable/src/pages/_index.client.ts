@@ -5,6 +5,7 @@ import {
   type CallbackOAuthCompleteInput,
   type CallbackOAuthStartInput,
   type CreateCredentialInput,
+  type CreateMcpServerInput,
   type DeviceOAuthStartInput,
   type ProjectListItem,
   type UserCredential,
@@ -106,6 +107,8 @@ class WorkspaceHome extends HTMLElement {
   #editingCredentialId: string | null = null;
   #deletingCredentialId: string | null = null;
   #editingMcpServerId: string | null = null;
+  #mcpEditRequestSeq = 0;
+  #mcpSavedAuth: CreateMcpServerInput["config"]["authentication"]["kind"] | null = null;
   #deletingMcpServerId: string | null = null;
   #renamingEnvHostId: string | null = null;
   #deletingEnvHostId: string | null = null;
@@ -209,14 +212,8 @@ class WorkspaceHome extends HTMLElement {
   get #mcpForm() {
     return this.querySelector<HTMLFormElement>("[data-mcp-server-form]");
   }
-  get #mcpAdvanced() {
-    return this.querySelector<HTMLDetailsElement>("[data-mcp-advanced]");
-  }
-  get #mcpHeadersHint() {
-    return this.querySelector<HTMLElement>("[data-mcp-headers-hint]");
-  }
-  get #mcpClearHeadersWrap() {
-    return this.querySelector<HTMLElement>("[data-mcp-clear-headers-wrap]");
+  get #mcpOAuthAdvanced() {
+    return this.querySelector<HTMLDetailsElement>("[data-mcp-oauth-advanced]");
   }
   get #mcpHeadersRows() {
     return this.querySelector<HTMLElement>("[data-mcp-headers-rows]");
@@ -441,11 +438,22 @@ class WorkspaceHome extends HTMLElement {
     this.#mcpForm?.addEventListener("submit", (event) => void this.#onSubmitMcpServer(event), {
       signal,
     });
+    this.#mcpForm?.addEventListener(
+      "change",
+      (event) => {
+        if (event.target instanceof HTMLInputElement && event.target.name === "authentication") {
+          this.#syncMcpAuthenticationFields();
+        }
+      },
+      { signal },
+    );
     this.#mcpDialog?.addEventListener(
       "toggle",
       (event) => {
         if ((event as ToggleEvent).newState === "closed") {
           this.#editingMcpServerId = null;
+          this.#mcpForm?.reset();
+          this.#mcpHeadersRows?.replaceChildren();
         }
       },
       { signal },
@@ -1661,19 +1669,37 @@ class WorkspaceHome extends HTMLElement {
         break;
       }
       case "open-create-mcp": {
+        this.#mcpEditRequestSeq++;
         this.#openMcpDialog(null);
         break;
       }
       case "edit-mcp": {
-        const id = button.dataset.mcpServerId ?? this.#menuMcpServerId ?? undefined;
+        const id = button.dataset.mcpServerId ?? this.#menuMcpServerId;
         this.#mcpMenu?.hidePopover();
-        const server = this.#mcpServers.find((item) => item.id === id);
-        if (!server) return;
-        this.#openMcpDialog(server);
+        if (!id) return;
+
+        const requestSeq = ++this.#mcpEditRequestSeq;
+        const signal = this.#controller?.signal;
+        try {
+          const { server, headers } = await apiClient.getMcpServerForEdit(id, signal);
+          if (requestSeq !== this.#mcpEditRequestSeq || signal?.aborted) return;
+          this.#openMcpDialog(server, headers);
+        } catch (error) {
+          if (
+            requestSeq !== this.#mcpEditRequestSeq ||
+            signal?.aborted ||
+            error instanceof UnauthorizedError
+          )
+            return;
+          if (this.#mcpStatus) {
+            this.#mcpStatus.textContent =
+              error instanceof ApiError ? error.message : "加载 MCP 配置失败，请稍后重试。";
+          }
+        }
         break;
       }
       case "add-mcp-header-row": {
-        this.#appendMcpHeaderRow();
+        this.#appendMcpHeaderRow()?.focus();
         break;
       }
       case "remove-mcp-header-row": {
@@ -1873,14 +1899,17 @@ class WorkspaceHome extends HTMLElement {
 
       if (nameEl) nameEl.textContent = server.name;
       if (authBadge) {
-        if (server.oauthConnected) {
+        if (server.providerAuth) {
+          authBadge.textContent = `Provider · ${this.#providerName(server.providerAuth.provider)}`;
+          authBadge.classList.add("neutral");
+        } else if (!server.usesOAuth) {
+          authBadge.textContent = "Authorization";
+          authBadge.classList.add("neutral");
+        } else if (server.oauthConnected) {
           authBadge.textContent = "OAuth 已授权";
           authBadge.classList.remove("neutral");
         } else if (server.authRequired) {
           authBadge.textContent = "待 OAuth 授权";
-          authBadge.classList.add("neutral");
-        } else if (!server.usesOAuth) {
-          authBadge.textContent = `Header (${server.headers.length})`;
           authBadge.classList.add("neutral");
         } else if (server.headers.length > 0) {
           authBadge.textContent = `Header (${server.headers.length})`;
@@ -1906,7 +1935,7 @@ class WorkspaceHome extends HTMLElement {
         }
         if (server.toolsSyncedAt !== null) {
           parts.push(`同步于 ${formatDateTime(server.toolsSyncedAt)}`);
-        } else if (server.authRequired && !server.oauthConnected) {
+        } else if (server.usesOAuth && server.authRequired && !server.oauthConnected) {
           parts.push("请点击「OAuth 授权」完成连接");
         }
         metaEl.textContent = parts.join(" · ");
@@ -1968,16 +1997,97 @@ class WorkspaceHome extends HTMLElement {
     if (keyInput) keyInput.value = key;
     if (valueInput) valueInput.value = value;
     rows.appendChild(fragment);
+    return keyInput;
   }
 
-  #openMcpDialog(server: UserMcpServer | null) {
+  #syncMcpAuthenticationFields() {
+    const form = this.#mcpForm;
+    if (!form) return;
+    const mode = form.querySelector<HTMLInputElement>(
+      'input[name="authentication"]:checked',
+    )?.value;
+    const fixed = mode === "authorization";
+    const provider = mode === "provider";
+    const providerField = form.querySelector<HTMLElement>("[data-mcp-provider-field]");
+    const credential = form.querySelector("#mcp-provider-credential");
+    if (providerField) providerField.hidden = !provider;
+    if (credential instanceof HTMLSelectElement) credential.disabled = !provider;
+
+    const keyInput = form.querySelector<HTMLInputElement>("#mcp-authorization-key");
+    const authorizationField = form.querySelector<HTMLElement>("[data-mcp-authorization-field]");
+    const authorizationHint = form.querySelector<HTMLElement>("[data-mcp-authorization-hint]");
+    const oauthSection = form.querySelector<HTMLElement>("[data-mcp-oauth-section]");
+    const oauthSettings = form.querySelector<HTMLFieldSetElement>("[data-mcp-oauth-settings]");
+    const oauthHint = form.querySelector<HTMLElement>("[data-mcp-oauth-hint]");
+
+    if (authorizationField) authorizationField.hidden = !fixed;
+    if (keyInput) {
+      keyInput.disabled = !fixed;
+      keyInput.required = fixed && this.#mcpSavedAuth !== "authorization";
+    }
+    if (authorizationHint) {
+      authorizationHint.textContent =
+        this.#mcpSavedAuth === "authorization"
+          ? "已设置 Authorization。留空保留，输入新 Key 则替换为 Bearer 认证。"
+          : "只需填写 Key，系统会自动加上 Bearer 前缀。";
+    }
+    if (oauthSection) oauthSection.hidden = fixed || provider;
+    if (oauthSettings) oauthSettings.disabled = fixed || provider;
+    if (oauthHint) {
+      oauthHint.textContent =
+        this.#mcpSavedAuth === "authorization"
+          ? "保存后将移除已设置的 Authorization，并在服务器要求时进行 OAuth 授权。"
+          : this.#mcpSavedAuth === "provider"
+            ? "保存后将解除凭证绑定，并在服务器要求时进行 OAuth 授权。"
+            : "仅在服务器要求时进行 OAuth 授权。";
+    }
+  }
+
+  #openMcpDialog(
+    server: UserMcpServer | null,
+    headers: Awaited<ReturnType<typeof apiClient.getMcpServerForEdit>>["headers"] = [],
+  ) {
     const dialog = this.#mcpDialog;
     const form = this.#mcpForm;
     if (!dialog || !form) return;
 
     this.#editingMcpServerId = server?.id ?? null;
+    this.#mcpSavedAuth = server?.providerAuth
+      ? "provider"
+      : server?.usesOAuth === false
+        ? "authorization"
+        : null;
     form.reset();
     this.#mcpHeadersRows?.replaceChildren();
+    for (const { key, value } of headers) this.#appendMcpHeaderRow(key, value);
+
+    if (this.#mcpSavedAuth) {
+      const radio = form.querySelector<HTMLInputElement>(`#mcp-auth-${this.#mcpSavedAuth}`);
+      if (radio) radio.checked = true;
+    }
+    const credential = form.querySelector("#mcp-provider-credential");
+    if (credential instanceof HTMLSelectElement) {
+      const saved = server?.providerAuth?.credentialId;
+      const missing = saved && !this.#credentials.some((item) => item.id === saved);
+      const placeholder = new Option(
+        missing
+          ? "原凭证不可用，请重新选择"
+          : this.#credentials.length === 0
+            ? "请先在模型凭证中添加凭证"
+            : "选择模型凭证",
+        "",
+      );
+      placeholder.disabled = true;
+      placeholder.hidden = true;
+      credential.replaceChildren(
+        placeholder,
+        ...this.#credentials.map(
+          (item) => new Option(`${item.name} · ${this.#providerName(item.provider)}`, item.id),
+        ),
+      );
+      credential.value = missing ? "" : (saved ?? "");
+    }
+    this.#syncMcpAuthenticationFields();
 
     if (this.#mcpDialogTitle) {
       this.#mcpDialogTitle.textContent = server
@@ -1988,7 +2098,6 @@ class WorkspaceHome extends HTMLElement {
     const nameInput = form.querySelector<HTMLInputElement>("#mcp-name");
     const urlInput = form.querySelector<HTMLInputElement>("#mcp-url");
     const descInput = form.querySelector<HTMLInputElement>("#mcp-description");
-    const timeoutInput = form.querySelector<HTMLInputElement>("#mcp-timeout");
     const scopeInput = form.querySelector<HTMLInputElement>("#mcp-oauth-scope");
     const clientIdInput = form.querySelector<HTMLInputElement>("#mcp-oauth-client-id");
     const clientSecretInput = form.querySelector<HTMLInputElement>("#mcp-oauth-client-secret");
@@ -2000,7 +2109,6 @@ class WorkspaceHome extends HTMLElement {
     if (nameInput) nameInput.value = server?.name ?? "";
     if (urlInput) urlInput.value = server?.url ?? "";
     if (descInput) descInput.value = server?.description ?? "";
-    if (timeoutInput) timeoutInput.value = server?.timeout ? String(server.timeout) : "";
     if (scopeInput) scopeInput.value = server?.oauth.scope ?? "";
     if (clientIdInput) clientIdInput.value = server?.oauth.clientId ?? "";
     if (clientSecretInput) {
@@ -2012,28 +2120,15 @@ class WorkspaceHome extends HTMLElement {
     if (registrationSelect) registrationSelect.value = server?.oauth.clientRegistration ?? "";
     if (metadataUrlInput) metadataUrlInput.value = server?.oauth.authServerMetadataUrl ?? "";
 
-    const hasAdvanced = Boolean(
-      server &&
-      (server.headers.length > 0 ||
-        server.timeout !== null ||
-        server.oauth.scope ||
-        server.oauth.clientId ||
-        server.oauth.hasClientSecret ||
-        server.oauth.clientRegistration ||
-        server.oauth.authServerMetadataUrl),
-    );
-    if (this.#mcpAdvanced) {
-      this.#mcpAdvanced.open = hasAdvanced;
-    }
-
-    if (this.#mcpHeadersHint) {
-      this.#mcpHeadersHint.textContent =
-        server && server.headers.length > 0
-          ? `当前已配置请求头：${server.headers.map((h) => h.key).join(", ")}。留空表示保持原请求头不变；添加新行将整体替换。`
-          : "例如 Authorization: Bearer ... 或 X-API-Key。";
-    }
-    if (this.#mcpClearHeadersWrap) {
-      this.#mcpClearHeadersWrap.hidden = !(server && server.headers.length > 0);
+    if (this.#mcpOAuthAdvanced) {
+      this.#mcpOAuthAdvanced.open = Boolean(
+        server?.usesOAuth &&
+        (server.oauth.scope ||
+          server.oauth.clientId ||
+          server.oauth.hasClientSecret ||
+          server.oauth.clientRegistration ||
+          server.oauth.authServerMetadataUrl),
+      );
     }
 
     if (this.#mcpFormError) {
@@ -2054,7 +2149,6 @@ class WorkspaceHome extends HTMLElement {
     const name = String(formData.get("name") ?? "").trim();
     const url = String(formData.get("url") ?? "").trim();
     const description = String(formData.get("description") ?? "").trim();
-    const timeoutRaw = String(formData.get("timeout") ?? "").trim();
     const oauthScope = String(formData.get("oauthScope") ?? "").trim();
     const oauthClientId = String(formData.get("oauthClientId") ?? "").trim();
     const oauthClientSecret = String(formData.get("oauthClientSecret") ?? "").trim();
@@ -2065,66 +2159,70 @@ class WorkspaceHome extends HTMLElement {
 
     if (!name || !url) return;
 
-    const headers: Record<string, string> = {};
-    let headerRowCount = 0;
-    if (this.#mcpHeadersRows) {
-      for (const row of this.#mcpHeadersRows.querySelectorAll<HTMLElement>(
-        "[data-mcp-header-row]",
-      )) {
-        const key =
-          row.querySelector<HTMLInputElement>('input[name="headerKey"]')?.value.trim() ?? "";
-        const value =
-          row.querySelector<HTMLInputElement>('input[name="headerValue"]')?.value.trim() ?? "";
-        if (key.length > 0 && value.length > 0) {
-          headers[key] = value;
-          headerRowCount++;
-        } else if (key.length > 0 || value.length > 0) {
-          if (this.#mcpFormError) {
-            this.#mcpFormError.textContent = "每组自定义 Header 都需要同时填写名称和值。";
-            this.#mcpFormError.hidden = false;
-          }
-          return;
-        }
+    const invalid = (message: string, field?: HTMLInputElement | null) => {
+      if (this.#mcpFormError) {
+        this.#mcpFormError.textContent = message;
+        this.#mcpFormError.hidden = false;
       }
-    }
-
-    let timeout: number | undefined;
-    if (timeoutRaw.length > 0) {
-      const parsedTimeout = Number(timeoutRaw);
-      if (!Number.isFinite(parsedTimeout) || parsedTimeout <= 0) {
-        if (this.#mcpFormError) {
-          this.#mcpFormError.textContent = "超时秒数必须为大于 0 的数字。";
-          this.#mcpFormError.hidden = false;
-        }
-        return;
-      }
-      timeout = parsedTimeout;
-    }
-
-    const oauth: {
-      clientId?: string;
-      clientSecret?: string;
-      scope?: string;
-      clientRegistration?: "auto" | "dcr" | "cimd";
-      authServerMetadataUrl?: string;
-    } = {
-      ...(oauthClientId ? { clientId: oauthClientId } : {}),
-      ...(oauthClientSecret ? { clientSecret: oauthClientSecret } : {}),
-      ...(oauthScope ? { scope: oauthScope } : {}),
-      ...(oauthClientRegistration === "auto" ||
-      oauthClientRegistration === "dcr" ||
-      oauthClientRegistration === "cimd"
-        ? { clientRegistration: oauthClientRegistration }
-        : {}),
-      ...(oauthAuthServerMetadataUrl ? { authServerMetadataUrl: oauthAuthServerMetadataUrl } : {}),
+      field?.focus();
     };
+    const headers: CreateMcpServerInput["config"]["headers"] = [];
+    const headerNames = new Set<string>();
+    for (const row of form.querySelectorAll<HTMLElement>("[data-mcp-header-row]")) {
+      const keyInput = row.querySelector<HTMLInputElement>('input[name="headerKey"]');
+      const key = keyInput?.value.trim() ?? "";
+      const value = row.querySelector<HTMLInputElement>('input[name="headerValue"]')?.value ?? "";
+      if (!key && !value) continue;
+      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) {
+        return invalid("请填写有效的请求头名称。", keyInput);
+      }
+      const normalized = key.toLowerCase();
+      if (normalized === "authorization") {
+        return invalid("请在认证方式中设置 Authorization。", keyInput);
+      }
+      if (headerNames.has(normalized)) return invalid("请求头名称不能重复。", keyInput);
+      headerNames.add(normalized);
+      headers.push({ key, value });
+    }
 
-    const config = {
+    const mode = formData.get("authentication");
+    const key = String(formData.get("authorizationKey") ?? "").trim();
+    const credentialId = String(formData.get("providerCredentialId") ?? "");
+    if (
+      mode === "authorization" &&
+      (key ? !/^[!-~]+$/.test(key) : this.#mcpSavedAuth !== "authorization")
+    ) {
+      return invalid(
+        "请输入 Bearer Key，不要包含 Bearer 前缀或空格。",
+        form.querySelector("#mcp-authorization-key"),
+      );
+    }
+
+    const config: CreateMcpServerInput["config"] = {
       url,
       ...(description ? { description } : {}),
-      ...(timeout === undefined ? {} : { timeout }),
-      ...(headerRowCount > 0 ? { headers } : {}),
-      ...(Object.keys(oauth).length > 0 ? { oauth } : {}),
+      headers,
+      authentication:
+        mode === "provider"
+          ? { kind: "provider", credentialId }
+          : mode === "authorization"
+            ? { kind: "authorization", ...(key ? { key } : {}) }
+            : {
+                kind: "oauth",
+                settings: {
+                  ...(oauthClientId ? { clientId: oauthClientId } : {}),
+                  ...(oauthClientSecret ? { clientSecret: oauthClientSecret } : {}),
+                  ...(oauthScope ? { scope: oauthScope } : {}),
+                  ...(oauthClientRegistration === "auto" ||
+                  oauthClientRegistration === "dcr" ||
+                  oauthClientRegistration === "cimd"
+                    ? { clientRegistration: oauthClientRegistration }
+                    : {}),
+                  ...(oauthAuthServerMetadataUrl
+                    ? { authServerMetadataUrl: oauthAuthServerMetadataUrl }
+                    : {}),
+                },
+              },
     };
 
     const submitBtn = this.#mcpFormSubmit;
@@ -2168,13 +2266,7 @@ class WorkspaceHome extends HTMLElement {
 
         this.#mcpDialog?.hidePopover();
       } else {
-        const clearHeaders = formData.get("clearHeaders") === "on";
-        const { server } = await apiClient.updateMcpServer(editingId, {
-          name,
-          config,
-          keepHeaders: headerRowCount === 0 && !clearHeaders,
-          keepClientSecret: oauthClientSecret.length === 0,
-        });
+        const { server } = await apiClient.updateMcpServer(editingId, { name, config });
         this.#mcpServers = this.#mcpServers
           .map((item) => (item.id === editingId ? server : item))
           .toSorted((a, b) => a.name.localeCompare(b.name));

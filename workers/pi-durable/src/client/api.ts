@@ -243,6 +243,20 @@ export const apiClient = {
     );
   },
 
+  getMcpServerForEdit(
+    mcpServerId: string,
+    signal?: AbortSignal,
+  ): Promise<
+    InferResponseType<(typeof rpc.api)["mcp-servers"][":mcpServerId"]["edit"]["$get"], 200>
+  > {
+    return unwrap(
+      rpc.api["mcp-servers"][":mcpServerId"].edit.$get(
+        { param: { mcpServerId } },
+        signal ? { init: { signal } } : undefined,
+      ),
+    );
+  },
+
   createMcpServer(
     json: CreateMcpServerInput,
   ): Promise<InferResponseType<(typeof rpc.api)["mcp-servers"]["$post"], 201>> {

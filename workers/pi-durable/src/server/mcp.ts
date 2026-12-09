@@ -1,5 +1,5 @@
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { createModels, type ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   defineExtension,
   defineTool,
@@ -41,12 +41,15 @@ import {
   type OAuthChallenge,
   startMcpSignIn,
 } from "@earendil-works/pi-mcp/oauth";
+import * as v from "valibot";
 
 import getMcpServerById from "../sql/get_mcp_server_by_id.sql";
 import listProjectMcpGrants from "../sql/list_project_mcp_grants.sql";
 import updateUserMcpServerOAuth from "../sql/update_user_mcp_server_oauth.sql";
 import updateUserMcpServerOAuthChallenge from "../sql/update_user_mcp_server_oauth_challenge.sql";
 import updateUserMcpServerTools from "../sql/update_user_mcp_server_tools.sql";
+import { createOwnerCredentialStore } from "./credentials.ts";
+import { createRegisteredProvider } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 export const MCP_OAUTH_BASE_PATH = "/api/mcp/oauth";
@@ -55,7 +58,7 @@ export const MCP_OAUTH_CLIENT_NAME = "Zhexin Pi";
 export const MCP_OAUTH_PENDING_FLOW_TTL_MS = 15 * 60 * 1000;
 export const MCP_EXTENSION_PREFIX = "mcp:";
 
-const DEFAULT_TIMEOUT_SEC = 30;
+const MCP_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_SUMMARY_CHARS = 250;
 const PRODUCTION_APP_ORIGIN = "https://pi.zhexin.org";
 
@@ -106,14 +109,19 @@ export function buildClientMetadataDocuments(
   };
 }
 
+const mcpProviderAuthSchema = v.object({
+  provider: v.pipe(v.string(), v.nonEmpty()),
+  credentialId: v.pipe(v.string(), v.nonEmpty()),
+});
+
+type McpProviderAuth = v.InferOutput<typeof mcpProviderAuthSchema>;
+type RemoteMcpConfig = McpHttpServerConfig & { readonly auth?: McpProviderAuth };
+
 export type RemoteMcpConfigValidation =
-  | { readonly ok: true; readonly config: McpHttpServerConfig }
+  | { readonly ok: true; readonly config: RemoteMcpConfig }
   | { readonly ok: false; readonly error: string };
 
-/**
- * Validate a remote Streamable HTTP MCP server entry using `@earendil-works/pi-mcp`'s
- * `validateMcpServerConfig`, keeping only the standard HTTP config fields.
- */
+/** Validate Streamable HTTP settings and any owner-bound Provider credential reference. */
 export function validateRemoteMcpConfig(
   name: string,
   raw: unknown,
@@ -141,15 +149,29 @@ export function validateRemoteMcpConfig(
   }
 
   const rawConfig = validated.config;
+  const url = rawConfig.url.trim();
   const headers = normalizeHeaders(rawConfig.headers);
   const oauth = normalizeOAuthConfig(rawConfig.oauth);
   const description = rawConfig.description?.trim();
-  const config: McpHttpServerConfig = {
-    url: rawConfig.url.trim(),
+  let auth: McpProviderAuth | undefined;
+  if (isRecord(raw) && raw.auth !== undefined) {
+    const checked = v.safeParse(mcpProviderAuthSchema, raw.auth);
+    if (!checked.success) return { ok: false, error: "无效的 Provider 凭证配置。" };
+    const target = new URL(url);
+    if (target.protocol !== "https:" || target.username || target.password) {
+      return { ok: false, error: "复用 Provider 凭证需要不含用户名和密码的 HTTPS 地址。" };
+    }
+    if (oauth || Object.keys(headers ?? {}).some(isAuthorizationHeader)) {
+      return { ok: false, error: "Provider 凭证不能与 OAuth 或固定 Authorization 同时使用。" };
+    }
+    auth = checked.output;
+  }
+  const config: RemoteMcpConfig = {
+    url,
     ...(description ? { description } : {}),
-    ...(rawConfig.timeout === undefined ? {} : { timeout: rawConfig.timeout }),
     ...(headers === undefined ? {} : { headers }),
     ...(oauth === undefined ? {} : { oauth }),
+    ...(auth === undefined ? {} : { auth }),
   };
   return { ok: true, config };
 }
@@ -185,7 +207,7 @@ function normalizeOAuthConfig(oauth: McpOAuthConfig | undefined): McpOAuthConfig
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;
 }
 
-export function parseStoredMcpConfig(raw: string): McpHttpServerConfig {
+export function parseStoredMcpConfig(raw: string): RemoteMcpConfig {
   const parsed: unknown = JSON.parse(raw);
   const checked = validateRemoteMcpConfig("server", parsed);
   if (!checked.ok) {
@@ -194,13 +216,22 @@ export function parseStoredMcpConfig(raw: string): McpHttpServerConfig {
   return checked.config;
 }
 
+export function isAuthorizationHeader(key: string): boolean {
+  return key.toLowerCase() === "authorization";
+}
+
 /**
- * Matches pi-mcp / p2 convention: HTTP servers without an explicit `Authorization` header
- * use OAuth automatically (anonymous servers still work without tokens; 401 triggers OAuth).
+ * HTTP servers without a Provider credential or explicit Authorization use MCP OAuth
+ * automatically (anonymous servers still work; 401 triggers OAuth).
  */
-export function usesOAuth(config: McpHttpServerConfig): boolean {
-  if (!config.headers) return true;
-  return !Object.keys(config.headers).some((key) => key.toLowerCase() === "authorization");
+export function usesOAuth(config: RemoteMcpConfig): boolean {
+  return !config.auth && !Object.keys(config.headers ?? {}).some(isAuthorizationHeader);
+}
+
+type McpAuthentication = "oauth" | "authorization" | "provider";
+
+export function getAdditionalMcpHeaders(config: McpHttpServerConfig) {
+  return Object.entries(config.headers ?? {}).filter(([key]) => !isAuthorizationHeader(key));
 }
 
 export function toMcpOAuthSettings(oauth: McpOAuthConfig | undefined): McpOAuthSettings {
@@ -229,8 +260,7 @@ export function summarizeHeaders(config: McpHttpServerConfig): readonly {
   readonly key: string;
   readonly maskedValue: string;
 }[] {
-  if (!config.headers) return [];
-  return Object.entries(config.headers).map(([key, value]) => ({
+  return getAdditionalMcpHeaders(config).map(([key, value]) => ({
     key,
     maskedValue: maskHeaderValue(value),
   }));
@@ -331,6 +361,15 @@ export function formatMcpError(error: unknown): string {
     return "该 MCP 服务器需要 OAuth 授权，请前往工作台完成 OAuth 登录。";
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeMcpAuthError(error: unknown, auth: McpAuthentication): unknown {
+  if (auth === "oauth" || !isMcpAuthError(error)) return error;
+  const message =
+    auth === "provider"
+      ? "MCP 服务器拒绝了 Provider 凭证，请检查或重新登录所选 Provider。"
+      : "MCP 服务器拒绝了 Authorization，请检查已配置的凭证。";
+  return new Error(message, { cause: error });
 }
 
 export class D1McpOAuthServerStore implements McpOAuthServerStore {
@@ -434,15 +473,42 @@ export function createD1McpAuthProvider(options: {
   };
 }
 
-function timeoutMsOf(config: McpHttpServerConfig): number {
-  return Math.round((config.timeout ?? DEFAULT_TIMEOUT_SEC) * 1000);
+function createMcpProviderAuth(
+  db: D1Database,
+  userId: string,
+  auth: McpProviderAuth,
+): McpAuthProvider {
+  const provider = createRegisteredProvider(auth.provider);
+  if (!provider) throw new Error("该 Provider 不再受支持，请重新选择凭证。");
+
+  const models = createModels({
+    credentials: createOwnerCredentialStore(db, userId, auth.credentialId, auth.provider),
+    authContext: { env: async () => undefined, fileExists: async () => false },
+  });
+  models.setProvider(provider);
+  return {
+    async token() {
+      let token: string | undefined;
+      try {
+        const result = await models.getAuth(auth.provider);
+        token = result?.auth.apiKey;
+      } catch (error) {
+        throw new Error("无法读取或刷新 Provider 凭证，请检查所选凭证。", { cause: error });
+      }
+      if (!token || !/^[!-~]+$/.test(token)) {
+        throw new Error("所选 Provider 凭证不可用，或不能用作 Bearer 凭证。");
+      }
+      return token;
+    },
+    async settled() {},
+  };
 }
 
 interface PooledConnection {
   readonly client: McpClient;
   readonly authProvider: McpAuthProvider | undefined;
+  readonly authentication: McpAuthentication;
   readonly fingerprint: string;
-  readonly timeoutMs: number;
 }
 
 /**
@@ -462,7 +528,7 @@ export class McpClientManager {
 
   async withClient<T>(
     mcpServerId: string,
-    fn: (client: McpClient, config: McpHttpServerConfig, timeoutMs: number) => Promise<T>,
+    fn: (client: McpClient) => Promise<T>,
     options: { readonly appOrigin?: string } = {},
   ): Promise<T> {
     const row = await getMcpServerById.run(this.#db, { id: mcpServerId });
@@ -471,11 +537,18 @@ export class McpClientManager {
     }
 
     const config = parseStoredMcpConfig(row.config_json);
-    const timeoutMs = timeoutMsOf(config);
     const runOnce = async (): Promise<T> => {
-      const conn = await this.#openConnection(row.id, config, row.config_json, options.appOrigin);
+      const conn = await this.#openConnection(
+        row.id,
+        row.user_id,
+        config,
+        row.config_json,
+        options.appOrigin,
+      );
       try {
-        return await fn(conn.client, config, timeoutMs);
+        return await fn(conn.client);
+      } catch (error) {
+        throw normalizeMcpAuthError(error, conn.authentication);
       } finally {
         await this.#closeConnection(conn);
       }
@@ -499,10 +572,11 @@ export class McpClientManager {
   ): Promise<CallToolResult> {
     const invoke = async (): Promise<CallToolResult> => {
       const conn = await this.#acquire(mcpServerId);
-      return conn.client.callTool(toolName, args, {
-        ...(signal === undefined ? {} : { signal }),
-        timeoutMs: conn.timeoutMs,
-      });
+      try {
+        return await conn.client.callTool(toolName, args, signal === undefined ? {} : { signal });
+      } catch (error) {
+        throw normalizeMcpAuthError(error, conn.authentication);
+      }
     };
 
     try {
@@ -558,7 +632,7 @@ export class McpClientManager {
     if (inflight !== undefined) return inflight;
 
     const config = parseStoredMcpConfig(row.config_json);
-    const pending = this.#openConnection(row.id, config, row.config_json).then(
+    const pending = this.#openConnection(row.id, row.user_id, config, row.config_json).then(
       (conn) => {
         this.#pool.set(mcpServerId, conn);
         conn.client.onClose(() => {
@@ -588,40 +662,44 @@ export class McpClientManager {
 
   async #openConnection(
     mcpServerId: string,
-    config: McpHttpServerConfig,
+    userId: string,
+    config: RemoteMcpConfig,
     fingerprint: string,
     appOrigin?: string,
   ): Promise<PooledConnection> {
-    const timeoutMs = timeoutMsOf(config);
-    const authProvider = usesOAuth(config)
-      ? createD1McpAuthProvider({
-          db: this.#db,
-          mcpServerId,
-          config,
-          ...(appOrigin === undefined ? {} : { appOrigin }),
-          refreshQueue: this.#refreshQueue,
-        })
-      : undefined;
+    const authentication = config.auth ? "provider" : usesOAuth(config) ? "oauth" : "authorization";
+    const authProvider = config.auth
+      ? createMcpProviderAuth(this.#db, userId, config.auth)
+      : authentication === "oauth"
+        ? createD1McpAuthProvider({
+            db: this.#db,
+            mcpServerId,
+            config,
+            ...(appOrigin === undefined ? {} : { appOrigin }),
+            refreshQueue: this.#refreshQueue,
+          })
+        : undefined;
 
     const transport = new StreamableHttpTransport({
       url: config.url,
       openGetStream: false,
       ...(config.headers === undefined ? {} : { headers: config.headers }),
       ...(authProvider === undefined ? {} : { authProvider }),
+      ...(config.auth ? { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) } : {}),
     });
     const client = new McpClient({
       name: MCP_OAUTH_CLIENT_NAME,
       version: "1.0.0",
-      requestTimeoutMs: timeoutMs,
+      requestTimeoutMs: MCP_REQUEST_TIMEOUT_MS,
     });
 
     try {
       await client.connect(transport);
-      return { client, authProvider, fingerprint, timeoutMs };
+      return { client, authProvider, authentication, fingerprint };
     } catch (error) {
       await client.close().catch(() => undefined);
       await authProvider?.settled().catch(() => undefined);
-      throw error;
+      throw normalizeMcpAuthError(error, authentication);
     }
   }
 
@@ -664,8 +742,8 @@ export async function syncMcpServer(
   try {
     const synced = await manager.withClient(
       mcpServerId,
-      async (client, _config, timeoutMs) => {
-        const tools = await client.listTools({ timeoutMs });
+      async (client) => {
+        const tools = await client.listTools();
         return { tools, instructions: client.instructions };
       },
       options.appOrigin === undefined ? {} : { appOrigin: options.appOrigin },

@@ -84,6 +84,8 @@ import {
   buildMcpOAuthClientOptions,
   buildProjectMcpAlias,
   completeMcpSignIn,
+  getAdditionalMcpHeaders,
+  isAuthorizationHeader,
   MCP_OAUTH_CALLBACK_PATH,
   MCP_OAUTH_PENDING_FLOW_TTL_MS,
   mcpNamespace,
@@ -250,12 +252,40 @@ const mcpOAuthConfigSchema = v.object({
   authServerMetadataUrl: v.optional(v.string()),
 });
 
+const mcpHeadersSchema = v.pipe(
+  v.array(
+    v.object({
+      key: v.pipe(
+        v.string(),
+        v.trim(),
+        v.maxLength(128),
+        v.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "请求头名称格式不正确。"),
+        v.check((key) => !isAuthorizationHeader(key), "请在认证方式中设置 Authorization。"),
+      ),
+      value: v.pipe(v.string(), v.maxLength(4096)),
+    }),
+  ),
+  v.check(
+    (headers) => new Set(headers.map(({ key }) => key.toLowerCase())).size === headers.length,
+    "请求头名称不能重复。",
+  ),
+);
+
 const mcpHttpConfigSchema = v.object({
   url: v.string(),
   description: v.optional(v.string()),
-  timeout: v.optional(v.number()),
-  headers: v.optional(v.record(v.string(), v.string())),
-  oauth: v.optional(mcpOAuthConfigSchema),
+  headers: mcpHeadersSchema,
+  authentication: v.variant("kind", [
+    v.object({ kind: v.literal("oauth"), settings: v.optional(mcpOAuthConfigSchema) }),
+    v.object({
+      kind: v.literal("authorization"),
+      key: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(4089), v.regex(/^[!-~]+$/))),
+    }),
+    v.object({
+      kind: v.literal("provider"),
+      credentialId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+    }),
+  ]),
 });
 
 const createMcpServerBody = v.object({
@@ -266,9 +296,72 @@ const createMcpServerBody = v.object({
 const updateMcpServerBody = v.object({
   name: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(48))),
   config: v.optional(mcpHttpConfigSchema),
-  keepHeaders: v.optional(v.boolean()),
-  keepClientSecret: v.optional(v.boolean()),
 });
+
+async function validateMcpConfigInput(
+  name: string,
+  input: v.InferOutput<typeof mcpHttpConfigSchema>,
+  context: { db: D1Database; userId: string; appOrigin: string },
+  previous?: ReturnType<typeof parseStoredMcpConfig>,
+): Promise<ReturnType<typeof validateRemoteMcpConfig>> {
+  const { db, userId, appOrigin } = context;
+  const { authentication, headers, ...config } = input;
+  const headerEntries = headers.map(({ key, value }): [string, string] => [key, value]);
+
+  if (authentication.kind === "provider") {
+    const credential = await getUserCredential.run(db, {
+      id: authentication.credentialId,
+      user_id: userId,
+    });
+    if (!credential || !isSupportedProviderId(credential.provider)) {
+      return { ok: false, error: "请选择属于你的有效 Provider 凭证。" };
+    }
+    return validateRemoteMcpConfig(
+      name,
+      {
+        ...config,
+        headers: Object.fromEntries(headerEntries),
+        auth: { provider: credential.provider, credentialId: credential.id },
+      },
+      { appOrigin },
+    );
+  }
+
+  if (authentication.kind === "authorization") {
+    if (authentication.key !== undefined) {
+      headerEntries.push(["Authorization", `Bearer ${authentication.key}`]);
+    } else {
+      const saved = Object.entries(previous?.headers ?? {}).filter(([key]) =>
+        isAuthorizationHeader(key),
+      );
+      if (saved.length === 0) return { ok: false, error: "请输入 Bearer Key。" };
+      headerEntries.push(...saved);
+    }
+    return validateRemoteMcpConfig(
+      name,
+      { ...config, headers: Object.fromEntries(headerEntries) },
+      { appOrigin },
+    );
+  }
+
+  const settings = authentication.settings;
+  const previousOAuth = previous && usesOAuth(previous) ? previous.oauth : undefined;
+  const clientSecret = settings?.clientSecret || previousOAuth?.clientSecret;
+  const clientName = settings?.clientName ?? previousOAuth?.clientName;
+  return validateRemoteMcpConfig(
+    name,
+    {
+      ...config,
+      headers: Object.fromEntries(headerEntries),
+      oauth: {
+        ...settings,
+        ...(clientSecret ? { clientSecret } : {}),
+        ...(clientName ? { clientName } : {}),
+      },
+    },
+    { appOrigin },
+  );
+}
 
 const grantProjectMcpBody = v.object({
   mcpServerId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
@@ -300,9 +393,9 @@ function formatUserMcpServer(row: {
     namespace: mcpNamespace(row.name),
     url: config.url,
     description: config.description ?? null,
-    timeout: config.timeout ?? null,
     headers: summarizeHeaders(config),
-    oauth: summarizeOAuthConfig(config.oauth),
+    providerAuth: config.auth ?? null,
+    oauth: summarizeOAuthConfig(oauthEnabled ? config.oauth : undefined),
     usesOAuth: oauthEnabled,
     oauthConnected: oauthEnabled && oauth.connected,
     oauthExpiresAt: oauth.expiresAt,
@@ -861,12 +954,29 @@ const api = baseApp
     const rows = await listUserMcpServers.run(c.env.DB, { user_id: user.id });
     return c.json({ servers: rows.map(formatUserMcpServer) }, 200);
   })
+  .get("/mcp-servers/:mcpServerId/edit", async (c) => {
+    const { user } = c.get("auth");
+    const row = await getUserMcpServer.run(c.env.DB, {
+      id: c.req.param("mcpServerId"),
+      user_id: user.id,
+    });
+    if (row === null) return c.json({ error: "MCP server not found" }, 404);
+
+    const headers = getAdditionalMcpHeaders(parseStoredMcpConfig(row.config_json)).map(
+      ([key, value]) => ({ key, value }),
+    );
+    return c.json({ server: formatUserMcpServer(row), headers }, 200);
+  })
   .post("/mcp-servers", sValidator("json", createMcpServerBody), async (c) => {
     const { user } = c.get("auth");
-    const { name, config: rawConfig } = c.req.valid("json");
+    const { name, config } = c.req.valid("json");
     const appOrigin = new URL(c.req.url).origin;
 
-    const validated = validateRemoteMcpConfig(name, rawConfig, { appOrigin });
+    const validated = await validateMcpConfigInput(name, config, {
+      db: c.env.DB,
+      userId: user.id,
+      appOrigin,
+    });
     if (!validated.ok) {
       return c.json({ error: validated.error }, 400);
     }
@@ -921,37 +1031,15 @@ const api = baseApp
     const prevConfig = parseStoredMcpConfig(existing.config_json);
     const nextName = patch.name ?? existing.name;
 
-    let mergedRaw: unknown = prevConfig;
-    if (patch.config !== undefined) {
-      const nextHeaders =
-        patch.keepHeaders && patch.config.headers === undefined
-          ? prevConfig.headers
-          : patch.config.headers;
-      const nextOAuth =
-        patch.config.oauth === undefined
-          ? patch.keepClientSecret && prevConfig.oauth?.clientSecret
-            ? { clientSecret: prevConfig.oauth.clientSecret }
-            : undefined
-          : {
-              ...patch.config.oauth,
-              ...(patch.keepClientSecret &&
-              !patch.config.oauth.clientSecret &&
-              prevConfig.oauth?.clientSecret
-                ? { clientSecret: prevConfig.oauth.clientSecret }
-                : {}),
-            };
-      mergedRaw = {
-        url: patch.config.url,
-        ...(patch.config.description === undefined
-          ? {}
-          : { description: patch.config.description }),
-        ...(patch.config.timeout === undefined ? {} : { timeout: patch.config.timeout }),
-        ...(nextHeaders === undefined ? {} : { headers: nextHeaders }),
-        ...(nextOAuth === undefined ? {} : { oauth: nextOAuth }),
-      };
-    }
-
-    const validated = validateRemoteMcpConfig(nextName, mergedRaw, { appOrigin });
+    const validated =
+      patch.config === undefined
+        ? validateRemoteMcpConfig(nextName, prevConfig, { appOrigin })
+        : await validateMcpConfigInput(
+            nextName,
+            patch.config,
+            { db: c.env.DB, userId: user.id, appOrigin },
+            prevConfig,
+          );
     if (!validated.ok) {
       return c.json({ error: validated.error }, 400);
     }
@@ -971,7 +1059,7 @@ const api = baseApp
 
     const shouldClearOAuth =
       validated.config.url !== prevConfig.url ||
-      (!usesOAuth(validated.config) && usesOAuth(prevConfig)) ||
+      usesOAuth(validated.config) !== usesOAuth(prevConfig) ||
       JSON.stringify(validated.config.oauth ?? null) !== JSON.stringify(prevConfig.oauth ?? null);
     const serverKey = { id: mcpServerId, user_id: user.id, updated_at: Date.now() };
     const updateParams = {
@@ -1071,7 +1159,10 @@ const api = baseApp
 
     const config = parseStoredMcpConfig(existing.config_json);
     if (!usesOAuth(config)) {
-      return c.json({ error: "该服务器已配置静态 Authorization 请求头，不使用 OAuth 认证。" }, 400);
+      return c.json(
+        { error: "该服务器已配置固定 Authorization 或 Provider 凭证，不使用 MCP OAuth。" },
+        400,
+      );
     }
 
     const now = Date.now();
@@ -1202,6 +1293,9 @@ const api = baseApp
 
     const appOrigin = new URL(c.req.url).origin;
     const config = parseStoredMcpConfig(server.config_json);
+    if (!usesOAuth(config)) {
+      return redirectHome({ mcpOAuthError: "该 MCP 服务器已切换认证方式，不再使用 MCP OAuth。" });
+    }
     const authorization: McpSignInRedirect = {
       kind: "redirect",
       authorizationUrl: flow.authorization_url,
