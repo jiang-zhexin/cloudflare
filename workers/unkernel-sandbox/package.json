@@ -1,0 +1,26 @@
+{
+  "name": "@zhexin/unkernel-sandbox",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cf build",
+    "check": "tsc -b --runExternalCode",
+    "dev": "cf dev",
+    "dev:init": "cf workers types",
+    "deploy": "cf deploy"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "^1.8.0",
+    "@earendil-works/pi-durable": "^1.8.0",
+    "unkernel": "0.3.0-261208-e33fa0c"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "cf": "^1.0.0",
+    "vite": "^8.4.2"
+  },
+  "allowScripts": {
+    "workerd": false
+  }
+}

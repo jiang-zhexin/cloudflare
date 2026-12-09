@@ -8,7 +8,8 @@
 workers/
 ├── auth/             # 统一认证中心（auth.zhexin.org），Better Auth + D1 + AuthService RPC
 ├── codemode-sandbox/ # 独立 QuickJS-WASI Codemode 沙箱 Worker
-└── pi-durable/       # 多人实时 AI 对话工作台（pi.zhexin.org），@earendil-works/pi-durable + Durable Object + D1
+├── pi-durable/       # 多人实时 AI 对话工作台（pi.zhexin.org），@earendil-works/pi-durable + Durable Object + D1
+└── unkernel-sandbox/ # 独立 Unkernel 沙箱 Worker
 ```
 
 ## 工具链与命令

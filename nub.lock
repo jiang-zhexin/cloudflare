@@ -129,6 +129,28 @@ importers:
         specifier: ^1.0.0
         version: 1.0.0(@types/node@26.6.11)
 
+  workers/unkernel-sandbox:
+    dependencies:
+      '@earendil-works/chord':
+        specifier: 1.8.0
+        version: 1.8.0(ws@8.21.0)
+      '@earendil-works/pi-durable':
+        specifier: 1.8.0
+        version: 1.8.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.21.0)(zod@4.6.7)
+      unkernel:
+        specifier: 0.3.0-261208-e33fa0c
+        version: 0.3.0-261208-e33fa0c
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: ^2.0.1
+        version: 2.0.1(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11))(workerd@1.20261127.1)
+      cf:
+        specifier: ^1.0.0
+        version: 1.0.0(@types/node@26.6.11)
+      vite:
+        specifier: ^8.4.2
+        version: 8.4.2(@types/node@26.6.11)
+
 packages:
 
   '@anthropic-ai/sdk@0.129.0':
@@ -2989,6 +3011,11 @@ packages:
 
   unist-util-visit@5.2.0:
     resolution: {integrity: sha512-fpsYs/VVoZxfGY9/j3FQpZmN8wdLJaV1Pt38AaJNZu9uKIHcFU3halCdBveEq1HGKO1OEfJY65w1zvoFV1b3qQ==}
+
+  unkernel@0.3.0-261208-e33fa0c:
+    resolution: {integrity: sha512-6+to7Y3fOcTYrIeR5dzPgK3lRAcPTcl1NeNhL39yTIuWvCXGcv9DSfIYG0dAMlgvGYcsYO5afTVQcGSrYNs0CQ==}
+    engines: {node: '>=24'}
+    hasBin: true
 
   unstorage@1.17.6:
     resolution: {integrity: sha512-gjKtcmn/KwZuJZO9o2sc0esAQnhmTw0LviDHwevTXbJMYs0dRTp8ZEEWXHU0vTpzbN3cA0yxlTeyXssMp3zDqw==}
@@ -6123,6 +6150,8 @@ snapshots:
       '@types/unist': 3.0.3
       unist-util-is: 6.0.1
       unist-util-visit-parents: 6.1.0
+
+  unkernel@0.3.0-261208-e33fa0c: {}
 
   unstorage@1.17.6:
     dependencies:
