@@ -27,14 +27,14 @@
     "hono": "^5.0.0",
     "katex": "^0.19.1",
     "marked": "^18.4.1",
-    "reylo": "^0.10.0",
+    "reylo": "^0.11.0",
     "shiki": "^4.6.1",
     "valibot": "^1.6.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.0",
-    "cf": "^1.0.0-rc.9"
+    "cf": "^1.0.0"
   },
   "allowScripts": {
     "protobufjs": false,

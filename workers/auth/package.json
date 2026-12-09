@@ -18,12 +18,12 @@
     "astro": "^7.4.14",
     "better-auth": "^1.7.30",
     "hono": "^5.0.0",
-    "reylo": "^0.10.0"
+    "reylo": "^0.11.0"
   },
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.0",
     "auth": "^1.7.30",
-    "cf": "^1.0.0-rc.9"
+    "cf": "^1.0.0"
   },
   "allowScripts": {
     "workerd": false
