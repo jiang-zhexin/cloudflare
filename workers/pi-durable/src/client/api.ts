@@ -481,6 +481,18 @@ export const apiClient = {
     );
   },
 
+  resetProjectSandbox(
+    projectId: string,
+  ): Promise<
+    InferResponseType<(typeof rpc.api.projects)[":projectId"]["sandbox"]["reset"]["$post"], 200>
+  > {
+    return unwrap(
+      rpc.api.projects[":projectId"].sandbox.reset.$post({
+        param: { projectId },
+      }),
+    );
+  },
+
   addProjectMember(
     projectId: string,
     email: string,

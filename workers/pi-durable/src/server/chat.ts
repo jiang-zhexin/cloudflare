@@ -110,16 +110,27 @@ export function createChatHarnessOptions(options: {
       };
     }
 
-    const loadPromise = loadRemotePromptContext(env, meta.remoteInfo, context)
-      .then(async (locked) => {
-        await options.envContextStore.set(input.conversationId, locked);
-        return locked;
-      })
-      .finally(() => {
-        if (inFlightEnvContext.get(input.conversationId) === loadPromise) {
-          inFlightEnvContext.delete(input.conversationId);
+    const loadPromise = (async (): Promise<LockedEnvPromptContext> => {
+      if (meta.isBuiltinSandbox && meta.hasUserData !== undefined) {
+        const hasData = await meta.hasUserData().catch(() => true);
+        if (!hasData) {
+          const empty: LockedEnvPromptContext = {
+            cwd: meta.cwd,
+            contextFiles: [],
+            skills: [],
+          };
+          await options.envContextStore.set(input.conversationId, empty);
+          return empty;
         }
-      });
+      }
+      const locked = await loadRemotePromptContext(env, meta.remoteInfo, context);
+      await options.envContextStore.set(input.conversationId, locked);
+      return locked;
+    })().finally(() => {
+      if (inFlightEnvContext.get(input.conversationId) === loadPromise) {
+        inFlightEnvContext.delete(input.conversationId);
+      }
+    });
 
     inFlightEnvContext.set(input.conversationId, loadPromise);
     return loadPromise;

@@ -67,6 +67,10 @@ import {
 } from "@/client/session-state.ts";
 import { renderConversationTree } from "@/client/tree-view.ts";
 import {
+  BUILTIN_SANDBOX_ALIAS,
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_ENV_ID,
+  BUILTIN_SANDBOX_HOST_NAME,
   MAX_ENTRY_PAGE,
   MAX_PROMPT_IMAGES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
@@ -3453,18 +3457,35 @@ class ProjectChat extends HTMLElement {
     if (state.envGrants.length > 0 || state.connection === "connected") {
       return state.envGrants;
     }
-    return (this.#projectDetail?.envGrants ?? []).map((item) => ({
-      id: item.id,
-      hostId: item.hostId,
-      alias: item.alias,
-      hostName: item.hostName,
-      defaultCwd: item.defaultCwd,
-      grantedBy: item.grantedBy,
-      grantedByName: item.grantedByName,
-      online: item.online,
-      ...(item.os ? { os: item.os } : {}),
-      ...(item.arch ? { arch: item.arch } : {}),
-    }));
+    const sandbox = this.#projectDetail?.sandbox;
+    const builtinSummary: ProjectEnvGrantSummary = {
+      id: sandbox?.id ?? BUILTIN_SANDBOX_ENV_ID,
+      hostId: sandbox?.id ?? BUILTIN_SANDBOX_ENV_ID,
+      alias: sandbox?.alias ?? BUILTIN_SANDBOX_ALIAS,
+      hostName: sandbox?.hostName ?? BUILTIN_SANDBOX_HOST_NAME,
+      defaultCwd: sandbox?.defaultCwd ?? BUILTIN_SANDBOX_DEFAULT_CWD,
+      grantedBy: "system",
+      grantedByName: "项目内置",
+      online: true,
+      os: sandbox?.os ?? "linux",
+      arch: sandbox?.arch ?? "arm64",
+      builtin: true,
+    };
+    return [
+      builtinSummary,
+      ...(this.#projectDetail?.envGrants ?? []).map((item) => ({
+        id: item.id,
+        hostId: item.hostId,
+        alias: item.alias,
+        hostName: item.hostName,
+        defaultCwd: item.defaultCwd,
+        grantedBy: item.grantedBy,
+        grantedByName: item.grantedByName,
+        online: item.online,
+        ...(item.os ? { os: item.os } : {}),
+        ...(item.arch ? { arch: item.arch } : {}),
+      })),
+    ];
   }
 
   #resolveDefaultThinkingLevel(state: SessionSnapshotState): ThinkingLevel {
@@ -3683,12 +3704,15 @@ class ProjectChat extends HTMLElement {
         addRow("状态", "已撤销（不可用）");
       } else if (info.grant) {
         addRow("环境", info.grant.alias);
-        addRow("机器", info.grant.hostName);
+        addRow(info.grant.builtin ? "运行时" : "机器", info.grant.hostName);
         if (info.grant.os || info.grant.arch) {
           addRow("系统", [info.grant.os, info.grant.arch].filter(Boolean).join(" / "));
         }
         addRow("连接状态", info.grant.online ? "在线" : "离线");
-        addRow("授权人", info.grant.grantedByName);
+        addRow(
+          info.grant.builtin ? "来源" : "授权人",
+          info.grant.builtin ? "项目内置（成员共享）" : info.grant.grantedByName,
+        );
         addRow("工作目录", info.cwd || "远端默认目录");
       } else {
         addRow("环境", "不使用（纯对话模式）");
@@ -3754,8 +3778,13 @@ class ProjectChat extends HTMLElement {
     );
 
     for (const grant of info.grants) {
-      const metaParts = [grant.online ? "在线" : "离线", `授权人：${grant.grantedByName}`];
-      if (grant.defaultCwd) metaParts.push(grant.defaultCwd);
+      const metaParts = grant.builtin
+        ? ["项目内置", grant.hostName, ...(grant.defaultCwd ? [grant.defaultCwd] : [])]
+        : [
+            grant.online ? "在线" : "离线",
+            `授权人：${grant.grantedByName}`,
+            ...(grant.defaultCwd ? [grant.defaultCwd] : []),
+          ];
       fragment.appendChild(
         makeOption(
           grant.id,

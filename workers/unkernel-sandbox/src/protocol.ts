@@ -68,9 +68,11 @@ export type SandboxWatchSnapshot = Record<string, string>;
  */
 export interface UnkernelSandboxRpc {
   info(): Promise<SandboxInfo>;
+  hasUserData(): Promise<boolean>;
   sync(): Promise<boolean>;
   stop(): Promise<void>;
   reset(): Promise<void>;
+  destroy(): Promise<void>;
 
   readBinaryFile(path: string): Promise<SandboxResult<Uint8Array>>;
   writeFile(

@@ -162,6 +162,11 @@ export async function openPersistentDataDisk(
   return new CowDisk(base, { store }).open({ onMismatch: "clear" });
 }
 
+export function hasPersistentDataDiskData(storage: DurableObjectStorage): boolean {
+  const index = storage.kv.get<Uint32Array>(INDEX_KEY);
+  return index !== undefined && index.length > 0;
+}
+
 export function clearPersistentDataDisk(storage: DurableObjectStorage): void {
   const kv = storage.kv;
   storage.transactionSync(() => {

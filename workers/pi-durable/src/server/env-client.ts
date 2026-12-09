@@ -10,6 +10,16 @@ import {
   type TransportEvents,
 } from "@earendil-works/pi-env";
 
+import { createUnkernelExecutionEnv } from "../../../unkernel-sandbox/src/execution-env.ts";
+import type { UnkernelSandboxRpc } from "../../../unkernel-sandbox/src/protocol.ts";
+import {
+  BUILTIN_SANDBOX_ALIAS,
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_DEFAULT_HOME,
+  BUILTIN_SANDBOX_ENV_ID,
+  BUILTIN_SANDBOX_HOST_NAME,
+  type ProjectEnvGrantSummary,
+} from "../shared/protocol.ts";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import updateEnvHostInfo from "../sql/update_env_host_info.sql";
 import {
@@ -20,6 +30,26 @@ import {
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
+
+export function isBuiltinSandboxEnvId(grantId: string | undefined | null): boolean {
+  return grantId === BUILTIN_SANDBOX_ENV_ID;
+}
+
+export function createBuiltinSandboxSummary(): ProjectEnvGrantSummary {
+  return {
+    id: BUILTIN_SANDBOX_ENV_ID,
+    hostId: BUILTIN_SANDBOX_ENV_ID,
+    alias: BUILTIN_SANDBOX_ALIAS,
+    hostName: BUILTIN_SANDBOX_HOST_NAME,
+    defaultCwd: BUILTIN_SANDBOX_DEFAULT_CWD,
+    grantedBy: "system",
+    grantedByName: "项目内置",
+    online: true,
+    os: "linux",
+    arch: "arm64",
+    builtin: true,
+  };
+}
 
 const CHANNEL_OPEN_TIMEOUT_MS = 25_000;
 const CONNECTION_IDLE_TIMEOUT_MS = 30_000;
@@ -71,6 +101,8 @@ export interface ResolvedConversationEnv {
   readonly hostName: string;
   readonly cwd: string;
   readonly remoteInfo: RemoteInfo;
+  readonly isBuiltinSandbox?: boolean;
+  readonly hasUserData?: () => Promise<boolean>;
 }
 
 function wrapEnvWithActivityTracking(
@@ -134,6 +166,44 @@ export class ProjectEnvManager {
     const envDoc = await target.read.snapshot(ConversationEnvDoc, target.conversationId, context);
     const grantId = envDoc?.grantId;
     if (!grantId) return undefined;
+
+    if (isBuiltinSandboxEnvId(grantId)) {
+      const sandboxStub = this.#env.UNKERNEL_SANDBOX.getByName(
+        projectId,
+      ) as unknown as UnkernelSandboxRpc;
+      const resolvedCwd = target.cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD;
+      const rawEnv = createUnkernelExecutionEnv({
+        sandbox: sandboxStub,
+        id: `unkernel:${projectId}`,
+        cwd: resolvedCwd,
+        home: BUILTIN_SANDBOX_DEFAULT_HOME,
+      });
+      const remoteInfo: RemoteInfo = {
+        protocol: 1,
+        version: "unkernel",
+        os: "linux",
+        arch: "arm64",
+        home: BUILTIN_SANDBOX_DEFAULT_HOME,
+        tmpdir: "/tmp",
+        separator: "/",
+        cwd: resolvedCwd,
+        driveCwds: {},
+        pid: 1,
+      };
+      const resolved: ResolvedConversationEnv = {
+        env: rawEnv,
+        grantId: BUILTIN_SANDBOX_ENV_ID,
+        hostId: BUILTIN_SANDBOX_ENV_ID,
+        alias: BUILTIN_SANDBOX_ALIAS,
+        hostName: BUILTIN_SANDBOX_HOST_NAME,
+        cwd: resolvedCwd,
+        remoteInfo,
+        isBuiltinSandbox: true,
+        hasUserData: () => sandboxStub.hasUserData(),
+      };
+      this.#resolvedMeta.set(rawEnv, resolved);
+      return resolved;
+    }
 
     const grant = await getProjectEnvGrant.run(this.#env.DB, {
       id: grantId,

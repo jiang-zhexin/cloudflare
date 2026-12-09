@@ -1,10 +1,16 @@
 import type { FileInfo, LineScan, WatchTarget } from "@earendil-works/pi-durable/env";
 import { DurableObject } from "cloudflare:workers";
 import unkernelWasm from "unkernel/unkernel.wasm";
-import { createKernel, type KernelInstance } from "unkernel/web";
+import { createKernel, NetStack, type KernelInstance } from "unkernel/web";
 
-import { clearPersistentDataDisk, openPersistentDataDisk } from "./disk.ts";
+import {
+  clearPersistentDataDisk,
+  hasPersistentDataDiskData,
+  openPersistentDataDisk,
+} from "./disk.ts";
+import { DEFAULT_DISTRO_ASSET_PATH, loadDistroFromAssets } from "./distro.ts";
 import { GuestRuntime } from "./guest.ts";
+import { createCloudflareNetBackend } from "./net.ts";
 import type {
   SandboxExecRequest,
   SandboxExecResult,
@@ -19,7 +25,9 @@ import type {
 
 export const DEFAULT_SANDBOX_MEMORY_MIB = 64;
 export const DEFAULT_SANDBOX_IDLE_TIMEOUT_MS = 60_000;
-export const DEFAULT_SANDBOX_CWD = "/data";
+export const DEFAULT_SANDBOX_USER = "user";
+export const DEFAULT_SANDBOX_HOME = "/home/user";
+export const DEFAULT_SANDBOX_CWD = "/home/user/workspace";
 
 const SYNC_DEBOUNCE_MS = 100;
 
@@ -46,13 +54,18 @@ function disableWorkerdWaitAsync(): void {
   }
 }
 
+export interface UnkernelSandboxEnv {
+  readonly ASSETS: Fetcher;
+}
+
 /**
- * Durable Object hosting a Linux 7.x VM via `unkernel` with persistent ext4 storage in DO KV.
+ * Durable Object hosting an Alpine Linux VM via `unkernel` with persistent ext4 storage in DO KV
+ * and native outbound TCP/DNS networking.
  *
  * Deploy as its own Worker and wrap a stub on the caller side with `UnkernelExecutionEnv`
  * to expose a full `@earendil-works/pi-durable/env` `ExecutionEnv`.
  */
-export class UnkernelSandboxDurableObject<TEnv = Env>
+export class UnkernelSandboxDurableObject<TEnv extends UnkernelSandboxEnv = Env>
   extends DurableObject<TEnv>
   implements UnkernelSandboxRpc
 {
@@ -60,9 +73,13 @@ export class UnkernelSandboxDurableObject<TEnv = Env>
   protected memoryMiB = DEFAULT_SANDBOX_MEMORY_MIB;
   /** Sync and stop the idle VM after this many milliseconds (0 disables auto-stop). */
   protected idleTimeoutMs = DEFAULT_SANDBOX_IDLE_TIMEOUT_MS;
-  /** Optional HTTP(S) URL of a read-only distro image (e.g. alpine.erofs) served with Range requests. */
-  protected distroUrl: string | undefined = undefined;
-  /** Default working directory inside the guest (mounted on persistent `/data` ext4 disk). */
+  /** Path of the read-only distro image inside static `ASSETS`. */
+  protected distroAssetPath = DEFAULT_DISTRO_ASSET_PATH;
+  /** Guest user account used for file operations and command execution. */
+  protected guestUser = DEFAULT_SANDBOX_USER;
+  /** Home directory inside the guest. */
+  protected defaultHome = DEFAULT_SANDBOX_HOME;
+  /** Default working directory inside the guest (persisted on the Alpine overlay). */
   protected defaultCwd = DEFAULT_SANDBOX_CWD;
 
   #vm: KernelInstance | undefined;
@@ -80,19 +97,46 @@ export class UnkernelSandboxDurableObject<TEnv = Env>
     if (this.#booting === undefined) {
       this.#booting = (async () => {
         disableWorkerdWaitAsync();
-        const dataDisk = await openPersistentDataDisk(this.ctx.storage, unkernelWasm);
-        const vm = await createKernel({
-          kernel: unkernelWasm,
-          memoryMiB: this.memoryMiB,
-          jit: false,
-          disks: [dataDisk],
-          ...(this.distroUrl === undefined ? {} : { distro: this.distroUrl }),
-          log: (msg) => console.log(`[unkernel] ${msg}`),
+        const [distroDisk, dataDisk] = await Promise.all([
+          loadDistroFromAssets(this.env.ASSETS, this.distroAssetPath),
+          openPersistentDataDisk(this.ctx.storage, unkernelWasm),
+        ]);
+        const netBackend = createCloudflareNetBackend();
+        const net = new NetStack({
+          backend: netBackend,
+          log: (msg) => console.log(`[unkernel:net] ${msg}`),
         });
-        const guest = new GuestRuntime(vm, () => this.#scheduleSync());
+        let vm: KernelInstance;
+        try {
+          vm = await createKernel({
+            kernel: unkernelWasm,
+            memoryMiB: this.memoryMiB,
+            jit: false,
+            distro: distroDisk,
+            disks: [dataDisk],
+            net,
+            log: (msg) => console.log(`[unkernel] ${msg}`),
+          });
+        } catch (error) {
+          netBackend.close?.();
+          throw error;
+        }
+        const ensureCwd = await vm.exec("mkdir", ["-p", "--", this.defaultCwd], {
+          user: this.guestUser,
+        });
+        if (ensureCwd.exitCode !== 0) {
+          vm.stop({ reason: "failed to prepare workspace directory" });
+          await vm.exited.catch(() => undefined);
+          netBackend.close?.();
+          throw new Error(
+            `Failed to create workspace directory "${this.defaultCwd}": ${ensureCwd.stderr.trim() || `exit ${ensureCwd.exitCode}`}`,
+          );
+        }
+        const guest = new GuestRuntime(vm, () => this.#scheduleSync(), this.guestUser);
         this.#vm = vm;
         this.#guest = guest;
         void vm.exited.then(() => {
+          netBackend.close?.();
           if (this.#vm === vm) {
             this.#vm = undefined;
             this.#guest = undefined;
@@ -159,11 +203,18 @@ export class UnkernelSandboxDurableObject<TEnv = Env>
     return {
       os: "linux",
       arch: "arm64",
-      home: "/root",
+      home: this.defaultHome,
       tmpdir: "/tmp",
       cwd: this.defaultCwd,
       memoryMiB: this.memoryMiB,
     };
+  }
+
+  async hasUserData(): Promise<boolean> {
+    if (this.#vm !== undefined && !this.#vm.kernel.result) {
+      return true;
+    }
+    return hasPersistentDataDiskData(this.ctx.storage);
   }
 
   async sync(): Promise<boolean> {
@@ -195,6 +246,11 @@ export class UnkernelSandboxDurableObject<TEnv = Env>
   async reset(): Promise<void> {
     await this.stop();
     clearPersistentDataDisk(this.ctx.storage);
+  }
+
+  async destroy(): Promise<void> {
+    await this.stop();
+    await this.ctx.storage.deleteAll();
   }
 
   readBinaryFile(path: string): Promise<SandboxResult<Uint8Array>> {

@@ -3,6 +3,11 @@ import type { ConversationView, Cursor, EntryRecord } from "@earendil-works/pi-d
 import * as v from "valibot";
 
 export const ROOT_CONVERSATION_ID = 1;
+export const BUILTIN_SANDBOX_ENV_ID = "builtin:sandbox";
+export const BUILTIN_SANDBOX_ALIAS = "云端沙盒";
+export const BUILTIN_SANDBOX_HOST_NAME = "Alpine Linux (Unkernel)";
+export const BUILTIN_SANDBOX_DEFAULT_HOME = "/home/user";
+export const BUILTIN_SANDBOX_DEFAULT_CWD = "/home/user/workspace";
 export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
@@ -254,6 +259,7 @@ export interface ProjectEnvGrantSummary {
   readonly online: boolean;
   readonly os?: string;
   readonly arch?: string;
+  readonly builtin?: boolean;
 }
 
 export interface ConversationSummary {

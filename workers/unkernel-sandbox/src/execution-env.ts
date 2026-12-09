@@ -45,9 +45,9 @@ export interface UnkernelExecutionEnvOptions {
   readonly sandbox: UnkernelSandboxRpc;
   /** File namespace identifier (e.g. `unkernel:<sandboxId>`). */
   readonly id: string;
-  /** Initial working directory inside the guest. Default `/data`. */
+  /** Initial working directory inside the guest. Default `/home/user/workspace`. */
   readonly cwd?: string;
-  /** Home directory used for `~` expansion. Default `/root`. */
+  /** Home directory used for `~` expansion. Default `/home/user`. */
   readonly home?: string;
   /** Base environment variables merged when `inheritEnv !== false`. */
   readonly shellEnv?: Readonly<Record<string, string>>;
@@ -378,9 +378,9 @@ export class UnkernelExecutionEnv implements ExecutionEnv {
 
   constructor(options: UnkernelExecutionEnvOptions) {
     this.id = options.id;
-    this.cwd = options.cwd ?? "/data";
+    this.cwd = options.cwd ?? "/home/user/workspace";
     this.#sandbox = options.sandbox;
-    this.#home = options.home ?? "/root";
+    this.#home = options.home ?? "/home/user";
     this.#shellEnv = options.shellEnv ?? {};
     this.#watchIntervalMs = options.watchIntervalMs ?? DEFAULT_WATCH_INTERVAL_MS;
   }

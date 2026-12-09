@@ -536,7 +536,6 @@ const CODEMODE_MODEL_SECTIONS = [
             <div class="card-head">
               <div>
                 <h2>执行环境</h2>
-                <p>授权你名下的执行机器给本项目，供 AI 在对话中读写文件与执行命令。</p>
               </div>
               <button
                 type="button"
@@ -550,7 +549,7 @@ const CODEMODE_MODEL_SECTIONS = [
               </button>
             </div>
 
-            <div class="env-default-row" data-env-default-row hidden>
+            <div class="env-default-row" data-env-default-row>
               <div class="field">
                 <label for="default-env-grant-select">新对话默认执行环境</label>
                 <div class="env-default-controls">
@@ -562,6 +561,29 @@ const CODEMODE_MODEL_SECTIONS = [
                 </p>
               </div>
             </div>
+
+            <ul class="item-list env-builtin-list" data-builtin-sandbox-list>
+              <li class="row item env-grant-item">
+                <div class="item-main">
+                  <div class="item-title">
+                    <strong data-sandbox-alias>云端沙盒</strong>
+                    <span class="badge neutral">项目内置</span>
+                  </div>
+                  <p class="mcp-detail" data-sandbox-detail>
+                    Alpine Linux (arm64) · 默认目录：/home/user/workspace
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="danger-btn"
+                  data-reset-sandbox-trigger
+                  popovertarget="reset-sandbox-dialog"
+                  hidden
+                >
+                  重置沙盒
+                </button>
+              </li>
+            </ul>
 
             <p class="section-status" data-env-grants-status role="status"></p>
             <ul class="item-list" data-env-grants></ul>
@@ -908,6 +930,34 @@ const CODEMODE_MODEL_SECTIONS = [
               </button>
             </div>
           </form>
+        </dialog>
+
+        <dialog
+          id="reset-sandbox-dialog"
+          popover="auto"
+          data-reset-sandbox-dialog
+          aria-labelledby="reset-sandbox-title"
+        >
+          <h1 id="reset-sandbox-title" class="dialog-title">
+            重置项目云端沙盒
+          </h1>
+          <p class="dialog-body">
+            将停止当前沙盒并清空项目持久化磁盘中的所有文件、已安装包与工作区数据（/home/user/workspace），且无法恢复。历史对话记录不受影响。
+          </p>
+          <p class="dialog-error" data-reset-sandbox-error role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              popovertarget="reset-sandbox-dialog"
+              popovertargetaction="hide"
+              autofocus
+            >
+              取消
+            </button>
+            <button type="button" class="primary" data-action="confirm-reset-sandbox">
+              确认重置
+            </button>
+          </div>
         </dialog>
 
         <div id="env-grant-actions-menu" class="action-menu" popover="auto" data-env-grant-menu>
@@ -2030,6 +2080,9 @@ const CODEMODE_MODEL_SECTIONS = [
     border-block-start: 1px solid var(--border);
   }
   .env-default-row {
+    margin-block-end: 0.85rem;
+  }
+  .env-builtin-list {
     margin-block-end: 0.85rem;
   }
   .env-default-row[hidden] {

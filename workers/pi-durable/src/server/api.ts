@@ -8,7 +8,14 @@ import { batch } from "reylo";
 import * as v from "valibot";
 
 import { isBuiltinToolId } from "../shared/builtin-tools.ts";
-import { SCOPED_MODEL_TYPES, thinkingLevelSchema } from "../shared/protocol.ts";
+import {
+  BUILTIN_SANDBOX_ALIAS,
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_ENV_ID,
+  BUILTIN_SANDBOX_HOST_NAME,
+  SCOPED_MODEL_TYPES,
+  thinkingLevelSchema,
+} from "../shared/protocol.ts";
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
 import clearUserMcpServerOAuth from "../sql/clear_user_mcp_server_oauth.sql";
@@ -1465,6 +1472,16 @@ const api = baseApp
       };
     });
 
+    const sandbox = {
+      id: BUILTIN_SANDBOX_ENV_ID,
+      alias: BUILTIN_SANDBOX_ALIAS,
+      hostName: BUILTIN_SANDBOX_HOST_NAME,
+      defaultCwd: BUILTIN_SANDBOX_DEFAULT_CWD,
+      os: "linux",
+      arch: "arm64",
+      memoryMiB: 64,
+    };
+
     return c.json(
       {
         project: membership,
@@ -1473,6 +1490,7 @@ const api = baseApp
         credentials,
         mcpGrants,
         envGrants,
+        sandbox,
         settings,
       },
       200,
@@ -1518,7 +1536,27 @@ const api = baseApp
     }
 
     await deleteProject.run(c.env.DB, { id: projectId });
-    await c.env.SESSIONS.getByName(projectId).destroy();
+    await Promise.all([
+      c.env.SESSIONS.getByName(projectId).destroy(),
+      c.env.UNKERNEL_SANDBOX.getByName(projectId).destroy(),
+    ]);
+    return c.json({ ok: true as const }, 200);
+  })
+  .post("/projects/:projectId/sandbox/reset", async (c) => {
+    const { user } = c.get("auth");
+    const projectId = c.req.param("projectId");
+    const membership = await getProjectMembership.run(c.env.DB, {
+      project_id: projectId,
+      user_id: user.id,
+    });
+    if (membership === null) {
+      return c.json({ error: "Project not found" }, 404);
+    }
+    if (membership.role !== "owner") {
+      return c.json({ error: "仅项目 Owner 可以重置云端沙盒。" }, 403);
+    }
+
+    await c.env.UNKERNEL_SANDBOX.getByName(projectId).reset();
     return c.json({ ok: true as const }, 200);
   })
   .put("/projects/:projectId/settings", sValidator("json", updateSettingsBody), async (c) => {

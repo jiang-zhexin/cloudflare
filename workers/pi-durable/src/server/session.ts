@@ -47,6 +47,8 @@ import {
   type BuiltinToolId,
 } from "../shared/builtin-tools.ts";
 import {
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_ENV_ID,
   DEFAULT_INITIAL_WINDOW_ENTRIES,
   InvalidClientCommand,
   isScopedModelType,
@@ -77,6 +79,8 @@ import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
 import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./credentials.ts";
 import {
   ConversationEnvDoc,
+  createBuiltinSandboxSummary,
+  isBuiltinSandboxEnvId,
   POWERSHELL_TOOL_EXTENSION_NAME,
   ProjectEnvManager,
   type createProjectCodingToolsExtension,
@@ -897,7 +901,10 @@ export class Session extends DurableObject<Env> {
         this.#envManager.closeHost(hostId);
       }
     }
-    if (this.#settings.defaultEnvGrantId !== undefined) {
+    if (
+      this.#settings.defaultEnvGrantId !== undefined &&
+      !isBuiltinSandboxEnvId(this.#settings.defaultEnvGrantId)
+    ) {
       const existing = await getProjectEnvGrant.run(this.env.DB, {
         id: this.#settings.defaultEnvGrantId,
         project_id: projectId,
@@ -964,8 +971,54 @@ export class Session extends DurableObject<Env> {
     }
   }
 
+  #resolveEffectiveDefaultEnvGrantId(availableGrantIds?: ReadonlySet<string>): string | undefined {
+    const stored = this.#settings.defaultEnvGrantId;
+    if (stored === undefined || stored === "none") {
+      return undefined;
+    }
+    if (isBuiltinSandboxEnvId(stored)) {
+      return BUILTIN_SANDBOX_ENV_ID;
+    }
+    if (availableGrantIds === undefined || availableGrantIds.has(stored)) {
+      return stored;
+    }
+    return undefined;
+  }
+
+  async #resolveRequestedEnvGrant(grantId: string): Promise<{
+    readonly id: string;
+    readonly defaultCwd: string;
+    readonly hasPowerShell: boolean;
+  }> {
+    if (isBuiltinSandboxEnvId(grantId)) {
+      return {
+        id: BUILTIN_SANDBOX_ENV_ID,
+        defaultCwd: BUILTIN_SANDBOX_DEFAULT_CWD,
+        hasPowerShell: false,
+      };
+    }
+    const projectId = this.#projectId;
+    if (projectId === undefined) {
+      throw new Error("项目未初始化，无法绑定执行环境。");
+    }
+    const grant = await getProjectEnvGrant.run(this.env.DB, {
+      id: grantId,
+      project_id: projectId,
+    });
+    if (grant === null) {
+      throw new Error("所选执行环境不存在或已被撤销，请重新选择。");
+    }
+    const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
+    return {
+      id: grant.id,
+      defaultCwd: grant.default_cwd,
+      hasPowerShell: hostOs === "windows",
+    };
+  }
+
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
     if (projectId !== undefined) await this.#ensureProjectId(projectId);
+    const effectiveDefaultEnvGrantId = this.#resolveEffectiveDefaultEnvGrantId();
     return {
       ...(this.#settings.defaultModel === undefined
         ? {}
@@ -977,9 +1030,9 @@ export class Session extends DurableObject<Env> {
         ? {}
         : { enabledModels: this.#settings.enabledModels }),
       builtinTools: resolveAllBuiltinToolSettings(this.#settings.builtinTools),
-      ...(this.#settings.defaultEnvGrantId === undefined
+      ...(effectiveDefaultEnvGrantId === undefined
         ? {}
-        : { defaultEnvGrantId: this.#settings.defaultEnvGrantId }),
+        : { defaultEnvGrantId: effectiveDefaultEnvGrantId }),
     };
   }
 
@@ -1094,11 +1147,14 @@ export class Session extends DurableObject<Env> {
     let nextDefaultEnvGrantId = this.#settings.defaultEnvGrantId;
     let defaultEnvChanged = false;
     if (patch.defaultEnvGrantId !== undefined) {
-      if (patch.defaultEnvGrantId === null || patch.defaultEnvGrantId.trim().length === 0) {
+      const trimmed = patch.defaultEnvGrantId?.trim() ?? "";
+      if (trimmed.length === 0) {
         nextDefaultEnvGrantId = undefined;
+      } else if (isBuiltinSandboxEnvId(trimmed)) {
+        nextDefaultEnvGrantId = BUILTIN_SANDBOX_ENV_ID;
       } else {
         const grant = await getProjectEnvGrant.run(this.env.DB, {
-          id: patch.defaultEnvGrantId.trim(),
+          id: trimmed,
           project_id: projectId,
         });
         if (grant === null) {
@@ -1443,7 +1499,7 @@ export class Session extends DurableObject<Env> {
 
       const requestedGrantId =
         input.envGrantId === undefined
-          ? (this.#settings.defaultEnvGrantId ?? null)
+          ? (this.#resolveEffectiveDefaultEnvGrantId() ?? null)
           : input.envGrantId;
       let resolvedEnvGrant:
         | {
@@ -1453,23 +1509,7 @@ export class Session extends DurableObject<Env> {
           }
         | undefined;
       if (requestedGrantId !== null) {
-        const projectId = this.#projectId;
-        if (projectId === undefined) {
-          throw new Error("项目未初始化，无法绑定执行环境。");
-        }
-        const grant = await getProjectEnvGrant.run(this.env.DB, {
-          id: requestedGrantId,
-          project_id: projectId,
-        });
-        if (grant === null) {
-          throw new Error("所选执行环境不存在或已被撤销，请重新选择。");
-        }
-        const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
-        resolvedEnvGrant = {
-          id: grant.id,
-          defaultCwd: grant.default_cwd,
-          hasPowerShell: hostOs === "windows",
-        };
+        resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
       }
 
       const resolvedCwd =
@@ -1532,7 +1572,7 @@ export class Session extends DurableObject<Env> {
           ),
         };
       }, BACKGROUND_CONTEXT);
-      if (boundState.grantId !== undefined) {
+      if (boundState.grantId !== undefined && !isBuiltinSandboxEnvId(boundState.grantId)) {
         const projectId = this.#projectId;
         const grant =
           projectId === undefined
@@ -2118,23 +2158,7 @@ export class Session extends DurableObject<Env> {
             }
           | undefined;
         if (command.envGrantId !== null) {
-          const projectId = this.#projectId;
-          if (projectId === undefined) {
-            throw new Error("项目未初始化，无法绑定执行环境。");
-          }
-          const grant = await getProjectEnvGrant.run(this.env.DB, {
-            id: command.envGrantId,
-            project_id: projectId,
-          });
-          if (grant === null) {
-            throw new Error("所选执行环境不存在或已被撤销。");
-          }
-          const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
-          resolvedGrant = {
-            id: grant.id,
-            defaultCwd: grant.default_cwd,
-            hasPowerShell: hostOs === "windows",
-          };
+          resolvedGrant = await this.#resolveRequestedEnvGrant(command.envGrantId);
         }
 
         const resolvedCwd =
@@ -2277,11 +2301,9 @@ export class Session extends DurableObject<Env> {
       this.#sessionSnapshot(),
       this.#listProjectEnvGrantsWithStatus(),
     ]);
-    const defaultEnvGrantId =
-      this.#settings.defaultEnvGrantId !== undefined &&
-      envGrants.some((grant) => grant.id === this.#settings.defaultEnvGrantId)
-        ? this.#settings.defaultEnvGrantId
-        : undefined;
+    const defaultEnvGrantId = this.#resolveEffectiveDefaultEnvGrantId(
+      new Set(envGrants.map((grant) => grant.id)),
+    );
     return {
       type: "session.snapshot",
       conversations,
@@ -2292,10 +2314,11 @@ export class Session extends DurableObject<Env> {
   }
 
   async #listProjectEnvGrantsWithStatus(): Promise<readonly ProjectEnvGrantSummary[]> {
+    const builtinSandbox = createBuiltinSandboxSummary();
     const projectId = this.#projectId;
-    if (projectId === undefined) return [];
+    if (projectId === undefined) return [builtinSandbox];
     const rows = await listProjectEnvGrants.run(this.env.DB, { project_id: projectId });
-    if (rows.length === 0) return [];
+    if (rows.length === 0) return [builtinSandbox];
 
     const uniqueHostIds = [...new Set(rows.map((row) => row.host_id))];
     const statuses = await Promise.all(
@@ -2310,18 +2333,21 @@ export class Session extends DurableObject<Env> {
     );
     const onlineByHostId = new Map(statuses);
 
-    return rows.map((row) => ({
-      id: row.id,
-      hostId: row.host_id,
-      alias: row.alias,
-      hostName: row.host_name,
-      defaultCwd: row.default_cwd,
-      grantedBy: row.granted_by,
-      grantedByName: row.granted_by_name,
-      online: onlineByHostId.get(row.host_id) ?? false,
-      ...(row.host_os ? { os: row.host_os } : {}),
-      ...(row.host_arch ? { arch: row.host_arch } : {}),
-    }));
+    return [
+      builtinSandbox,
+      ...rows.map((row) => ({
+        id: row.id,
+        hostId: row.host_id,
+        alias: row.alias,
+        hostName: row.host_name,
+        defaultCwd: row.default_cwd,
+        grantedBy: row.granted_by,
+        grantedByName: row.granted_by_name,
+        online: onlineByHostId.get(row.host_id) ?? false,
+        ...(row.host_os ? { os: row.host_os } : {}),
+        ...(row.host_arch ? { arch: row.host_arch } : {}),
+      })),
+    ];
   }
 
   async #scanAllConversations(tx: Tx): Promise<readonly ConversationRecord[]> {

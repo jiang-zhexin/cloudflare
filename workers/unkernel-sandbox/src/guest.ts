@@ -275,12 +275,14 @@ done
 export class GuestRuntime {
   readonly #vm: KernelInstance;
   readonly #onMutate: () => void;
+  readonly #user: string;
   readonly #readers = new Map<string, OpenReaderHandle>();
   readonly #activeExecs = new Map<string, ActiveExecHandle>();
 
-  constructor(vm: KernelInstance, onMutate: () => void) {
+  constructor(vm: KernelInstance, onMutate: () => void, user = "user") {
     this.#vm = vm;
     this.#onMutate = onMutate;
+    this.#user = user;
   }
 
   get activeCount(): number {
@@ -298,12 +300,12 @@ export class GuestRuntime {
     const check = await this.#vm.exec(
       "sh",
       ["-c", 'if [ ! -e "$1" ]; then exit 2; fi; if [ -d "$1" ]; then exit 21; fi', "_", path],
-      { user: "root" },
+      { user: this.#user },
     );
     if (check.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(check.stderr, path, check.exitCode) };
     }
-    const proc = await this.#vm.spawn("cat", ["--", path], { pty: false, user: "root" });
+    const proc = await this.#vm.spawn("cat", ["--", path], { pty: false, user: this.#user });
     void proc.stdin.close().catch(() => undefined);
     const [stdout, stderrBytes, end] = await Promise.all([
       readAllBytes(proc.stdout),
@@ -337,7 +339,7 @@ export class GuestRuntime {
 
     const proc = await this.#vm.spawn("sh", ["-c", script, "_", path], {
       pty: false,
-      user: "root",
+      user: this.#user,
     });
 
     const stdoutDrain = proc.stdout.cancel().catch(() => undefined);
@@ -383,7 +385,7 @@ export class GuestRuntime {
         path,
         String(size),
       ],
-      { user: "root" },
+      { user: this.#user },
     );
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
@@ -401,7 +403,7 @@ export class GuestRuntime {
         "_",
         path,
       ],
-      { user: "root" },
+      { user: this.#user },
     );
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
@@ -419,7 +421,7 @@ export class GuestRuntime {
         "_",
         path,
       ],
-      { user: "root" },
+      { user: this.#user },
     );
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
@@ -438,7 +440,7 @@ export class GuestRuntime {
         sourcePath,
         destinationPath,
       ],
-      { user: "root" },
+      { user: this.#user },
     );
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, sourcePath, res.exitCode) };
@@ -448,7 +450,9 @@ export class GuestRuntime {
   }
 
   async fileInfo(path: string): Promise<SandboxResult<FileInfo>> {
-    const res = await this.#vm.exec("stat", ["-c", "%f|%s|%Y|%y", "--", path], { user: "root" });
+    const res = await this.#vm.exec("stat", ["-c", "%f|%s|%Y|%y", "--", path], {
+      user: this.#user,
+    });
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
     }
@@ -458,7 +462,7 @@ export class GuestRuntime {
   async listDir(path: string): Promise<SandboxResult<FileInfo[]>> {
     const res = await this.#vm.exec("sh", ["-c", LIST_DIR_SCRIPT, "_", path], {
       encoding: "buffer",
-      user: "root",
+      user: this.#user,
     });
     if (res.exitCode !== 0) {
       return {
@@ -485,7 +489,7 @@ export class GuestRuntime {
   async listDirNames(path: string): Promise<SandboxResult<string[]>> {
     const res = await this.#vm.exec("sh", ["-c", LIST_DIR_NAMES_SCRIPT, "_", path], {
       encoding: "buffer",
-      user: "root",
+      user: this.#user,
     });
     if (res.exitCode !== 0) {
       return {
@@ -502,7 +506,7 @@ export class GuestRuntime {
     if (names.length === 0) return sandboxOk([]);
     const res = await this.#vm.exec("sh", ["-c", STAT_BATCH_SCRIPT, "_", dirPath, ...names], {
       encoding: "buffer",
-      user: "root",
+      user: this.#user,
     });
     if (res.exitCode !== 0) {
       return {
@@ -525,7 +529,7 @@ export class GuestRuntime {
     const res = await this.#vm.exec(
       "sh",
       ["-c", 'if [ ! -e "$1" ]; then exit 2; fi; realpath "$1"', "_", path],
-      { user: "root" },
+      { user: this.#user },
     );
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
@@ -535,7 +539,7 @@ export class GuestRuntime {
 
   async createDir(path: string, recursive: boolean): Promise<SandboxResult<void>> {
     const args = recursive ? ["-p", "--", path] : ["--", path];
-    const res = await this.#vm.exec("mkdir", args, { user: "root" });
+    const res = await this.#vm.exec("mkdir", args, { user: this.#user });
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
     }
@@ -556,7 +560,7 @@ export class GuestRuntime {
       script =
         'if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 2; fi; if [ -d "$1" ] && [ ! -L "$1" ]; then exit 21; fi; rm -- "$1"';
     }
-    const res = await this.#vm.exec("sh", ["-c", script, "_", path], { user: "root" });
+    const res = await this.#vm.exec("sh", ["-c", script, "_", path], { user: this.#user });
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, path, res.exitCode) };
     }
@@ -566,7 +570,9 @@ export class GuestRuntime {
 
   async createTempDir(prefix?: string): Promise<SandboxResult<string>> {
     const safePrefix = (prefix ?? "tmp-").replace(/\//g, "_");
-    const res = await this.#vm.exec("mktemp", ["-d", `/tmp/${safePrefix}XXXXXX`], { user: "root" });
+    const res = await this.#vm.exec("mktemp", ["-d", `/tmp/${safePrefix}XXXXXX`], {
+      user: this.#user,
+    });
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, undefined, res.exitCode) };
     }
@@ -598,7 +604,7 @@ export class GuestRuntime {
         path,
         noFollow ? "1" : "0",
       ],
-      { user: "root" },
+      { user: this.#user },
     );
     if (validate.exitCode !== 0) {
       if (validate.exitCode === 40) {
@@ -621,7 +627,7 @@ export class GuestRuntime {
     const proc = await this.#vm.spawn(
       "sh",
       ["-c", 'exec 3< "$1" || exit 1; printf "%s\\n" "$$"; read _', "_", path],
-      { pty: false, user: "root" },
+      { pty: false, user: this.#user },
     );
 
     const stderrPromise = readAllBytes(proc.stderr);
@@ -674,7 +680,7 @@ export class GuestRuntime {
       return sandboxFileErr("invalid", "Binary reader is closed");
     }
     const res = await this.#vm.exec("stat", ["-L", "-c", "%f|%s|%Y|%y", "--", handle.fdPath], {
-      user: "root",
+      user: this.#user,
     });
     if (res.exitCode !== 0) {
       return { ok: false, error: fileErrorFromStderr(res.stderr, handle.path, res.exitCode) };
@@ -715,7 +721,7 @@ export class GuestRuntime {
         String(offset + 1),
         String(length),
       ],
-      { pty: false, user: "root" },
+      { pty: false, user: this.#user },
     );
     void proc.stdin.close().catch(() => undefined);
     const [stdout, stderrBytes, end] = await Promise.all([
@@ -754,7 +760,10 @@ export class GuestRuntime {
     }
 
     const scanner = new LineScanner(startLine, endLine);
-    const proc = await this.#vm.spawn("cat", ["--", handle.fdPath], { pty: false, user: "root" });
+    const proc = await this.#vm.spawn("cat", ["--", handle.fdPath], {
+      pty: false,
+      user: this.#user,
+    });
     void proc.stdin.close().catch(() => undefined);
     const stderrPromise = readAllBytes(proc.stderr);
 
@@ -817,7 +826,7 @@ export class GuestRuntime {
         excludedNames,
       );
     }
-    const res = await this.#vm.exec("sh", args, { encoding: "buffer", user: "root" });
+    const res = await this.#vm.exec("sh", args, { encoding: "buffer", user: this.#user });
     if (res.exitCode !== 0) {
       return {
         ok: false,
@@ -864,7 +873,7 @@ export class GuestRuntime {
         pty: false,
         cwd: request.cwd,
         ...(env === undefined ? {} : { env }),
-        user: "root",
+        user: this.#user,
       });
     } catch (error) {
       if (error instanceof PtyError && error.code === "EREMOTE") {
@@ -1012,7 +1021,7 @@ export class GuestRuntime {
     try {
       // Kill the process group so child processes (e.g. `sh -c "sleep 10"`) exit immediately.
       await this.#vm
-        .exec("kill", ["-9", `-${handle.proc.pid}`], { user: "root" })
+        .exec("kill", ["-9", `-${handle.proc.pid}`], { user: this.#user })
         .catch(() => undefined);
     } catch {
       // Ignore if already exited.

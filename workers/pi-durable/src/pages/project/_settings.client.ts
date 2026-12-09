@@ -39,6 +39,7 @@ import {
   type BuiltinToolId,
 } from "@/shared/builtin-tools.ts";
 import {
+  BUILTIN_SANDBOX_ENV_ID,
   isScopedModelType,
   SCOPED_MODEL_TYPES,
   THINKING_LEVELS,
@@ -303,6 +304,21 @@ class ProjectSettings extends HTMLElement {
   get #envDefaultRow() {
     return this.querySelector<HTMLElement>("[data-env-default-row]");
   }
+  get #sandboxAliasEl() {
+    return this.querySelector<HTMLElement>("[data-sandbox-alias]");
+  }
+  get #sandboxDetailEl() {
+    return this.querySelector<HTMLElement>("[data-sandbox-detail]");
+  }
+  get #resetSandboxTrigger() {
+    return this.querySelector<HTMLButtonElement>("[data-reset-sandbox-trigger]");
+  }
+  get #resetSandboxDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-reset-sandbox-dialog]");
+  }
+  get #resetSandboxError() {
+    return this.querySelector<HTMLElement>("[data-reset-sandbox-error]");
+  }
   get #defaultEnvSelect() {
     return this.querySelector("[data-default-env-select]") as HTMLSelectElement | null;
   }
@@ -530,6 +546,16 @@ class ProjectSettings extends HTMLElement {
       { signal },
     );
     this.#setupEnvGrantMenu(signal);
+    this.#resetSandboxDialog?.addEventListener(
+      "toggle",
+      () => {
+        if (this.#resetSandboxError) {
+          this.#resetSandboxError.hidden = true;
+          this.#resetSandboxError.textContent = "";
+        }
+      },
+      { signal },
+    );
     this.addEventListener("pointerdown", (event) => this.#onPointerDown(event), { signal });
     this.addEventListener("keydown", (event) => this.#onKeyDown(event), { signal });
     document.addEventListener("focusin", (event) => this.#onDocumentFocusIn(event), { signal });
@@ -2363,6 +2389,32 @@ class ProjectSettings extends HTMLElement {
         break;
       }
 
+      case "confirm-reset-sandbox": {
+        if (!this.#isOwner) return;
+        button.disabled = true;
+        if (this.#resetSandboxError) {
+          this.#resetSandboxError.hidden = true;
+          this.#resetSandboxError.textContent = "";
+        }
+        try {
+          await apiClient.resetProjectSandbox(this.#projectId);
+          this.#resetSandboxDialog?.hidePopover();
+          if (this.#envGrantsStatus) {
+            this.#envGrantsStatus.textContent = "项目云端沙盒已重置。";
+          }
+        } catch (error) {
+          if (error instanceof UnauthorizedError) return;
+          if (this.#resetSandboxError) {
+            this.#resetSandboxError.textContent =
+              error instanceof ApiError ? error.message : "重置云端沙盒失败，请重试。";
+            this.#resetSandboxError.hidden = false;
+          }
+        } finally {
+          button.disabled = false;
+        }
+        break;
+      }
+
       case "revoke-env-grant": {
         const grantId = button.dataset.grantId ?? this.#menuEnvGrantId ?? undefined;
         this.#envGrantMenu?.hidePopover();
@@ -2411,9 +2463,10 @@ class ProjectSettings extends HTMLElement {
             const nextEnvGrants = this.#detail.envGrants.filter((g) => g.grantedBy !== userId);
             const { defaultEnvGrantId: prevDefaultEnvGrantId, ...restSettings } =
               this.#detail.settings;
-            const stillHasDefault =
+            const stillValidDefault =
               prevDefaultEnvGrantId !== undefined &&
-              nextEnvGrants.some((g) => g.id === prevDefaultEnvGrantId);
+              (prevDefaultEnvGrantId === BUILTIN_SANDBOX_ENV_ID ||
+                nextEnvGrants.some((g) => g.id === prevDefaultEnvGrantId));
             this.#detail = {
               ...this.#detail,
               members: this.#detail.members.filter((m) => m.userId !== userId),
@@ -2421,7 +2474,7 @@ class ProjectSettings extends HTMLElement {
               envGrants: nextEnvGrants,
               settings: {
                 ...restSettings,
-                ...(stillHasDefault ? { defaultEnvGrantId: prevDefaultEnvGrantId } : {}),
+                ...(stillValidDefault ? { defaultEnvGrantId: prevDefaultEnvGrantId } : {}),
               },
             };
             this.#renderMembers(this.#controller.signal);
@@ -2557,23 +2610,37 @@ class ProjectSettings extends HTMLElement {
       return fragment;
     });
 
+    if (this.#sandboxAliasEl) {
+      this.#sandboxAliasEl.textContent = detail.sandbox.alias;
+    }
+    if (this.#sandboxDetailEl) {
+      this.#sandboxDetailEl.textContent = `${detail.sandbox.hostName} (${detail.sandbox.os}/${detail.sandbox.arch}) · 默认目录：${detail.sandbox.defaultCwd}`;
+    }
+    if (this.#resetSandboxTrigger) {
+      this.#resetSandboxTrigger.hidden = !this.#isOwner;
+    }
+
     list.replaceChildren(...nodes);
     if (this.#envGrantsStatus) {
       this.#envGrantsStatus.textContent =
         detail.envGrants.length === 0
-          ? "暂未授权任何执行机器，点击右上角 + 授权你名下的机器。"
+          ? "暂未授权额外远端执行机器，如需使用本地机器可点击右上角 + 授权。"
           : "";
     }
 
     const defaultRow = this.#envDefaultRow;
     const defaultSelect = this.#defaultEnvSelect;
     if (defaultRow && defaultSelect) {
-      defaultRow.hidden = detail.envGrants.length === 0;
+      defaultRow.hidden = false;
       const options: HTMLOptionElement[] = [];
       const noneOpt = document.createElement("option");
       noneOpt.value = "";
       noneOpt.textContent = "不使用（仅纯对话）";
       options.push(noneOpt);
+      const sandboxOpt = document.createElement("option");
+      sandboxOpt.value = detail.sandbox.id;
+      sandboxOpt.textContent = `${detail.sandbox.alias}（项目内置）`;
+      options.push(sandboxOpt);
       for (const grant of detail.envGrants) {
         const opt = document.createElement("option");
         opt.value = grant.id;

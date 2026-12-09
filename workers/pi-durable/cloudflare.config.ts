@@ -2,6 +2,7 @@ import { bindings, defineConfig, defineWorker, exports } from "cf/config";
 
 import { worker as AuthWorker } from "../auth/cloudflare.config.ts";
 import { worker as CodemodeSandboxWorker } from "../codemode-sandbox/cloudflare.config.ts";
+import { worker as UnkernelSandboxWorker } from "../unkernel-sandbox/cloudflare.config.ts";
 import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
 export const worker = defineWorker({
@@ -37,6 +38,10 @@ export default defineConfig({
       CODEMODE_SANDBOX: bindings.durableObject({
         exportName: "CodemodeSandbox",
         worker: CodemodeSandboxWorker,
+      }),
+      UNKERNEL_SANDBOX: bindings.durableObject({
+        exportName: "UnkernelSandbox",
+        worker: UnkernelSandboxWorker,
       }),
       SESSIONS: bindings.durableObject({ exportName: "Session" as const, worker }),
       ENV_RELAYS: bindings.durableObject({ exportName: "EnvRelay" as const, worker }),
