@@ -45,3 +45,6 @@ export class UnkernelSandbox extends UnkernelSandboxDurableObject<Env> {
   protected override defaultHome = DEFAULT_SANDBOX_HOME;
   protected override defaultCwd = DEFAULT_SANDBOX_CWD;
 }
+
+const handler: ExportedHandler<Env> = {};
+export default handler;
