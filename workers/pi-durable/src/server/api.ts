@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { cache } from "hono/cache";
 import { logger } from "hono/logger";
 import { prettyJSON } from "hono/pretty-json";
+import { batch } from "reylo";
 import * as v from "valibot";
 
 import { isBuiltinToolId } from "../shared/builtin-tools.ts";
@@ -771,9 +772,9 @@ const api = baseApp
       );
     }
 
-    await deleteOAuthDevicePendingFlow.run(c.env.DB, { id: pending.id, user_id: user.id });
-
+    const flowParams = { id: pending.id, user_id: user.id };
     if (result.status === "failed") {
+      await deleteOAuthDevicePendingFlow.run(c.env.DB, flowParams);
       return c.json(
         {
           status: "failed" as const,
@@ -784,22 +785,25 @@ const api = baseApp
     }
 
     const savedAt = Date.now();
-    const created = await createUserOAuthCredential.run(c.env.DB, {
-      id: crypto.randomUUID(),
-      user_id: user.id,
-      name,
-      provider: pending.provider,
-      oauth_access: result.credential.access,
-      oauth_refresh: result.credential.refresh,
-      oauth_expires: result.credential.expires,
-      oauth_client_id:
-        typeof result.credential.clientId === "string" ? result.credential.clientId : null,
-      oauth_host_id: null,
-      oauth_account_id: result.accountId ?? null,
-      oauth_meta_json: extractOAuthMetaJson(result.credential),
-      created_at: savedAt,
-      updated_at: savedAt,
-    });
+    const [, created] = await batch(c.env.DB, [
+      deleteOAuthDevicePendingFlow.bind(flowParams),
+      createUserOAuthCredential.bind({
+        id: crypto.randomUUID(),
+        user_id: user.id,
+        name,
+        provider: pending.provider,
+        oauth_access: result.credential.access,
+        oauth_refresh: result.credential.refresh,
+        oauth_expires: result.credential.expires,
+        oauth_client_id:
+          typeof result.credential.clientId === "string" ? result.credential.clientId : null,
+        oauth_host_id: null,
+        oauth_account_id: result.accountId ?? null,
+        oauth_meta_json: extractOAuthMetaJson(result.credential),
+        created_at: savedAt,
+        updated_at: savedAt,
+      }),
+    ]);
     return c.json(
       {
         status: "complete" as const,
@@ -969,17 +973,23 @@ const api = baseApp
       validated.config.url !== prevConfig.url ||
       (!usesOAuth(validated.config) && usesOAuth(prevConfig)) ||
       JSON.stringify(validated.config.oauth ?? null) !== JSON.stringify(prevConfig.oauth ?? null);
-    const now = Date.now();
+    const serverKey = { id: mcpServerId, user_id: user.id, updated_at: Date.now() };
+    const updateParams = {
+      ...serverKey,
+      name: nextName,
+      config_json: JSON.stringify(validated.config),
+    };
 
     let updated;
     try {
-      updated = await updateUserMcpServer.run(c.env.DB, {
-        id: mcpServerId,
-        user_id: user.id,
-        name: nextName,
-        config_json: JSON.stringify(validated.config),
-        updated_at: now,
-      });
+      if (shouldClearOAuth) {
+        [updated] = await batch(c.env.DB, [
+          updateUserMcpServer.bind(updateParams),
+          clearUserMcpServerOAuth.bind(serverKey),
+        ]);
+      } else {
+        updated = await updateUserMcpServer.run(c.env.DB, updateParams);
+      }
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         return c.json({ error: `已存在名为 "${nextName}" 的 MCP 服务器，请更换名称。` }, 409);
@@ -989,14 +999,6 @@ const api = baseApp
 
     if (updated === null) {
       return c.json({ error: "MCP server not found" }, 404);
-    }
-
-    if (shouldClearOAuth) {
-      await clearUserMcpServerOAuth.run(c.env.DB, {
-        id: mcpServerId,
-        user_id: user.id,
-        updated_at: now,
-      });
     }
 
     await syncMcpServer(c.env.DB, updated.id, { appOrigin });
@@ -1253,20 +1255,21 @@ const api = baseApp
     const id = crypto.randomUUID();
     const now = Date.now();
 
-    const project = await createProject.run(c.env.DB, {
-      id,
-      name,
-      owner_id: user.id,
-      created_at: now,
-      updated_at: now,
-    });
-
-    await addProjectMember.run(c.env.DB, {
-      project_id: id,
-      user_id: user.id,
-      role: "owner",
-      joined_at: now,
-    });
+    const [project] = await batch(c.env.DB, [
+      createProject.bind({
+        id,
+        name,
+        owner_id: user.id,
+        created_at: now,
+        updated_at: now,
+      }),
+      addProjectMember.bind({
+        project_id: id,
+        user_id: user.id,
+        role: "owner",
+        joined_at: now,
+      }),
+    ]);
 
     await c.env.SESSIONS.getByName(id).initProject(id);
 
@@ -1283,11 +1286,14 @@ const api = baseApp
       return c.json({ error: "Project not found" }, 404);
     }
 
-    const [rawMembers, rawCredentials, rawMcpGrants, rawEnvGrants, settings] = await Promise.all([
-      listProjectMembers.run(c.env.DB, { project_id: projectId }),
-      listProjectCredentials.run(c.env.DB, { project_id: projectId }),
-      listProjectMcpGrants.run(c.env.DB, { project_id: projectId }),
-      listProjectEnvGrants.run(c.env.DB, { project_id: projectId }),
+    const projectParams = { project_id: projectId };
+    const [[rawMembers, rawCredentials, rawMcpGrants, rawEnvGrants], settings] = await Promise.all([
+      batch(c.env.DB, [
+        listProjectMembers.bind(projectParams),
+        listProjectCredentials.bind(projectParams),
+        listProjectMcpGrants.bind(projectParams),
+        listProjectEnvGrants.bind(projectParams),
+      ]),
       c.env.SESSIONS.getByName(projectId).getSettings(projectId),
     ]);
 
@@ -2022,19 +2028,11 @@ const api = baseApp
       return c.json({ error: "Cannot remove the project owner" }, 400);
     }
 
-    await removeProjectMember.run(c.env.DB, {
-      project_id: projectId,
-      user_id: targetUserId,
-    });
-    const [, removedEnvGrants] = await Promise.all([
-      deleteProjectMemberMcpGrants.run(c.env.DB, {
-        project_id: projectId,
-        user_id: targetUserId,
-      }),
-      deleteProjectMemberEnvGrants.run(c.env.DB, {
-        project_id: projectId,
-        user_id: targetUserId,
-      }),
+    const memberParams = { project_id: projectId, user_id: targetUserId };
+    const [, , removedEnvGrants] = await batch(c.env.DB, [
+      removeProjectMember.bind(memberParams),
+      deleteProjectMemberMcpGrants.bind(memberParams),
+      deleteProjectMemberEnvGrants.bind(memberParams),
     ]);
     const closedHostIds = [...new Set(removedEnvGrants.map((row) => row.host_id))];
     const sessionStub = c.env.SESSIONS.getByName(projectId);
