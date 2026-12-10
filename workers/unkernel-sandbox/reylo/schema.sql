@@ -6,7 +6,11 @@ create table disk_meta (
   initialized integer not null default 0 check (initialized in (0, 1))
 ) strict;
 
-create table disk_blocks (
-  blk integer primary key,
+create table disk_chunks (
+  chunk_id integer primary key,
+  present_lo integer not null,
+  present_hi integer not null,
+  zero_lo integer not null,
+  zero_hi integer not null,
   data blob not null
 ) strict;
