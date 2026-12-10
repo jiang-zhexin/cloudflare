@@ -11,7 +11,7 @@
     "deploy": "cf deploy"
   },
   "dependencies": {
-    "@earendil-works/pi-codemode": "^1.8.0"
+    "@earendil-works/pi-codemode": "^1.9.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.1",

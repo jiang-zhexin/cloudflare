@@ -18,7 +18,7 @@
     "astro": "^7.4.14",
     "better-auth": "^1.7.30",
     "hono": "^5.0.0",
-    "reylo": "^0.11.0"
+    "reylo": "^0.11.1"
   },
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.0",

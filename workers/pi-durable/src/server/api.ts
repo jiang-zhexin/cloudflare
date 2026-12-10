@@ -886,8 +886,8 @@ const api = baseApp
 
     const savedAt = Date.now();
     const [, created] = await batch(c.env.DB, [
-      deleteOAuthDevicePendingFlow.bind(flowParams),
-      createUserOAuthCredential.bind({
+      deleteOAuthDevicePendingFlow.bindParams(flowParams),
+      createUserOAuthCredential.bindParams({
         id: crypto.randomUUID(),
         user_id: user.id,
         name,
@@ -1079,8 +1079,8 @@ const api = baseApp
     try {
       if (shouldClearOAuth) {
         [updated] = await batch(c.env.DB, [
-          updateUserMcpServer.bind(updateParams),
-          clearUserMcpServerOAuth.bind(serverKey),
+          updateUserMcpServer.bindParams(updateParams),
+          clearUserMcpServerOAuth.bindParams(serverKey),
         ]);
       } else {
         updated = await updateUserMcpServer.run(c.env.DB, updateParams);
@@ -1357,14 +1357,14 @@ const api = baseApp
     const now = Date.now();
 
     const [project] = await batch(c.env.DB, [
-      createProject.bind({
+      createProject.bindParams({
         id,
         name,
         owner_id: user.id,
         created_at: now,
         updated_at: now,
       }),
-      addProjectMember.bind({
+      addProjectMember.bindParams({
         project_id: id,
         user_id: user.id,
         role: "owner",
@@ -1390,10 +1390,10 @@ const api = baseApp
     const projectParams = { project_id: projectId };
     const [[rawMembers, rawCredentials, rawMcpGrants, rawEnvGrants], settings] = await Promise.all([
       batch(c.env.DB, [
-        listProjectMembers.bind(projectParams),
-        listProjectCredentials.bind(projectParams),
-        listProjectMcpGrants.bind(projectParams),
-        listProjectEnvGrants.bind(projectParams),
+        listProjectMembers.bindParams(projectParams),
+        listProjectCredentials.bindParams(projectParams),
+        listProjectMcpGrants.bindParams(projectParams),
+        listProjectEnvGrants.bindParams(projectParams),
       ]),
       c.env.SESSIONS.getByName(projectId).getSettings(projectId),
     ]);
@@ -2162,9 +2162,9 @@ const api = baseApp
 
     const memberParams = { project_id: projectId, user_id: targetUserId };
     const [, , removedEnvGrants] = await batch(c.env.DB, [
-      removeProjectMember.bind(memberParams),
-      deleteProjectMemberMcpGrants.bind(memberParams),
-      deleteProjectMemberEnvGrants.bind(memberParams),
+      removeProjectMember.bindParams(memberParams),
+      deleteProjectMemberMcpGrants.bindParams(memberParams),
+      deleteProjectMemberEnvGrants.bindParams(memberParams),
     ]);
     const closedHostIds = [...new Set(removedEnvGrants.map((row) => row.host_id))];
     const sessionStub = c.env.SESSIONS.getByName(projectId);
