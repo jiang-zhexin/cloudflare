@@ -4,11 +4,7 @@ import { migrate } from "reylo";
 import unkernelWasm from "unkernel/unkernel.wasm";
 import { createKernel, NetStack, type KernelInstance } from "unkernel/web";
 
-import {
-  clearPersistentDataDisk,
-  hasPersistentDataDiskData,
-  openPersistentDataDisk,
-} from "./disk.ts";
+import { clearPersistentDataDisk, openPersistentDataDisk } from "./disk.ts";
 import { DEFAULT_DISTRO_ASSET_PATH, loadDistroFromAssets } from "./distro.ts";
 import { GuestRuntime } from "./guest.ts";
 import { createCloudflareNetBackend } from "./net.ts";
@@ -214,13 +210,6 @@ export class UnkernelSandboxDurableObject<TEnv extends UnkernelSandboxEnv = Env>
       cwd: this.defaultCwd,
       memoryMiB: this.memoryMiB,
     };
-  }
-
-  async hasUserData(): Promise<boolean> {
-    if (this.#vm !== undefined && !this.#vm.kernel.result) {
-      return true;
-    }
-    return hasPersistentDataDiskData(this.ctx.storage);
   }
 
   async sync(): Promise<boolean> {

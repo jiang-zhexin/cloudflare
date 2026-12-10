@@ -101,8 +101,6 @@ export interface ResolvedConversationEnv {
   readonly hostName: string;
   readonly cwd: string;
   readonly remoteInfo: RemoteInfo;
-  readonly isBuiltinSandbox?: boolean;
-  readonly hasUserData?: () => Promise<boolean>;
 }
 
 function wrapEnvWithActivityTracking(
@@ -198,8 +196,6 @@ export class ProjectEnvManager {
         hostName: BUILTIN_SANDBOX_HOST_NAME,
         cwd: resolvedCwd,
         remoteInfo,
-        isBuiltinSandbox: true,
-        hasUserData: () => sandboxStub.hasUserData(),
       };
       this.#resolvedMeta.set(rawEnv, resolved);
       return resolved;

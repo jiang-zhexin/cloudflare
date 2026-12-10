@@ -14,7 +14,6 @@ import clearDiskMeta from "./sql/clear_disk_meta.sql";
 import deleteDiskBlocks from "./sql/delete_disk_blocks.sql";
 import getDiskBlocks from "./sql/get_disk_blocks.sql";
 import getDiskMeta from "./sql/get_disk_meta.sql";
-import hasDiskBlocks from "./sql/has_disk_blocks.sql";
 import listDiskBlockKeys from "./sql/list_disk_block_keys.sql";
 import putDiskBlock from "./sql/put_disk_block.sql";
 import updateDiskMeta from "./sql/update_disk_meta.sql";
@@ -131,10 +130,6 @@ export async function openPersistentDataDisk(
   base.identity = `kwdata:${template.size}`;
   const store = new SqlOverlayStore(storage);
   return new CowDisk(base, { store }).open({ onMismatch: "clear" });
-}
-
-export function hasPersistentDataDiskData(storage: DurableObjectStorage): boolean {
-  return hasDiskBlocks.runSync(storage.sql);
 }
 
 export function clearPersistentDataDisk(storage: DurableObjectStorage): void {

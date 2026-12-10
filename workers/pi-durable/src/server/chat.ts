@@ -25,6 +25,7 @@ import {
   ConversationEnvDoc,
   createProjectCodingToolsExtension,
   createProjectPowerShellToolExtension,
+  isBuiltinSandboxEnvId,
   POWERSHELL_TOOL_EXTENSION_NAME,
   type ResolvedConversationEnv,
 } from "./env-client.ts";
@@ -73,17 +74,27 @@ export function createChatHarnessOptions(options: {
 } {
   const inFlightEnvContext = new Map<ConversationId, Promise<LockedEnvPromptContext | undefined>>();
 
-  const hasBoundEnv = async (input: PromptInput, context: Context): Promise<boolean> => {
+  const getBoundEnvGrantId = async (input: PromptInput, context: Context) => {
     const envDoc = await input.read.snapshot(ConversationEnvDoc, input.conversationId, context);
-    return Boolean(envDoc?.grantId);
+    return envDoc?.grantId;
   };
+
+  const hasBoundEnv = async (input: PromptInput, context: Context): Promise<boolean> =>
+    Boolean(await getBoundEnvGrantId(input, context));
 
   const resolveLockedEnvContext = async (
     input: PromptInput,
     context: Context,
   ): Promise<LockedEnvPromptContext | undefined> => {
-    if (!(await hasBoundEnv(input, context))) {
-      return undefined;
+    const grantId = await getBoundEnvGrantId(input, context);
+    if (!grantId) return undefined;
+
+    // Temporarily skip context discovery to avoid booting the built-in sandbox during prompt assembly.
+    // Built-in sandboxes may opt into context discovery in the future.
+    if (isBuiltinSandboxEnvId(grantId)) {
+      return input.env === undefined
+        ? undefined
+        : { cwd: input.env.cwd, contextFiles: [], skills: [] };
     }
 
     const existing = await options.envContextStore.get(input.conversationId);
@@ -111,18 +122,6 @@ export function createChatHarnessOptions(options: {
     }
 
     const loadPromise = (async (): Promise<LockedEnvPromptContext> => {
-      if (meta.isBuiltinSandbox && meta.hasUserData !== undefined) {
-        const hasData = await meta.hasUserData().catch(() => true);
-        if (!hasData) {
-          const empty: LockedEnvPromptContext = {
-            cwd: meta.cwd,
-            contextFiles: [],
-            skills: [],
-          };
-          await options.envContextStore.set(input.conversationId, empty);
-          return empty;
-        }
-      }
       const locked = await loadRemotePromptContext(env, meta.remoteInfo, context);
       await options.envContextStore.set(input.conversationId, locked);
       return locked;
