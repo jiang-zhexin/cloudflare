@@ -85,6 +85,9 @@ importers:
       '@earendil-works/pi-env':
         specifier: ^1.9.0
         version: 1.9.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.21.0)(zod@4.6.7)
+      '@earendil-works/pi-images':
+        specifier: ^0.1.1
+        version: 0.1.1
       '@earendil-works/pi-mcp':
         specifier: ^1.9.0
         version: 1.9.0

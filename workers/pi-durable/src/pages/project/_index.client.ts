@@ -19,7 +19,6 @@ import {
   createPendingImageFromStored,
   loadPendingImageFromUrl,
   resolveMediaImageUrl,
-  revokePendingImage,
   type PendingPromptImage,
 } from "@/client/image-compress.ts";
 import {
@@ -2587,16 +2586,11 @@ class ProjectChat extends HTMLElement {
   #clearPendingImages() {
     this.#forkEditLoadController?.abort();
     this.#forkEditLoadController = null;
-    for (const image of this.#pendingImages) {
-      revokePendingImage(image);
-    }
     this.#pendingImages = [];
     this.#renderComposerAttachments();
   }
 
   #removePendingImage(imageId: string) {
-    const target = this.#pendingImages.find((item) => item.id === imageId);
-    if (target) revokePendingImage(target);
     this.#pendingImages = this.#pendingImages.filter((item) => item.id !== imageId);
     this.#localRuntimeError = null;
     this.#renderComposerAttachments();
@@ -2664,7 +2658,7 @@ class ProjectChat extends HTMLElement {
 
     if (this.#composerImageNotice) {
       if (this.#compressingImageCount > 0) {
-        this.#composerImageNotice.textContent = "正在压缩图片…";
+        this.#composerImageNotice.textContent = "正在处理图片…";
         this.#composerImageNotice.dataset.tone = "info";
         this.#composerImageNotice.hidden = false;
       } else if (hasImages && unsupported) {
@@ -2690,8 +2684,7 @@ class ProjectChat extends HTMLElement {
 
   async #addImageFiles(files: readonly File[]) {
     const imageFiles = files.filter(
-      (file) =>
-        file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(file.name),
+      (file) => file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name),
     );
     if (imageFiles.length === 0) return;
 
@@ -2721,20 +2714,16 @@ class ProjectChat extends HTMLElement {
       for (const file of selected) {
         try {
           const compressed = await compressPromptImage(file);
-          if (!this.isConnected) {
-            revokePendingImage(compressed);
-            return;
-          }
+          if (!this.isConnected) return;
           const currentTotal = this.#pendingImages.reduce((sum, item) => sum + item.data.length, 0);
           if (currentTotal + compressed.data.length > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
-            revokePendingImage(compressed);
             firstError ??= "图片总大小超过单条消息限制，请减少图片数量后重试。";
             continue;
           }
           this.#pendingImages = [...this.#pendingImages, compressed];
           this.#renderComposerAttachments();
         } catch (error) {
-          firstError ??= error instanceof Error ? error.message : "图片压缩失败，请尝试其他图片。";
+          firstError ??= error instanceof Error ? error.message : "图片处理失败，请尝试其他图片。";
         } finally {
           this.#compressingImageCount = Math.max(0, this.#compressingImageCount - 1);
           this.#syncComposerImageState();

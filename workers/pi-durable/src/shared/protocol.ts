@@ -1,5 +1,6 @@
 import type { Op } from "@earendil-works/chord/delta";
 import type { ConversationView, Cursor, EntryRecord } from "@earendil-works/pi-durable";
+import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
 import * as v from "valibot";
 
 export const ROOT_CONVERSATION_ID = 1;
@@ -27,8 +28,8 @@ export const SUPPORTED_PROMPT_IMAGE_MIME_TYPES = [
 export type PromptImageMimeType = (typeof SUPPORTED_PROMPT_IMAGE_MIME_TYPES)[number];
 
 export const MAX_PROMPT_IMAGES = 6;
-/** Matches pi-durable's default per-image base64 limit (4.5 MB). */
-export const MAX_PROMPT_IMAGE_BASE64_CHARACTERS = 4_500_000;
+/** Matches pi-durable's DEFAULT_IMAGE_LIMITS.maxBytes (4.5 MiB). */
+export const MAX_PROMPT_IMAGE_BASE64_CHARACTERS = DEFAULT_IMAGE_LIMITS.maxBytes;
 /** Keeps a single user message row safely below Durable Object SQLite's 8 MB row limit. */
 export const MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS = 6_000_000;
 
