@@ -1,4 +1,9 @@
 {
   "extends": "../../tsconfig.json",
-  "include": [".cloudflare/types", "*.config.ts", "src"]
+  "include": [".cloudflare/types", "*.config.ts", "src"],
+  "contentMappers": [
+    {
+      "package": "reylo"
+    }
+  ]
 }

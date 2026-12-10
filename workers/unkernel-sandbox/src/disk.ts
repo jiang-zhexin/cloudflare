@@ -9,22 +9,18 @@ import {
   type StoreIndex,
 } from "unkernel/web";
 
-const META_KEY = "unkernel:meta";
-const INDEX_KEY = "unkernel:index";
-const BLOCK_PREFIX = "unkernel:blk:";
-
-interface DiskMeta {
-  readonly identity: string;
-  readonly uid: string;
-  readonly gen: number;
-  readonly initialized: boolean;
-}
+import clearDiskBlocks from "./sql/clear_disk_blocks.sql";
+import clearDiskMeta from "./sql/clear_disk_meta.sql";
+import deleteDiskBlocks from "./sql/delete_disk_blocks.sql";
+import getDiskBlocks from "./sql/get_disk_blocks.sql";
+import getDiskMeta from "./sql/get_disk_meta.sql";
+import hasDiskBlocks from "./sql/has_disk_blocks.sql";
+import listDiskBlockKeys from "./sql/list_disk_block_keys.sql";
+import putDiskBlock from "./sql/put_disk_block.sql";
+import updateDiskMeta from "./sql/update_disk_meta.sql";
+import upsertDiskMeta from "./sql/upsert_disk_meta.sql";
 
 const templateCache = new WeakMap<WebAssembly.Module, Promise<KwsparseImage>>();
-
-function blockKey(blk: number): string {
-  return `${BLOCK_PREFIX}${blk}`;
-}
 
 function getDataDiskTemplate(module: WebAssembly.Module): Promise<KwsparseImage> {
   let cached = templateCache.get(module);
@@ -42,67 +38,65 @@ function getDataDiskTemplate(module: WebAssembly.Module): Promise<KwsparseImage>
 }
 
 /**
- * Atomic 4 KiB block overlay store backed by Durable Object synchronous KV storage.
- * Maintains a compact `Uint32Array` block index so `open()` and `clear()` never scan block payloads.
+ * Atomic 4 KiB block overlay store backed by Durable Object synchronous SQLite storage via Reylo.
  */
-export class KvOverlayStore implements OverlayStore {
-  readonly name = "do-kv";
+export class SqlOverlayStore implements OverlayStore {
+  readonly name = "do-sql";
   readonly #storage: DurableObjectStorage;
-  readonly #kv: SyncKvStorage;
-  #keys = new Set<number>();
+  readonly #sql: SqlStorage;
 
   constructor(storage: DurableObjectStorage) {
     this.#storage = storage;
-    this.#kv = storage.kv;
+    this.#sql = storage.sql;
   }
 
   async open(
     identity: string,
     opts?: { onMismatch?: "clear" | "refuse"; write?: boolean },
   ): Promise<StoreIndex> {
-    let meta = this.#kv.get<DiskMeta>(META_KEY);
+    const meta = getDiskMeta.runSync(this.#sql);
 
-    if (meta !== undefined && meta.identity !== identity) {
-      if (opts?.onMismatch === "clear") {
-        await this.clear();
-        meta = undefined;
-      } else {
+    if (meta !== null && meta.identity !== identity) {
+      if (opts?.onMismatch !== "clear") {
         return { keys: new Set(), initialized: false, mismatch: meta.identity };
       }
+      if (opts.write !== false) {
+        const uid = crypto.randomUUID();
+        this.#storage.transactionSync(() => {
+          clearDiskBlocks.runSync(this.#sql);
+          upsertDiskMeta.runSync(this.#sql, { identity, uid });
+        });
+        return { keys: new Set(), initialized: false, gen: 0, uid };
+      }
+      clearPersistentDataDisk(this.#storage);
+      return { keys: new Set(), initialized: false, gen: 0 };
     }
 
-    if (meta === undefined && opts?.write !== false) {
-      const initial: DiskMeta = {
-        identity,
-        uid: crypto.randomUUID(),
-        gen: 0,
-        initialized: false,
-      };
-      this.#storage.transactionSync(() => {
-        this.#kv.put(META_KEY, initial);
-        this.#kv.put(INDEX_KEY, new Uint32Array(0));
-      });
-      meta = initial;
+    if (meta === null) {
+      if (opts?.write !== false) {
+        const uid = crypto.randomUUID();
+        upsertDiskMeta.runSync(this.#sql, { identity, uid });
+        return { keys: new Set(), initialized: false, gen: 0, uid };
+      }
+      return { keys: new Set(), initialized: false, gen: 0 };
     }
 
-    const index = this.#kv.get<Uint32Array>(INDEX_KEY);
-    this.#keys = new Set(index ?? []);
-
+    const rows = listDiskBlockKeys.runSync(this.#sql);
     return {
-      keys: new Set(this.#keys),
-      initialized: meta?.initialized === true,
-      gen: meta?.gen ?? 0,
-      ...(meta?.uid === undefined ? {} : { uid: meta.uid }),
+      keys: new Set(rows.map((row) => row.blk)),
+      initialized: meta.initialized === 1,
+      gen: meta.gen,
+      uid: meta.uid,
     };
   }
 
   async getBlocks(blocks: number[]): Promise<Map<number, Uint8Array>> {
     const out = new Map<number, Uint8Array>();
-    for (const blk of blocks) {
-      const data = this.#kv.get<Uint8Array>(blockKey(blk));
-      if (data !== undefined) {
-        out.set(blk, data);
-      }
+    if (blocks.length === 0) {
+      return out;
+    }
+    for (const row of getDiskBlocks.runSync(this.#sql, { blocks })) {
+      out.set(row.blk, row.data);
     }
     return out;
   }
@@ -112,42 +106,19 @@ export class KvOverlayStore implements OverlayStore {
     dels: number[],
     meta?: { gen: number },
   ): Promise<void> {
-    const nextKeys = new Set(this.#keys);
-    let keysChanged = false;
-
     this.#storage.transactionSync(() => {
       for (const [blk, data] of puts) {
-        this.#kv.put(blockKey(blk), data);
-        if (!nextKeys.has(blk)) {
-          nextKeys.add(blk);
-          keysChanged = true;
-        }
+        putDiskBlock.runSync(this.#sql, { blk, data });
       }
-      for (const blk of dels) {
-        this.#kv.delete(blockKey(blk));
-        if (nextKeys.delete(blk)) {
-          keysChanged = true;
-        }
+      if (dels.length > 0) {
+        deleteDiskBlocks.runSync(this.#sql, { blocks: dels });
       }
-      if (keysChanged) {
-        this.#kv.put(INDEX_KEY, Uint32Array.from(nextKeys));
-      }
-      const prev = this.#kv.get<DiskMeta>(META_KEY);
-      if (prev !== undefined) {
-        this.#kv.put(META_KEY, {
-          ...prev,
-          initialized: true,
-          gen: meta?.gen ?? prev.gen,
-        });
-      }
+      updateDiskMeta.runSync(this.#sql, meta === undefined ? {} : { gen: meta.gen });
     });
-
-    this.#keys = nextKeys;
   }
 
   async clear(): Promise<void> {
     clearPersistentDataDisk(this.#storage);
-    this.#keys = new Set();
   }
 }
 
@@ -158,25 +129,18 @@ export async function openPersistentDataDisk(
   const template = await getDataDiskTemplate(module);
   const base = SparseBase.fromKwsparse(template);
   base.identity = `kwdata:${template.size}`;
-  const store = new KvOverlayStore(storage);
+  const store = new SqlOverlayStore(storage);
   return new CowDisk(base, { store }).open({ onMismatch: "clear" });
 }
 
 export function hasPersistentDataDiskData(storage: DurableObjectStorage): boolean {
-  const index = storage.kv.get<Uint32Array>(INDEX_KEY);
-  return index !== undefined && index.length > 0;
+  return hasDiskBlocks.runSync(storage.sql);
 }
 
 export function clearPersistentDataDisk(storage: DurableObjectStorage): void {
-  const kv = storage.kv;
+  const sql = storage.sql;
   storage.transactionSync(() => {
-    const index = kv.get<Uint32Array>(INDEX_KEY);
-    if (index !== undefined) {
-      for (const blk of index) {
-        kv.delete(blockKey(blk));
-      }
-    }
-    kv.delete(INDEX_KEY);
-    kv.delete(META_KEY);
+    clearDiskBlocks.runSync(sql);
+    clearDiskMeta.runSync(sql);
   });
 }

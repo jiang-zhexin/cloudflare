@@ -1,0 +1,6 @@
+# On a conflict, keep main's and run reylo migrate dev
+version: 1
+schema: '4930e619'
+migrations:
+  - name: 20261210010533_init.sql
+    checksum: d84dbd65

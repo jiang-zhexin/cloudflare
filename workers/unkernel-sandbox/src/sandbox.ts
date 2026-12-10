@@ -1,5 +1,6 @@
 import type { FileInfo, LineScan, WatchTarget } from "@earendil-works/pi-durable/env";
 import { DurableObject } from "cloudflare:workers";
+import { migrate } from "reylo";
 import unkernelWasm from "unkernel/unkernel.wasm";
 import { createKernel, NetStack, type KernelInstance } from "unkernel/web";
 
@@ -59,7 +60,7 @@ export interface UnkernelSandboxEnv {
 }
 
 /**
- * Durable Object hosting an Alpine Linux VM via `unkernel` with persistent ext4 storage in DO KV
+ * Durable Object hosting an Alpine Linux VM via `unkernel` with persistent ext4 storage in DO SQLite
  * and native outbound TCP/DNS networking.
  *
  * Deploy as its own Worker and wrap a stub on the caller side with `UnkernelExecutionEnv`
@@ -69,6 +70,11 @@ export class UnkernelSandboxDurableObject<TEnv extends UnkernelSandboxEnv = Env>
   extends DurableObject<TEnv>
   implements UnkernelSandboxRpc
 {
+  constructor(ctx: DurableObjectState, env: TEnv) {
+    super(ctx, env);
+    migrate(this.ctx.storage);
+  }
+
   /** Guest memory in MiB. Keep well below Cloudflare's 128 MiB isolate limit. */
   protected memoryMiB = DEFAULT_SANDBOX_MEMORY_MIB;
   /** Sync and stop the idle VM after this many milliseconds (0 disables auto-stop). */
