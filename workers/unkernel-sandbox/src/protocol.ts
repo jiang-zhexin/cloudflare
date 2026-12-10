@@ -1,12 +1,7 @@
-import {
-  ExecutionError,
-  FileError,
-  type ExecutionErrorCode,
-  type FileErrorCode,
-  type FileInfo,
-  type LineScan,
-  type ShellSpillOptions,
-  type WatchTarget,
+import type {
+  ExecutionErrorCode,
+  FileErrorCode,
+  ShellSpillOptions,
 } from "@earendil-works/pi-durable/env";
 
 export interface SandboxFileErrorData {
@@ -62,59 +57,6 @@ export interface SandboxOpenReaderResult {
 /** Map of absolute guest path -> fingerprint string for polling watch diffs. */
 export type SandboxWatchSnapshot = Record<string, string>;
 
-/**
- * Minimal RPC contract exposed by `UnkernelSandboxDurableObject`.
- * Works both over Cloudflare Durable Object RPC stubs and directly in-process.
- */
-export interface UnkernelSandboxRpc {
-  info(): Promise<SandboxInfo>;
-  sync(): Promise<boolean>;
-  stop(): Promise<void>;
-  reset(): Promise<void>;
-  destroy(): Promise<void>;
-
-  readBinaryFile(path: string): Promise<SandboxResult<Uint8Array>>;
-  writeFile(
-    path: string,
-    content: Uint8Array,
-    options?: { readonly append?: boolean; readonly createParents?: boolean },
-  ): Promise<SandboxResult<void>>;
-  truncateFile(path: string, size: number): Promise<SandboxResult<void>>;
-  flushFile(path: string): Promise<SandboxResult<void>>;
-  flushDir(path: string): Promise<SandboxResult<void>>;
-  renameFile(sourcePath: string, destinationPath: string): Promise<SandboxResult<void>>;
-  fileInfo(path: string): Promise<SandboxResult<FileInfo>>;
-  listDir(path: string): Promise<SandboxResult<FileInfo[]>>;
-  listDirNames(path: string): Promise<SandboxResult<string[]>>;
-  statBatch(dirPath: string, names: readonly string[]): Promise<SandboxResult<FileInfo[]>>;
-  canonicalPath(path: string): Promise<SandboxResult<string>>;
-  createDir(path: string, recursive: boolean): Promise<SandboxResult<void>>;
-  remove(path: string, recursive: boolean, force: boolean): Promise<SandboxResult<void>>;
-  createTempDir(prefix?: string): Promise<SandboxResult<string>>;
-  createTempFile(prefix?: string, suffix?: string): Promise<SandboxResult<string>>;
-
-  openBinaryReader(
-    path: string,
-    noFollow: boolean,
-  ): Promise<SandboxResult<SandboxOpenReaderResult>>;
-  readerInfo(readerId: string): Promise<SandboxResult<FileInfo>>;
-  readerRead(readerId: string, offset: number, length: number): Promise<SandboxResult<Uint8Array>>;
-  readerScanLines(
-    readerId: string,
-    startLine: number,
-    endLine?: number,
-  ): Promise<SandboxResult<LineScan>>;
-  readerClose(readerId: string): Promise<void>;
-
-  watchSnapshot(targets: readonly WatchTarget[]): Promise<SandboxResult<SandboxWatchSnapshot>>;
-
-  exec(
-    request: SandboxExecRequest,
-    onOutput?: SandboxOutputCallback,
-  ): Promise<SandboxResult<SandboxExecResult, SandboxExecutionErrorData>>;
-  killExec(execId: string): Promise<void>;
-}
-
 export function sandboxOk<TValue>(value: TValue): SandboxResult<TValue, never> {
   return { ok: true, value };
 }
@@ -147,16 +89,4 @@ export function sandboxExecErr(
       ...(spillPath === undefined ? {} : { spillPath }),
     },
   };
-}
-
-export function reviveFileError(error: SandboxFileErrorData): FileError {
-  return new FileError(error.code, error.message, error.path);
-}
-
-export function reviveExecutionError(error: SandboxExecutionErrorData): ExecutionError {
-  const revived = new ExecutionError(error.code, error.message);
-  if (error.spillPath !== undefined) {
-    revived.spillPath = error.spillPath;
-  }
-  return revived;
 }

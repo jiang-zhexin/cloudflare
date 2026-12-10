@@ -10,8 +10,6 @@ import {
   type TransportEvents,
 } from "@earendil-works/pi-env";
 
-import { createUnkernelExecutionEnv } from "../../../unkernel-sandbox/src/execution-env.ts";
-import type { UnkernelSandboxRpc } from "../../../unkernel-sandbox/src/protocol.ts";
 import {
   BUILTIN_SANDBOX_ALIAS,
   BUILTIN_SANDBOX_DEFAULT_CWD,
@@ -27,6 +25,7 @@ import {
   INTERNAL_ENV_PRINCIPAL_ID_HEADER,
   INTERNAL_ENV_RELAY_ROLE_HEADER,
 } from "./env-relay.ts";
+import { createUnkernelExecutionEnv } from "./env-unkernel.ts";
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
@@ -166,9 +165,7 @@ export class ProjectEnvManager {
     if (!grantId) return undefined;
 
     if (isBuiltinSandboxEnvId(grantId)) {
-      const sandboxStub = this.#env.UNKERNEL_SANDBOX.getByName(
-        projectId,
-      ) as unknown as UnkernelSandboxRpc;
+      const sandboxStub = this.#env.UNKERNEL_SANDBOX.getByName(projectId);
       const resolvedCwd = target.cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD;
       const rawEnv = createUnkernelExecutionEnv({
         sandbox: sandboxStub,

@@ -23,14 +23,13 @@ import {
   type WatchTarget,
 } from "@earendil-works/pi-durable/env";
 
-import {
-  reviveExecutionError,
-  reviveFileError,
-  type SandboxFileErrorData,
-  type SandboxResult,
-  type SandboxWatchSnapshot,
-  type UnkernelSandboxRpc,
-} from "./protocol.ts";
+type UnkernelSandboxStub = ReturnType<Env["UNKERNEL_SANDBOX"]["getByName"]>;
+type RpcResult<Method extends "fileInfo" | "exec" | "watchSnapshot"> = Awaited<
+  ReturnType<UnkernelSandboxStub[Method]>
+>;
+type SandboxFileErrorData = Extract<RpcResult<"fileInfo">, { ok: false }>["error"];
+type SandboxExecutionErrorData = Extract<RpcResult<"exec">, { ok: false }>["error"];
+type SandboxWatchSnapshot = Extract<RpcResult<"watchSnapshot">, { ok: true }>["value"];
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
@@ -41,8 +40,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 export interface UnkernelExecutionEnvOptions {
-  /** Durable Object RPC stub or in-process `UnkernelSandboxDurableObject`. */
-  readonly sandbox: UnkernelSandboxRpc;
+  readonly sandbox: UnkernelSandboxStub;
   /** File namespace identifier (e.g. `unkernel:<sandboxId>`). */
   readonly id: string;
   /** Initial working directory inside the guest. Default `/home/user/workspace`. */
@@ -79,7 +77,19 @@ function resolvePosixPath(cwd: string, home: string, input: string): string {
   return posix.isAbsolute(normalized) ? posix.resolve(normalized) : posix.resolve(cwd, normalized);
 }
 
-function unwrapFileResult<T>(result: SandboxResult<T, SandboxFileErrorData>): Result<T, FileError> {
+function reviveFileError(error: SandboxFileErrorData): FileError {
+  return new FileError(error.code, error.message, error.path);
+}
+
+function reviveExecutionError(error: SandboxExecutionErrorData): ExecutionError {
+  const revived = new ExecutionError(error.code, error.message);
+  if (error.spillPath !== undefined) {
+    revived.spillPath = error.spillPath;
+  }
+  return revived;
+}
+
+function unwrapFileResult<T>(result: Result<T, SandboxFileErrorData>): Result<T, FileError> {
   return result.ok ? ok(result.value) : err(reviveFileError(result.error));
 }
 
@@ -90,12 +100,12 @@ function unknownFileError(error: unknown, path?: string): FileError {
 }
 
 class UnkernelBinaryReader implements BinaryReader {
-  readonly #sandbox: UnkernelSandboxRpc;
+  readonly #sandbox: UnkernelSandboxStub;
   readonly #readerId: string;
   readonly #path: string;
   #closed = false;
 
-  constructor(sandbox: UnkernelSandboxRpc, readerId: string, path: string) {
+  constructor(sandbox: UnkernelSandboxStub, readerId: string, path: string) {
     this.#sandbox = sandbox;
     this.#readerId = readerId;
     this.#path = path;
@@ -231,13 +241,13 @@ class UnkernelTextLineReader implements TextLineReader {
 }
 
 class UnkernelDirReader implements DirReader {
-  readonly #sandbox: UnkernelSandboxRpc;
+  readonly #sandbox: UnkernelSandboxStub;
   readonly #path: string;
   readonly #names: readonly string[];
   #cursor = 0;
   #closed = false;
 
-  constructor(sandbox: UnkernelSandboxRpc, path: string, names: readonly string[]) {
+  constructor(sandbox: UnkernelSandboxStub, path: string, names: readonly string[]) {
     this.#sandbox = sandbox;
     this.#path = path;
     this.#names = names;
@@ -294,7 +304,7 @@ function diffWatchSnapshots(prev: SandboxWatchSnapshot, next: SandboxWatchSnapsh
 
 class UnkernelPollingWatcher implements FileWatcher {
   readonly mode = "polling" as const;
-  readonly #sandbox: UnkernelSandboxRpc;
+  readonly #sandbox: UnkernelSandboxStub;
   readonly #targets: readonly WatchTarget[];
   readonly #onChange: (change: FileChange) => void;
   readonly #intervalMs: number;
@@ -304,7 +314,7 @@ class UnkernelPollingWatcher implements FileWatcher {
   #inFlight: Promise<void> | undefined;
 
   constructor(
-    sandbox: UnkernelSandboxRpc,
+    sandbox: UnkernelSandboxStub,
     targets: readonly WatchTarget[],
     initialSnapshot: SandboxWatchSnapshot,
     onChange: (change: FileChange) => void,
@@ -365,12 +375,12 @@ class UnkernelPollingWatcher implements FileWatcher {
 }
 
 /**
- * Full `@earendil-works/pi-durable/env` `ExecutionEnv` backed by an `UnkernelSandboxDurableObject`.
+ * Full `@earendil-works/pi-durable/env` `ExecutionEnv` backed by an `UnkernelSandbox` Durable Object stub.
  */
 export class UnkernelExecutionEnv implements ExecutionEnv {
   readonly id: string;
   cwd: string;
-  readonly #sandbox: UnkernelSandboxRpc;
+  readonly #sandbox: UnkernelSandboxStub;
   readonly #home: string;
   readonly #shellEnv: Readonly<Record<string, string>>;
   readonly #watchIntervalMs: number;

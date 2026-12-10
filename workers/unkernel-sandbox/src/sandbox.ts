@@ -17,7 +17,6 @@ import type {
   SandboxOutputCallback,
   SandboxResult,
   SandboxWatchSnapshot,
-  UnkernelSandboxRpc,
 } from "./protocol.ts";
 
 export const DEFAULT_SANDBOX_MEMORY_MIB = 64;
@@ -58,14 +57,10 @@ export interface UnkernelSandboxEnv {
 /**
  * Durable Object hosting an Alpine Linux VM via `unkernel` with persistent ext4 storage in DO SQLite
  * and native outbound TCP/DNS networking.
- *
- * Deploy as its own Worker and wrap a stub on the caller side with `UnkernelExecutionEnv`
- * to expose a full `@earendil-works/pi-durable/env` `ExecutionEnv`.
  */
-export class UnkernelSandboxDurableObject<TEnv extends UnkernelSandboxEnv = Env>
-  extends DurableObject<TEnv>
-  implements UnkernelSandboxRpc
-{
+export class UnkernelSandboxDurableObject<
+  TEnv extends UnkernelSandboxEnv = Env,
+> extends DurableObject<TEnv> {
   constructor(ctx: DurableObjectState, env: TEnv) {
     super(ctx, env);
     migrate(this.ctx.storage);
