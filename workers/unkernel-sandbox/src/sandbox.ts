@@ -50,18 +50,12 @@ function disableWorkerdWaitAsync(): void {
   }
 }
 
-export interface UnkernelSandboxEnv {
-  readonly ASSETS: Fetcher;
-}
-
 /**
  * Durable Object hosting an Alpine Linux VM via `unkernel` with persistent ext4 storage in DO SQLite
  * and native outbound TCP/DNS networking.
  */
-export class UnkernelSandboxDurableObject<
-  TEnv extends UnkernelSandboxEnv = Env,
-> extends DurableObject<TEnv> {
-  constructor(ctx: DurableObjectState, env: TEnv) {
+export class UnkernelSandboxDurableObject extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(this.ctx.storage);
   }

@@ -8,7 +8,7 @@ import {
   UnkernelSandboxDurableObject,
 } from "./sandbox.ts";
 
-export class UnkernelSandbox extends UnkernelSandboxDurableObject<Env> {
+export class UnkernelSandbox extends UnkernelSandboxDurableObject {
   protected override memoryMiB = DEFAULT_SANDBOX_MEMORY_MIB;
   protected override idleTimeoutMs = DEFAULT_SANDBOX_IDLE_TIMEOUT_MS;
   protected override distroAssetPath = DEFAULT_DISTRO_ASSET_PATH;
