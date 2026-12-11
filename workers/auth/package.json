@@ -14,16 +14,16 @@
     "reylo": "reylo"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "^15.0.0-beta.6",
-    "astro": "^7.4.14",
+    "@astrojs/cloudflare": "^15.0.0",
+    "astro": "^7.5.1",
     "better-auth": "^1.7.30",
-    "hono": "^5.0.0",
+    "hono": "^5.0.1",
     "reylo": "^0.11.1"
   },
   "devDependencies": {
-    "@astrojs/ts-content-mapper": "^0.2.0",
+    "@astrojs/ts-content-mapper": "^0.2.1",
     "auth": "^1.7.30",
-    "cf": "^1.0.0"
+    "cf": "^1.1.0"
   },
   "allowScripts": {
     "workerd": false

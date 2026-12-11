@@ -9,7 +9,7 @@ import { bindings, defineConfig, defineWorker, exports } from "cf/config";
 import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
 const DISTRO_URL =
-  "https://github.com/pithings/unkernel/releases/download/v0.3.0-261208-e33fa0c/alpine.erofs";
+  "https://github.com/pithings/unkernel/releases/download/v0.3.0-261211-8c60aa6/alpine.erofs";
 const DISTRO_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "public/alpine.erofs");
 
 if (!existsSync(DISTRO_PATH)) {
