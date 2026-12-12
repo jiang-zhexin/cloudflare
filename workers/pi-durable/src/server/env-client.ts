@@ -1,3 +1,5 @@
+import { posix, win32 } from "node:path";
+
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineExtension, type EnvTarget } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -29,6 +31,16 @@ import { createUnkernelExecutionEnv } from "./env-unkernel.ts";
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
+
+function resolveEnvCwd(input: string, home: string, windows: boolean): string {
+  const paths = windows ? win32 : posix;
+  const prefix = (windows ? /^(?:~|\$HOME)(?=[\\/]|$)/ : /^(?:~|\$HOME)(?=\/|$)/).exec(input);
+  if (prefix) return paths.join(home, input.slice(prefix[0].length));
+  if (windows && /^[a-z]:($|[^\\/])/i.test(input)) {
+    throw new Error("请使用完整的 Windows 绝对路径或相对于用户主目录的路径。");
+  }
+  return paths.resolve(home, input);
+}
 
 export function isBuiltinSandboxEnvId(grantId: string | undefined | null): boolean {
   return grantId === BUILTIN_SANDBOX_ENV_ID;
@@ -166,7 +178,11 @@ export class ProjectEnvManager {
 
     if (isBuiltinSandboxEnvId(grantId)) {
       const sandboxStub = this.#env.UNKERNEL_SANDBOX.getByName(projectId);
-      const resolvedCwd = target.cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD;
+      const resolvedCwd = resolveEnvCwd(
+        target.cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
+        BUILTIN_SANDBOX_DEFAULT_HOME,
+        false,
+      );
       const rawEnv = createUnkernelExecutionEnv({
         sandbox: sandboxStub,
         id: `unkernel:${projectId}`,
@@ -228,8 +244,11 @@ export class ProjectEnvManager {
         .catch(() => undefined);
     }
 
-    const resolvedCwd =
-      target.cwd?.trim() || grant.default_cwd.trim() || remoteInfo.home || remoteInfo.cwd;
+    const resolvedCwd = resolveEnvCwd(
+      target.cwd?.trim() || grant.default_cwd.trim(),
+      remoteInfo.home || remoteInfo.cwd,
+      remoteInfo.os === "windows" || remoteInfo.separator === "\\",
+    );
 
     const rawEnv = new RemoteExecutionEnv({
       connection: entry.connection,

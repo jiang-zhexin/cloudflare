@@ -98,13 +98,9 @@ export function createChatHarnessOptions(options: {
     }
 
     const existing = await options.envContextStore.get(input.conversationId);
-    if (existing !== undefined) {
-      return existing;
-    }
-
     const env = input.env;
-    if (env === undefined) {
-      return undefined;
+    if (env === undefined || existing?.cwd === env.cwd) {
+      return existing;
     }
 
     const inflight = inFlightEnvContext.get(input.conversationId);
