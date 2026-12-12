@@ -24,7 +24,6 @@ import {
 import {
   copyCodeFromButton,
   copyTextFromButton,
-  highlightCodeElement,
   MarkdownStreamRenderer,
 } from "@/client/markdown/index.ts";
 import {
@@ -59,12 +58,10 @@ import {
   type ContextUsageInfo,
   type ConversationUsageSummary,
   type InlineBranchGroup,
-  type NestedToolCallView,
   type SessionSnapshotState,
   type ThinkingView,
-  type ToolCallStatus,
-  type ToolCallView,
 } from "@/client/session-state.ts";
+import { renderToolCalls } from "@/client/tools/render.ts";
 import { renderConversationTree } from "@/client/tree-view.ts";
 import {
   BUILTIN_SANDBOX_ALIAS,
@@ -108,30 +105,6 @@ function scrollIntoViewAsync(
     scroller.addEventListener("scroll", onScroll, { passive: true });
     timeoutId = window.setTimeout(finish, 100);
   });
-}
-
-function toolStatusLabel(status: ToolCallStatus): string {
-  switch (status) {
-    case "pending":
-      return "等待中";
-    case "running":
-      return "运行中";
-    case "sleeping":
-    case "waiting":
-      return "挂起等待";
-    case "ok":
-      return "已完成";
-    case "error":
-      return "执行失败";
-    case "cancelled":
-      return "已取消";
-  }
-}
-
-function formatDuration(ms: number | undefined): string {
-  if (ms === undefined) return "";
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
 }
 
 function conversationLabel(conv: ConversationSummary): string {
@@ -358,9 +331,7 @@ class ProjectChat extends HTMLElement {
   get #toolCallTemplate() {
     return this.querySelector<HTMLTemplateElement>("[data-tool-call-template]");
   }
-  get #nestedCallTemplate() {
-    return this.querySelector<HTMLTemplateElement>("[data-nested-call-template]");
-  }
+
   get #composerForm() {
     return this.querySelector<HTMLFormElement>("[data-composer-form]");
   }
@@ -1828,7 +1799,8 @@ class ProjectChat extends HTMLElement {
         }
       }
       if (toolsEl) {
-        this.#renderToolCalls(toolsEl, item.toolCalls, Boolean(item.streaming));
+        const template = this.#toolCallTemplate;
+        if (template) renderToolCalls(toolsEl, item.toolCalls ?? [], template);
       }
       if (toolImagesEl) {
         this.#renderMessageImages(toolImagesEl, item.toolImages, "生成的图片");
@@ -2344,189 +2316,6 @@ class ProjectChat extends HTMLElement {
       if (noteEl.textContent !== noteText) {
         noteEl.textContent = noteText;
       }
-    }
-  }
-
-  #renderToolCalls(
-    container: HTMLElement,
-    toolCalls: readonly ToolCallView[] | undefined,
-    streaming: boolean,
-  ) {
-    if (!toolCalls || toolCalls.length === 0) {
-      container.hidden = true;
-      if (container.childElementCount > 0) container.replaceChildren();
-      return;
-    }
-
-    const template = this.#toolCallTemplate;
-    if (!template) return;
-
-    container.hidden = false;
-    const existingById = new Map<string, HTMLDetailsElement>();
-    for (const child of Array.from(container.children)) {
-      if (child instanceof HTMLDetailsElement && child.dataset.callId) {
-        existingById.set(child.dataset.callId, child);
-      }
-    }
-
-    const nextIds = new Set(toolCalls.map((call) => call.callId));
-    for (const [id, node] of existingById) {
-      if (!nextIds.has(id)) {
-        node.remove();
-        existingById.delete(id);
-      }
-    }
-
-    let previous: HTMLDetailsElement | null = null;
-    for (const call of toolCalls) {
-      let details = existingById.get(call.callId);
-      if (!details) {
-        const fragment = template.content.cloneNode(true) as DocumentFragment;
-        const created = fragment.querySelector<HTMLDetailsElement>("details");
-        if (!created) continue;
-        created.dataset.callId = call.callId;
-        details = created;
-        container.insertBefore(
-          details,
-          previous === null ? container.firstChild : previous.nextSibling,
-        );
-      } else if (previous === null && container.firstElementChild !== details) {
-        container.insertBefore(details, container.firstChild);
-      } else if (previous !== null && previous.nextElementSibling !== details) {
-        container.insertBefore(details, previous.nextSibling);
-      }
-
-      details.dataset.status = call.status;
-      details.classList.toggle("is-error", Boolean(call.isError || call.status === "error"));
-
-      const nameEl = details.querySelector<HTMLElement>("[data-tool-name]");
-      const statusEl = details.querySelector<HTMLElement>("[data-tool-status]");
-      const countEl = details.querySelector<HTMLElement>("[data-tool-count]");
-      const inputSection = details.querySelector<HTMLElement>("[data-tool-input-section]");
-      const inputLabel = details.querySelector<HTMLElement>("[data-tool-input-label]");
-      const inputEl = details.querySelector<HTMLElement>("[data-tool-input]");
-      const nestedSection = details.querySelector<HTMLElement>("[data-tool-nested-section]");
-      const nestedList = details.querySelector<HTMLUListElement>("[data-tool-nested-list]");
-      const outputSection = details.querySelector<HTMLElement>("[data-tool-output-section]");
-      const outputEl = details.querySelector<HTMLElement>("[data-tool-output]");
-
-      if (nameEl && nameEl.textContent !== call.name) {
-        nameEl.textContent = call.name;
-      }
-      if (statusEl) {
-        const label = toolStatusLabel(call.status);
-        if (statusEl.textContent !== label) statusEl.textContent = label;
-      }
-      if (countEl) {
-        const nestedCount = call.nestedCalls?.length ?? 0;
-        countEl.hidden = nestedCount === 0;
-        const countText = nestedCount > 0 ? `${nestedCount} 次子调用` : "";
-        if (countEl.textContent !== countText) countEl.textContent = countText;
-      }
-
-      const inputText = call.code ?? call.argsText ?? "";
-      if (inputSection && inputLabel && inputEl) {
-        inputSection.hidden = inputText.length === 0;
-        const isCode = call.code !== undefined;
-        const labelText = isCode ? "脚本" : "参数";
-        if (inputLabel.textContent !== labelText) inputLabel.textContent = labelText;
-
-        if (isCode && inputText.length > 0 && !(streaming && call.status === "pending")) {
-          highlightCodeElement(inputEl, inputText, "javascript");
-        } else {
-          delete inputEl.dataset.highlightSig;
-          delete inputEl.dataset.highlighted;
-          if (inputEl.textContent !== inputText) inputEl.textContent = inputText;
-        }
-      }
-
-      if (nestedSection && nestedList) {
-        this.#renderNestedCalls(nestedSection, nestedList, call.nestedCalls);
-      }
-
-      const outputText = call.output ?? "";
-      if (outputSection && outputEl) {
-        outputSection.hidden = outputText.length === 0;
-        if (outputEl.textContent !== outputText) outputEl.textContent = outputText;
-      }
-
-      previous = details;
-    }
-  }
-
-  #renderNestedCalls(
-    section: HTMLElement,
-    list: HTMLUListElement,
-    nestedCalls: readonly NestedToolCallView[] | undefined,
-  ) {
-    if (!nestedCalls || nestedCalls.length === 0) {
-      section.hidden = true;
-      if (list.childElementCount > 0) list.replaceChildren();
-      return;
-    }
-
-    section.hidden = false;
-    const existingByKey = new Map<string, HTMLLIElement>();
-    for (const child of Array.from(list.children)) {
-      if (child instanceof HTMLLIElement && child.dataset.nestedKey) {
-        existingByKey.set(child.dataset.nestedKey, child);
-      }
-    }
-
-    const nextKeys = new Set(nestedCalls.map((item) => item.key));
-    for (const [key, node] of existingByKey) {
-      if (!nextKeys.has(key)) {
-        node.remove();
-        existingByKey.delete(key);
-      }
-    }
-
-    const template = this.#nestedCallTemplate;
-    if (!template) return;
-
-    let previous: HTMLLIElement | null = null;
-    for (const nested of nestedCalls) {
-      let li = existingByKey.get(nested.key);
-      if (!li) {
-        const fragment = template.content.cloneNode(true) as DocumentFragment;
-        const created = fragment.querySelector<HTMLLIElement>("li");
-        if (!created) continue;
-        created.dataset.nestedKey = nested.key;
-        li = created;
-        list.insertBefore(li, previous === null ? list.firstChild : previous.nextSibling);
-      } else if (previous === null && list.firstElementChild !== li) {
-        list.insertBefore(li, list.firstChild);
-      } else if (previous !== null && previous.nextElementSibling !== li) {
-        list.insertBefore(li, previous.nextSibling);
-      }
-
-      li.dataset.status = nested.status;
-      const nameEl = li.querySelector<HTMLElement>("[data-nested-name]");
-      const statusEl = li.querySelector<HTMLElement>("[data-nested-status]");
-      const durationEl = li.querySelector<HTMLElement>("[data-nested-duration]");
-      const argsEl = li.querySelector<HTMLElement>("[data-nested-args]");
-      const errorEl = li.querySelector<HTMLElement>("[data-nested-error]");
-
-      if (nameEl && nameEl.textContent !== nested.name) nameEl.textContent = nested.name;
-      const statusText = toolStatusLabel(nested.status);
-      if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText;
-      const durationText = formatDuration(nested.durationMs);
-      if (durationEl) {
-        durationEl.hidden = durationText.length === 0;
-        if (durationEl.textContent !== durationText) durationEl.textContent = durationText;
-      }
-      if (argsEl) {
-        const argsText = nested.argsPreview ?? "";
-        argsEl.hidden = argsText.length === 0;
-        if (argsEl.textContent !== argsText) argsEl.textContent = argsText;
-      }
-      if (errorEl) {
-        const errText = nested.error ?? "";
-        errorEl.hidden = errText.length === 0;
-        if (errorEl.textContent !== errText) errorEl.textContent = errText;
-      }
-
-      previous = li;
     }
   }
 

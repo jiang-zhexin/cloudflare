@@ -52,25 +52,17 @@ export type ToolCallStatus =
   | "error"
   | "cancelled";
 
-export interface NestedToolCallView {
-  readonly key: string;
-  readonly name: string;
-  readonly argsPreview?: string;
-  readonly status: ToolCallStatus;
-  readonly durationMs?: number;
-  readonly error?: string;
-}
-
 export interface ToolCallView {
   readonly callId: string;
   readonly name: string;
   readonly status: ToolCallStatus;
-  readonly code?: string;
-  readonly argsText?: string;
+  readonly args?: unknown;
+  readonly durationMs?: number;
+  readonly error?: string;
   readonly output?: string;
   readonly images?: readonly ChatMessageImage[];
   readonly isError?: boolean;
-  readonly nestedCalls?: readonly NestedToolCallView[];
+  readonly nestedCalls?: readonly ToolCallView[];
 }
 
 export interface ThinkingView {
@@ -501,36 +493,23 @@ function isToolResultMessage(message: Message | undefined): message is ToolResul
   return message?.role === "toolResult";
 }
 
-function formatCompactArgs(args: unknown): string | undefined {
-  if (args === undefined || args === null) return undefined;
+function parseNestedArgs(preview: string): unknown {
   try {
-    const serialized = JSON.stringify(args);
-    if (!serialized || serialized === "{}") return undefined;
-    return serialized.length > 160 ? `${serialized.slice(0, 157)}...` : serialized;
+    return JSON.parse(preview);
   } catch {
-    return undefined;
+    // Historical codemode calls can contain a truncated JSON preview.
+    return preview;
   }
 }
 
-function formatPrettyArgs(args: unknown): string | undefined {
-  if (args === undefined || args === null) return undefined;
-  try {
-    const serialized = JSON.stringify(args, null, 2);
-    if (!serialized || serialized === "{}") return undefined;
-    return serialized;
-  } catch {
-    return undefined;
-  }
-}
-
-function extractCodemodeDetailsCalls(details: unknown): readonly NestedToolCallView[] | undefined {
+function extractCodemodeDetailsCalls(details: unknown): readonly ToolCallView[] | undefined {
   if (typeof details !== "object" || details === null || !("calls" in details)) {
     return undefined;
   }
   const rawCalls = (details as { calls?: unknown }).calls;
   if (!Array.isArray(rawCalls) || rawCalls.length === 0) return undefined;
 
-  const result: NestedToolCallView[] = [];
+  const result: ToolCallView[] = [];
   for (const raw of rawCalls) {
     if (typeof raw !== "object" || raw === null) continue;
     const call = raw as Partial<CodemodeNestedCall>;
@@ -543,9 +522,11 @@ function extractCodemodeDetailsCalls(details: unknown): readonly NestedToolCallV
         ? call.status
         : "ok";
     result.push({
-      key: `c-${call.id}`,
+      callId: `c${call.id}`,
       name: call.name,
-      ...(typeof call.args === "string" && call.args.length > 0 ? { argsPreview: call.args } : {}),
+      ...(typeof call.args === "string" && call.args.length > 0
+        ? { args: parseNestedArgs(call.args) }
+        : {}),
       status,
       ...(typeof call.durationMs === "number" ? { durationMs: call.durationMs } : {}),
       ...(typeof call.error === "string" && call.error.length > 0 ? { error: call.error } : {}),
@@ -556,16 +537,16 @@ function extractCodemodeDetailsCalls(details: unknown): readonly NestedToolCallV
 
 function mapLiveNestedSlots(
   slots: readonly NestedToolSlot[] | undefined,
-): readonly NestedToolCallView[] | undefined {
+): readonly ToolCallView[] | undefined {
   if (!slots || slots.length === 0) return undefined;
   return slots.map((slot) => {
     const status: ToolCallStatus =
       slot.status === "done" ? (slot.summary?.isError ? "error" : "ok") : slot.status;
-    const argsPreview = formatCompactArgs(slot.arguments);
     return {
-      key: slot.callId,
+      callId: slot.callId.slice(slot.parentCallId.length + 1),
       name: slot.name,
-      ...(argsPreview === undefined ? {} : { argsPreview }),
+      args: slot.arguments,
+      ...(slot.output ? { output: slot.output } : {}),
       status,
       ...(slot.summary?.durationMs === undefined ? {} : { durationMs: slot.summary.durationMs }),
       ...(slot.summary?.error === undefined ? {} : { error: slot.summary.error }),
@@ -579,20 +560,13 @@ function buildToolCallView(
   liveSlot: ToolSlot | undefined,
   liveNested: readonly NestedToolSlot[] | undefined,
 ): ToolCallView {
-  const isCodemode = call.name === "codemode";
-  const rawCode =
-    isCodemode && typeof call.arguments?.code === "string" ? call.arguments.code : undefined;
-  const argsText = isCodemode ? undefined : formatPrettyArgs(call.arguments);
-
+  const base = { callId: call.id, name: call.name, args: call.arguments };
   if (result !== undefined) {
     const { text: output, images } = extractToolResultContent(result.content, call.name);
     const nestedCalls = extractCodemodeDetailsCalls(result.details);
     return {
-      callId: call.id,
-      name: call.name,
+      ...base,
       status: result.isError ? "error" : "ok",
-      ...(rawCode === undefined ? {} : { code: rawCode }),
-      ...(argsText === undefined ? {} : { argsText }),
       ...(output.length > 0 ? { output } : {}),
       ...(images.length > 0 ? { images } : {}),
       ...(result.isError ? { isError: true } : {}),
@@ -604,11 +578,8 @@ function buildToolCallView(
     const status: ToolCallStatus = liveSlot.status === "done" ? "ok" : liveSlot.status;
     const nestedCalls = mapLiveNestedSlots(liveNested);
     return {
-      callId: call.id,
-      name: call.name,
+      ...base,
       status,
-      ...(rawCode === undefined ? {} : { code: rawCode }),
-      ...(argsText === undefined ? {} : { argsText }),
       ...(liveSlot.output !== undefined && liveSlot.output.length > 0
         ? { output: liveSlot.output }
         : {}),
@@ -617,11 +588,8 @@ function buildToolCallView(
   }
 
   return {
-    callId: call.id,
-    name: call.name,
+    ...base,
     status: "pending",
-    ...(rawCode === undefined ? {} : { code: rawCode }),
-    ...(argsText === undefined ? {} : { argsText }),
   };
 }
 

@@ -446,47 +446,24 @@ import "@/client/markdown/prose.css";
             <template data-tool-call-template>
               <details class="tool-call">
                 <summary class="tool-call-summary">
-                  <code class="tool-call-name" data-tool-name></code>
-                  <span class="tool-call-status" data-tool-status></span>
-                  <span class="tool-call-count" data-tool-count hidden></span>
+                  <code class="tool-call-name"></code>
+                  <code class="tool-call-preview"></code>
+                  <span class="tool-call-meta"></span>
+                  <span class="tool-call-status"></span>
                 </summary>
                 <div class="tool-call-body">
-                  <div class="tool-section" data-tool-input-section hidden>
-                    <span class="tool-section-label" data-tool-input-label></span>
-                    <pre
-                      class="tool-code"
-                      role="region"
-                      aria-label="工具输入代码或参数"
-                      tabindex="0"
-                    ><code data-tool-input></code></pre>
-                  </div>
-                  <div class="tool-section" data-tool-nested-section hidden>
+                  <div data-tool-inputs></div>
+                  <div class="tool-section" data-tool-nested hidden>
                     <span class="tool-section-label">子工具调用</span>
-                    <ul class="tool-nested-list" data-tool-nested-list></ul>
+                    <div data-tool-list></div>
                   </div>
-                  <div class="tool-section" data-tool-output-section hidden>
-                    <span class="tool-section-label">输出</span>
-                    <pre
-                      class="tool-code"
-                      role="region"
-                      aria-label="工具执行输出"
-                      tabindex="0"
-                    ><code data-tool-output></code></pre>
-                  </div>
+                  <div data-tool-outputs></div>
                 </div>
               </details>
-            </template>
-
-            <template data-nested-call-template>
-              <li class="tool-nested-item">
-                <div class="tool-nested-head">
-                  <code class="tool-nested-name" data-nested-name></code>
-                  <span class="tool-nested-status" data-nested-status></span>
-                  <span class="tool-nested-duration" data-nested-duration hidden></span>
-                </div>
-                <code class="tool-nested-args" data-nested-args hidden></code>
-                <p class="tool-nested-error" data-nested-error hidden></p>
-              </li>
+              <div class="tool-section" data-tool-section>
+                <span class="tool-section-label"></span>
+                <pre class="tool-code" tabindex="0" role="region"><code></code></pre>
+              </div>
             </template>
           </div>
         </div>
@@ -1745,7 +1722,7 @@ import "@/client/markdown/prose.css";
   .tool-call-summary {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    white-space: nowrap;
     gap: 0.45rem;
     padding: 0.25rem 0;
     color: var(--fg);
@@ -1805,28 +1782,59 @@ import "@/client/markdown/prose.css";
       monospace;
     color: var(--fg);
   }
-  .tool-call-status {
-    padding: 0.05rem 0.45rem;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-fg);
-    font-size: 0.7rem;
-    font-weight: 600;
+  .tool-call-name,
+  .tool-call-preview,
+  .tool-call-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .tool-call[data-status="ok"] .tool-call-status {
-    background: color-mix(in oklch, var(--fg-muted) 12%, transparent);
+  .tool-call-name {
+    flex-shrink: 0;
+    max-inline-size: 55%;
+  }
+  .tool-call-preview {
+    flex: 1;
     color: var(--fg-muted);
+    font-size: 0.76rem;
   }
-  .tool-call[data-status="error"] .tool-call-status {
-    background: color-mix(in oklch, var(--danger-fg) 14%, transparent);
-    color: var(--danger-fg);
-  }
-  .tool-call-count {
+  .tool-call-meta {
     color: var(--fg-subtle);
-    font-size: 0.74rem;
+    font-size: 0.72rem;
+    max-inline-size: 42%;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
   }
-  .tool-call-count[hidden] {
+  .tool-call[open] > summary > :is(.tool-call-name, .tool-call-preview, .tool-call-meta) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .tool-call[open] > summary {
+    flex-wrap: wrap;
+  }
+  .tool-call[open] > summary > .tool-call-preview:not(:empty) {
+    flex-basis: 10rem;
+  }
+  .tool-call-meta {
+    margin-inline-start: auto;
+  }
+  .tool-call-status {
+    flex: none;
+    color: var(--fg-muted);
+    font-size: 0.72rem;
+  }
+  .tool-call-meta:not(:empty) + .tool-call-status::before {
+    content: "· ";
+  }
+  .tool-call-status:empty,
+  .tool-call[open] > summary > [data-collapsed-only] {
     display: none;
+  }
+  .tool-call[data-status="running"] > summary > .tool-call-status {
+    color: var(--accent-fg);
+  }
+  .tool-call[data-status="error"] > summary > .tool-call-status {
+    color: var(--danger-fg);
   }
   .tool-call-body {
     display: grid;
@@ -1873,81 +1881,13 @@ import "@/client/markdown/prose.css";
     outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
-  .tool-nested-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+  [data-tool-inputs],
+  [data-tool-outputs] {
+    display: contents;
   }
-  .tool-nested-item {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.2rem;
-    padding: 0.35rem 0;
-    font-size: 0.76rem;
-  }
-  .tool-nested-item:first-child {
-    padding-block-start: 0.1rem;
-  }
-  .tool-nested-item + .tool-nested-item {
-    border-block-start: 1px solid var(--border);
-  }
-  .tool-nested-head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-  }
-  .tool-nested-name {
-    font:
-      600 0.75rem/1.3 ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      Consolas,
-      monospace;
-    color: var(--fg);
-  }
-  .tool-nested-status {
-    color: var(--accent-fg);
-    font-size: 0.7rem;
-    font-weight: 600;
-  }
-  .tool-nested-item[data-status="ok"] .tool-nested-status {
-    color: var(--fg-muted);
-  }
-  .tool-nested-item[data-status="error"] .tool-nested-status {
+
+  .tool-section.is-error .tool-section-label {
     color: var(--danger-fg);
-  }
-  .tool-nested-duration {
-    color: var(--fg-subtle);
-    font-size: 0.72rem;
-  }
-  .tool-nested-duration[hidden] {
-    display: none;
-  }
-  .tool-nested-args {
-    color: var(--fg-muted);
-    font:
-      0.72rem/1.4 ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      Consolas,
-      monospace;
-    overflow-wrap: anywhere;
-  }
-  .tool-nested-args[hidden] {
-    display: none;
-  }
-  .tool-nested-error {
-    margin: 0;
-    color: var(--danger-fg);
-    font-size: 0.74rem;
-    overflow-wrap: anywhere;
-  }
-  .tool-nested-error[hidden] {
-    display: none;
   }
 
   .composer {
