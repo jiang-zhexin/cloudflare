@@ -30,6 +30,7 @@ import {
   type MediaImageRef,
   type ProjectEnvGrantSummary,
   type PromptImageMimeType,
+  type PromptWhenBusy,
   type ScheduleReportEntryData,
   type ScheduleReportLevel,
   type ScheduleTriggerEntryData,
@@ -179,7 +180,7 @@ export interface ChatMessageItem {
   readonly errorDetail?: string;
   readonly timestamp?: number;
   readonly streaming?: boolean;
-  readonly queued?: boolean;
+  readonly queueMode?: PromptWhenBusy;
   readonly isError?: boolean;
   readonly meta?: string;
 }
@@ -1347,7 +1348,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
         speaker,
         text,
         ...(images.length > 0 ? { images } : {}),
-        queued: true,
+        queueMode: queued.mode,
       });
     }
   }

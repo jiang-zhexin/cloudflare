@@ -1614,7 +1614,7 @@ export class Session extends DurableObject<Env> {
         type: "input",
         content: buildAttributedUserInput(username, text, images),
         requestId: input.requestId,
-        whenBusy: "followUp",
+        whenBusy: input.whenBusy,
       },
       BACKGROUND_CONTEXT,
     );

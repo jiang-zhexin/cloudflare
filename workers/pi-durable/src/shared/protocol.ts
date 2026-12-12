@@ -79,6 +79,9 @@ const envGrantIdSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLengt
 const envCwdSchema = v.pipe(v.string(), v.trim(), v.maxLength(1024));
 export const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 
+const promptWhenBusySchema = v.picklist(["steer", "followUp"]);
+export type PromptWhenBusy = v.InferOutput<typeof promptWhenBusySchema>;
+
 export const promptImageSchema = v.object({
   mimeType: v.picklist(SUPPORTED_PROMPT_IMAGE_MIME_TYPES),
   data: v.pipe(
@@ -174,6 +177,7 @@ const clientCommandSchema = v.pipe(
     v.object({
       type: v.literal("prompt.submit"),
       requestId: requestIdSchema,
+      whenBusy: v.optional(promptWhenBusySchema, "steer"),
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
       thinkingLevel: v.optional(thinkingLevelSchema),

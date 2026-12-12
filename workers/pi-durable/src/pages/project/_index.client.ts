@@ -362,6 +362,9 @@ class ProjectChat extends HTMLElement {
   get #stopBtn() {
     return this.querySelector<HTMLButtonElement>('button[data-action="abort-run"]');
   }
+  get #followUpBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-follow-up-btn]");
+  }
   get #sendBtn() {
     return this.querySelector<HTMLButtonElement>("[data-send-btn]");
   }
@@ -960,6 +963,7 @@ class ProjectChat extends HTMLElement {
     next: { readonly conversationId: number; readonly beforeEntryId: number } | null,
   ) {
     this.#pendingForkEdit = next;
+    this.#syncSendMode();
     if (this.#forkEditBar) {
       this.#forkEditBar.hidden = next === null;
     }
@@ -1443,7 +1447,10 @@ class ProjectChat extends HTMLElement {
     this.#renderMessages(items, switched, isLoadingConversation, state);
 
     const runJustEnded = this.#lastWasBusy && !busy;
-    this.#lastWasBusy = busy;
+    if (this.#lastWasBusy !== busy) {
+      this.#lastWasBusy = busy;
+      this.#syncSendMode();
+    }
     if (this.#treeOpen && state.activeConversationId !== null) {
       this.#requestActiveTree(runJustEnded);
       this.#renderTreePanel();
@@ -1653,7 +1660,7 @@ class ProjectChat extends HTMLElement {
       }
       li.classList.toggle("is-error", Boolean(item.isError));
       li.classList.toggle("is-streaming", Boolean(item.streaming));
-      li.classList.toggle("is-queued", Boolean(item.queued));
+      li.classList.toggle("is-queued", item.queueMode !== undefined);
       li.classList.toggle("is-compaction", Boolean(item.compaction));
       li.classList.toggle("is-schedule-report", Boolean(item.scheduleReport));
 
@@ -1735,8 +1742,10 @@ class ProjectChat extends HTMLElement {
       if (tagEl) {
         const tagText = item.streaming
           ? "生成中"
-          : item.queued
-            ? "排队中"
+          : item.queueMode
+            ? item.queueMode === "steer"
+              ? "排队中 · 引导当前任务"
+              : "排队中 · 任务结束后跟进"
             : item.isError
               ? item.scheduleReport !== undefined
                 ? "异常"
@@ -2458,6 +2467,18 @@ class ProjectChat extends HTMLElement {
     container.replaceChildren(fragment);
   }
 
+  #syncSendMode() {
+    const steering = this.#lastWasBusy && this.#pendingForkEdit === null;
+    const followUp = this.#followUpBtn;
+    if (followUp) followUp.hidden = !steering;
+    const send = this.#sendBtn;
+    if (!send) return;
+    const label = send.querySelector(".composer-btn-label");
+    if (label) label.textContent = steering ? "引导" : "发送";
+    send.ariaLabel = steering ? "引导当前任务" : "发送消息";
+    send.title = steering ? "本轮回复和工具调用结束后引导下一轮（Enter）" : "发送消息（Enter）";
+  }
+
   #syncComposerImageState(isLoadingConversation = false) {
     const hasImages = this.#pendingImages.length > 0;
     const unsupported = !this.#activeModelSupportsImages;
@@ -2489,13 +2510,13 @@ class ProjectChat extends HTMLElement {
       }
     }
 
-    if (this.#sendBtn) {
-      this.#sendBtn.disabled =
-        isLoadingConversation ||
-        this.#compressingImageCount > 0 ||
-        (hasImages && unsupported) ||
-        this.#activeEnvRevoked;
-    }
+    const disabled =
+      isLoadingConversation ||
+      this.#compressingImageCount > 0 ||
+      (hasImages && unsupported) ||
+      this.#activeEnvRevoked;
+    if (this.#sendBtn) this.#sendBtn.disabled = disabled;
+    if (this.#followUpBtn) this.#followUpBtn.disabled = disabled;
   }
 
   async #addImageFiles(files: readonly File[]) {
@@ -2613,12 +2634,10 @@ class ProjectChat extends HTMLElement {
 
   #onTextareaKeydown(event: KeyboardEvent) {
     if (event.key === "Enter" && !event.shiftKey) {
+      // Safari may fire compositionend before the confirming Enter (keyCode 229).
+      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
-      // IME-safe Enter-to-submit (handles Safari's out-of-order compositionend via keyCode 229).
-      if (event.isComposing || event.keyCode === 229) {
-        return;
-      }
-      this.#composerForm?.requestSubmit();
+      this.#composerForm?.requestSubmit(event.altKey ? this.#followUpBtn : this.#sendBtn);
     }
   }
 
@@ -2708,6 +2727,7 @@ class ProjectChat extends HTMLElement {
         draftThinkingLevel,
         imagePayloads.length > 0 ? imagePayloads : undefined,
         draftEnv,
+        event.submitter === this.#followUpBtn ? "followUp" : "steer",
       )
     ) {
       input.value = "";

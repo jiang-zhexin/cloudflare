@@ -5,6 +5,7 @@ import {
   MAX_ENTRY_PAGE,
   type ClientCommand,
   type PromptImageInput,
+  type PromptWhenBusy,
   type ServerEvent,
   type ThinkingLevel,
 } from "@/shared/protocol.ts";
@@ -181,6 +182,7 @@ export class PiSessionClient extends EventTarget {
     thinkingLevel?: ThinkingLevel,
     images?: readonly PromptImageInput[],
     env?: { readonly grantId: string | null; readonly cwd?: string | null },
+    whenBusy: PromptWhenBusy = "steer",
   ): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -199,6 +201,7 @@ export class PiSessionClient extends EventTarget {
       const sent = this.#send({
         type: "prompt.submit",
         requestId,
+        whenBusy,
         ...(model === undefined ? {} : { model }),
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         ...(env === undefined ? {} : { envGrantId: env.grantId }),
@@ -214,6 +217,7 @@ export class PiSessionClient extends EventTarget {
     return this.#send({
       type: "prompt.submit",
       requestId: crypto.randomUUID(),
+      whenBusy,
       conversationId,
       ...(trimmed.length > 0 ? { content: trimmed } : {}),
       ...(imageList === undefined ? {} : { images: imageList }),

@@ -582,6 +582,17 @@ import "@/client/markdown/prose.css";
                   <SquareIcon width={14} height={14} aria-hidden="true" />
                   <span class="composer-btn-label">停止</span>
                 </button>
+                <button
+                  type="submit"
+                  class="composer-icon-btn follow-up-btn"
+                  data-follow-up-btn
+                  aria-label="当前任务结束后发送"
+                  aria-keyshortcuts="Alt+Enter"
+                  title="当前任务结束后发送（Alt+Enter）"
+                  hidden
+                >
+                  稍后
+                </button>
                 <button type="submit" class="send-btn" data-send-btn aria-label="发送消息">
                   <SendIcon width={15} height={15} aria-hidden="true" />
                   <span class="composer-btn-label">发送</span>
@@ -2188,6 +2199,12 @@ import "@/client/markdown/prose.css";
     background: var(--danger-bg);
     color: var(--danger-fg);
   }
+  .follow-up-btn {
+    font: inherit;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+  .follow-up-btn[hidden],
   .stop-btn[hidden] {
     display: none;
   }
