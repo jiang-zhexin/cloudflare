@@ -23,6 +23,7 @@ import {
 } from "@/client/image-compress.ts";
 import {
   copyCodeFromButton,
+  copyTextFromButton,
   highlightCodeElement,
   MarkdownStreamRenderer,
 } from "@/client/markdown/index.ts";
@@ -1723,8 +1724,14 @@ class ProjectChat extends HTMLElement {
       const showForkAfter = Boolean(
         item.canForkAfter && (item.turnEndEntryId ?? item.entryId) !== undefined,
       );
+      const copyBtn = li.querySelector<HTMLButtonElement>("[data-msg-copy]");
+      const showCopy = item.role === "assistant" && item.text.length > 0;
+      if (copyBtn) {
+        copyBtn.hidden = !showCopy;
+        copyBtn.onclick = showCopy ? () => void copyTextFromButton(copyBtn, item.text) : null;
+      }
       if (actionsEl) {
-        actionsEl.hidden = !(showEditBranch || showForkAfter);
+        actionsEl.hidden = !(showCopy || showEditBranch || showForkAfter);
       }
       if (editBranchBtn) {
         editBranchBtn.hidden = !showEditBranch;

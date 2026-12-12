@@ -2,6 +2,7 @@
 import ChevronLeftIcon from "@/assets/icons/chevron-left.svg";
 import ChevronRightIcon from "@/assets/icons/chevron-right.svg";
 import CloseIcon from "@/assets/icons/close.svg";
+import CopyIcon from "@/assets/icons/copy.svg";
 import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import Icon from "@/assets/icons/favicon.svg";
 import GitBranchIcon from "@/assets/icons/git-branch.svg";
@@ -348,6 +349,16 @@ import "@/client/markdown/prose.css";
                     查看执行记录
                   </button>
                   <div class="message-actions" data-msg-actions hidden>
+                    <button
+                      type="button"
+                      class="msg-action-btn"
+                      data-msg-copy
+                      aria-live="polite"
+                      hidden
+                    >
+                      <CopyIcon width={13} height={13} aria-hidden="true" />
+                      <span>复制</span>
+                    </button>
                     <button
                       type="button"
                       class="msg-action-btn"

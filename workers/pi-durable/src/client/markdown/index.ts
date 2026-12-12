@@ -15,10 +15,18 @@ export async function copyCodeFromButton(button: HTMLButtonElement): Promise<voi
   const code = codeEl?.textContent;
   if (code === undefined || code === null) return;
 
+  return copyTextFromButton(button, code);
+}
+
+export async function copyTextFromButton(button: HTMLButtonElement, text: string): Promise<void> {
+  const label = button.querySelector("span") ?? button;
   try {
-    await navigator.clipboard.writeText(code);
+    await navigator.clipboard.writeText(text);
+    button.dataset.copied = "true";
+    label.textContent = "已复制";
   } catch {
-    return;
+    delete button.dataset.copied;
+    label.textContent = "复制失败";
   }
 
   const prevTimer = copyTimers.get(button);
@@ -26,14 +34,11 @@ export async function copyCodeFromButton(button: HTMLButtonElement): Promise<voi
     window.clearTimeout(prevTimer);
   }
 
-  button.dataset.copied = "true";
-  button.textContent = "已复制";
-
   const timer = window.setTimeout(() => {
     copyTimers.delete(button);
     if (!button.isConnected) return;
     delete button.dataset.copied;
-    button.textContent = "复制";
+    label.textContent = "复制";
   }, 1800);
   copyTimers.set(button, timer);
 }
