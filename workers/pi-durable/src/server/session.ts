@@ -108,7 +108,11 @@ import {
   type ProviderCatalogEntry,
 } from "./providers.ts";
 import type { LockedEnvPromptContext } from "./remote-context.ts";
-import type { createScheduleRuntimeExtension } from "./schedule.ts";
+import {
+  ScheduleExecutionDoc,
+  type createScheduleRuntimeExtension,
+  type ScheduleBranchCreatedInfo,
+} from "./schedule.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import type { ConversationEnvContextStore } from "./system-prompt.ts";
 import {
@@ -402,7 +406,6 @@ export class Session extends DurableObject<Env> {
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   readonly #envContextCache = new Map<number, LockedEnvPromptContext | null>();
-  readonly #scheduleCompactingCounts = new Map<number, number>();
   #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
@@ -608,8 +611,7 @@ export class Session extends DurableObject<Env> {
           resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
           getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
           envContextStore,
-          onScheduleCompactingChange: (conversationId, compacting) =>
-            this.#onScheduleCompactingChange(conversationId, compacting),
+          onScheduleBranchCreated: (info) => this.#onScheduleBranchCreated(info),
         });
       this.#codingToolsExtension = codingToolsExtension;
       this.#powershellToolExtension = powershellToolExtension;
@@ -2220,10 +2222,6 @@ export class Session extends DurableObject<Env> {
         );
         await this.#ensureViewsRestoredForConversation(conversation.id, socket);
 
-        if (this.#isScheduleCompacting(conversation.id)) {
-          throw new Error("正在压缩上下文，请稍候。");
-        }
-
         const preflight = await this.#harness.commit(async (tx) => {
           const live = await tx.doc(LiveDoc, conversation.id);
           const agent = await tx.doc(AgentDoc, conversation.id);
@@ -2368,14 +2366,24 @@ export class Session extends DurableObject<Env> {
       const enriched: ConversationSummary[] = [];
       for (const summary of summaries) {
         const cid = summary.id as ConversationId;
-        const [envDoc, agentDoc] = await Promise.all([
+        const [envDoc, agentDoc, execDoc] = await Promise.all([
           tx.doc(ConversationEnvDoc, cid),
           tx.doc(AgentDoc, cid),
+          tx.doc(ScheduleExecutionDoc, cid),
         ]);
+        const schedule =
+          execDoc.scheduleId !== undefined && execDoc.ownerConversationId !== undefined
+            ? {
+                id: execDoc.scheduleId,
+                name: execDoc.scheduleName ?? summary.title ?? "后台任务",
+                ownerConversationId: Number(execDoc.ownerConversationId),
+              }
+            : undefined;
         enriched.push({
           ...summary,
           ...(envDoc.grantId === undefined ? {} : { envGrantId: envDoc.grantId }),
           ...(agentDoc.cwd === undefined ? {} : { envCwd: agentDoc.cwd }),
+          ...(schedule === undefined ? {} : { schedule }),
         });
       }
       return enriched;
@@ -2415,8 +2423,19 @@ export class Session extends DurableObject<Env> {
       for (const summary of treeSummaries) {
         const cid = summary.id as ConversationId;
         const rawRecord = topology.recordsById.get(summary.id);
-        const live = await tx.doc(LiveDoc, cid);
+        const [live, execDoc] = await Promise.all([
+          tx.doc(LiveDoc, cid),
+          tx.doc(ScheduleExecutionDoc, cid),
+        ]);
         const isRunning = live.run !== undefined;
+        const schedule =
+          execDoc.scheduleId !== undefined && execDoc.ownerConversationId !== undefined
+            ? {
+                id: execDoc.scheduleId,
+                name: execDoc.scheduleName ?? summary.title ?? "后台任务",
+                ownerConversationId: Number(execDoc.ownerConversationId),
+              }
+            : undefined;
 
         // For root of this tree (including standalone forks), scan all visible entries so the root shows full context.
         // For in-tree child branches, scan only entries strictly after the raw parent fork point (zero overlap!).
@@ -2459,6 +2478,7 @@ export class Session extends DurableObject<Env> {
           viewers,
           ownEntryCount: ownEntries.length,
           nodes,
+          ...(schedule === undefined ? {} : { schedule }),
         });
       }
 
@@ -2511,7 +2531,6 @@ export class Session extends DurableObject<Env> {
       conversationId,
       watchId,
       view: projectedView,
-      ...(this.#isScheduleCompacting(conversationId) ? { scheduleCompacting: true } : {}),
     });
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
@@ -2600,33 +2619,22 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  #isScheduleCompacting(conversationId: number): boolean {
-    return (this.#scheduleCompactingCounts.get(conversationId) ?? 0) > 0;
-  }
-
-  #onScheduleCompactingChange(conversationId: ConversationId, compacting: boolean): void {
-    const id = Number(conversationId);
-    const prevCount = this.#scheduleCompactingCounts.get(id) ?? 0;
-    const nextCount = compacting ? prevCount + 1 : Math.max(0, prevCount - 1);
-    if (nextCount === 0) {
-      this.#scheduleCompactingCounts.delete(id);
-    } else {
-      this.#scheduleCompactingCounts.set(id, nextCount);
-    }
-    const prevActive = prevCount > 0;
-    const nextActive = nextCount > 0;
-    if (prevActive === nextActive) return;
-
-    const payload = JSON.stringify({
-      type: "conversation.compacting",
-      conversationId: id,
-      compacting: nextActive,
-    } satisfies ServerEvent);
-    for (const socket of this.#connections()) {
-      if (connectionState(socket)?.conversationId === id) {
-        this.#sendMessage(socket, payload);
-      }
-    }
+  #onScheduleBranchCreated(info: ScheduleBranchCreatedInfo): void {
+    const key = String(info.branchConversationId);
+    const nextMeta: Record<string, ConversationMetaEntry> = {
+      ...this.#conversationMeta,
+      [key]: { ...this.#conversationMeta[key], title: info.scheduleName },
+    };
+    this.#conversationMeta = nextMeta;
+    void this.ctx.storage
+      .put(CONVERSATION_META_STORAGE_KEY, nextMeta)
+      .then(() => this.#broadcastSessionSnapshot())
+      .catch((error) => {
+        reportError("Failed to register schedule branch metadata", error, {
+          branchConversationId: info.branchConversationId,
+          scheduleId: info.scheduleId,
+        });
+      });
   }
 
   #connections(): WebSocket[] {

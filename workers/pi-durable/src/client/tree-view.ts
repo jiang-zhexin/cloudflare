@@ -225,6 +225,9 @@ export function renderConversationTree(
       const nameEl = el("span", "tree-branch-name", branchDisplayName(branch, isRoot));
       titleBtn.appendChild(nameEl);
 
+      if (branch.schedule !== undefined) {
+        titleBtn.appendChild(el("span", "tree-pill", "后台任务"));
+      }
       if (isActiveBranch) {
         titleBtn.appendChild(el("span", "tree-pill is-current", "当前"));
       }

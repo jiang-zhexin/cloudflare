@@ -1,10 +1,14 @@
 import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
 import type { ConversationRecord, EntryRecord } from "@earendil-works/pi-durable";
 
-import type {
-  ConversationParentRef,
-  ConversationSummary,
-  ConversationTreeNode,
+import {
+  SCHEDULE_REPORT_ENTRY_KIND,
+  SCHEDULE_TRIGGER_ENTRY_KIND,
+  type ConversationParentRef,
+  type ConversationSummary,
+  type ConversationTreeNode,
+  type ScheduleReportEntryData,
+  type ScheduleTriggerEntryData,
 } from "../shared/protocol.ts";
 
 export interface ConversationMetaEntry {
@@ -313,6 +317,55 @@ export function summarizeEntriesToTreeNodes(
       if (activeTurn !== null) {
         activeTurn.forkAtEntryId = entry.id;
       }
+      continue;
+    }
+
+    if (entry.kind === SCHEDULE_TRIGGER_ENTRY_KIND && isUserMessage(first)) {
+      const data = entry.data as Partial<ScheduleTriggerEntryData> | undefined;
+      const { rawText } = extractUserContentSummary(first.content);
+      const runLabel = typeof data?.runSeq === "number" ? `第 ${data.runSeq} 次执行` : "定时触发";
+      const speaker =
+        typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
+          ? `${data.scheduleName.trim()} · ${runLabel}`
+          : runLabel;
+      const preview = extractSingleLinePreview(rawText) || runLabel;
+      const node: MutableTurnNode = {
+        id: `turn-${entry.id}`,
+        entryId: entry.id,
+        forkAtEntryId: entry.id,
+        conversationId,
+        role: "user",
+        speaker,
+        preview,
+        toolCount: 0,
+        ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+      };
+      nodes.push(node);
+      activeTurn = node;
+      continue;
+    }
+
+    if (entry.kind === SCHEDULE_REPORT_ENTRY_KIND) {
+      activeTurn = null;
+      const data = entry.data as Partial<ScheduleReportEntryData> | undefined;
+      const speaker =
+        typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
+          ? data.scheduleName.trim()
+          : "后台任务";
+      const message = typeof data?.message === "string" ? data.message : "";
+      const prefix = data?.level === "error" ? "[错误] " : "";
+      const preview = `${prefix}${extractSingleLinePreview(message) || "任务汇报"}`;
+      nodes.push({
+        id: `turn-${entry.id}`,
+        entryId: entry.id,
+        forkAtEntryId: entry.id,
+        conversationId,
+        role: "system",
+        speaker,
+        preview,
+        toolCount: 0,
+        ...(typeof data?.at === "number" ? { timestamp: data.at } : {}),
+      });
       continue;
     }
 

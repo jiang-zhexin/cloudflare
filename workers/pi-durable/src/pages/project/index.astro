@@ -338,6 +338,15 @@ import "@/client/markdown/prose.css";
                   <strong class="message-speaker" data-msg-speaker></strong>
                   <span class="message-meta" data-msg-meta></span>
                   <span class="message-tag" data-msg-tag hidden></span>
+                  <button
+                    type="button"
+                    class="msg-schedule-link"
+                    data-action="open-schedule-branch"
+                    data-msg-schedule-link
+                    hidden
+                  >
+                    查看执行记录
+                  </button>
                   <div class="message-actions" data-msg-actions hidden>
                     <button
                       type="button"
@@ -1350,6 +1359,31 @@ import "@/client/markdown/prose.css";
   }
   .message.is-compaction {
     padding: 0.65rem 0;
+  }
+  .message.is-schedule-report .message-speaker {
+    color: var(--accent-fg);
+  }
+  .msg-schedule-link {
+    padding: 0.05rem 0.35rem;
+    border: none;
+    border-radius: 0.3rem;
+    background: transparent;
+    color: var(--fg-muted);
+    font: inherit;
+    cursor: pointer;
+    transition: color var(--control-transition, 0s);
+  }
+  .msg-schedule-link[hidden] {
+    display: none;
+  }
+  .msg-schedule-link:hover {
+    color: var(--accent-fg);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .msg-schedule-link:focus-visible {
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
   }
   .message-head {
     display: flex;

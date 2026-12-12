@@ -23,11 +23,16 @@ import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
 import {
   isSupportedPromptImageMimeType,
+  SCHEDULE_REPORT_ENTRY_KIND,
+  SCHEDULE_TRIGGER_ENTRY_KIND,
   type ConversationSummary,
   type ConversationTreeSnapshot,
   type MediaImageRef,
   type ProjectEnvGrantSummary,
   type PromptImageMimeType,
+  type ScheduleReportEntryData,
+  type ScheduleReportLevel,
+  type ScheduleTriggerEntryData,
   type ServerEvent,
   type ThinkingLevel,
 } from "@/shared/protocol.ts";
@@ -134,13 +139,22 @@ export interface ConversationUsageSummary {
   readonly cacheHitRate?: number;
 }
 
-export type CompactionSource = "manual" | "threshold" | "overflow" | "schedule";
+export type CompactionSource = "manual" | "threshold" | "overflow";
 
 export interface CompactionView {
   readonly source: CompactionSource;
   readonly sourceLabel: string;
   readonly summary: string;
   readonly preview?: string;
+}
+
+export interface ScheduleReportView {
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly level: ScheduleReportLevel;
+  readonly message: string;
+  readonly branchConversationId?: number;
+  readonly runSeq?: number;
 }
 
 export interface ContextUsageInfo {
@@ -168,6 +182,7 @@ export interface ChatMessageItem {
   readonly toolImages?: readonly ChatMessageImage[];
   readonly thinking?: ThinkingView;
   readonly compaction?: CompactionView;
+  readonly scheduleReport?: ScheduleReportView;
   readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
   readonly timestamp?: number;
@@ -186,7 +201,6 @@ export interface SessionSnapshotState {
   readonly activeConversationId: number | null;
   readonly pendingConversationId: number | null;
   readonly view: ConversationView | null;
-  readonly scheduleCompacting: boolean;
   readonly olderEntries: readonly EntryRecord[];
   readonly oldestLoadedId: number | null;
   readonly hasOlder: boolean;
@@ -208,7 +222,6 @@ export function createInitialSessionState(
     activeConversationId: null,
     pendingConversationId: initialConversationId,
     view: null,
-    scheduleCompacting: false,
     olderEntries: [],
     oldestLoadedId: null,
     hasOlder: false,
@@ -242,7 +255,8 @@ export function deriveSidebarTrees(
     const ordered = members.toSorted((a, b) => a.id - b.id);
     const root = byId.get(rootId) ?? ordered[0];
     if (root === undefined) continue;
-    const latest = ordered.at(-1) ?? root;
+    const nonSchedule = ordered.filter((item) => item.schedule === undefined);
+    const latest = nonSchedule.at(-1) ?? root;
     const isActive =
       activeConversationId !== null && ordered.some((item) => item.id === activeConversationId);
 
@@ -647,7 +661,7 @@ function extractCompactionPreview(summary: string): string | undefined {
 }
 
 function extractCompactionView(entry: EntryRecord): CompactionView | undefined {
-  if (entry.kind !== "pi.compaction" && entry.kind !== "pi.reset") {
+  if (entry.kind !== "pi.compaction") {
     return undefined;
   }
   const firstModelMessage = entry.model?.[0];
@@ -659,33 +673,24 @@ function extractCompactionView(entry: EntryRecord): CompactionView | undefined {
   if (trimmedRaw.length === 0) return undefined;
 
   const match = COMPACTION_SUMMARY_RE.exec(trimmedRaw);
-  if (entry.kind === "pi.reset" && match === null) {
-    return undefined;
-  }
-
   const summary = (match?.[1] ?? trimmedRaw).trim();
   if (summary.length === 0) return undefined;
 
   let source: CompactionSource;
   let sourceLabel: string;
-  if (entry.kind === "pi.reset") {
-    source = "schedule";
-    sourceLabel = "定时任务压缩";
+  const reason =
+    typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
+      ? (entry.data as { readonly reason?: unknown }).reason
+      : undefined;
+  if (reason === "manual") {
+    source = "manual";
+    sourceLabel = "手动压缩";
+  } else if (reason === "overflow") {
+    source = "overflow";
+    sourceLabel = "溢出压缩";
   } else {
-    const reason =
-      typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
-        ? (entry.data as { readonly reason?: unknown }).reason
-        : undefined;
-    if (reason === "manual") {
-      source = "manual";
-      sourceLabel = "手动压缩";
-    } else if (reason === "overflow") {
-      source = "overflow";
-      sourceLabel = "溢出压缩";
-    } else {
-      source = "threshold";
-      sourceLabel = "自动压缩";
-    }
+    source = "threshold";
+    sourceLabel = "自动压缩";
   }
 
   const preview = extractCompactionPreview(summary);
@@ -786,6 +791,87 @@ function entryToChatMessage(
         ? { timestamp: firstModelMessage.timestamp }
         : {}),
       isError,
+    };
+  }
+
+  if (entry.kind === SCHEDULE_TRIGGER_ENTRY_KIND && isUserMessage(firstModelMessage)) {
+    const { rawText } = extractUserContent(firstModelMessage.content);
+    const data = entry.data as Partial<ScheduleTriggerEntryData> | undefined;
+    const scheduleName =
+      typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
+        ? data.scheduleName.trim()
+        : "定时任务";
+    const runMeta = typeof data?.runSeq === "number" ? `第 ${data.runSeq} 次执行` : "定时触发";
+    const cleanedText = rawText.replace(/^\[Scheduled Run #\d+[^\]]*\]\n+/, "").trim();
+    return {
+      key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId: entry.id,
+      sourceConversationId: entry.conversationId,
+      role: "user",
+      speaker: scheduleName,
+      meta: runMeta,
+      text: cleanedText || rawText,
+      ...(typeof firstModelMessage.timestamp === "number"
+        ? { timestamp: firstModelMessage.timestamp }
+        : typeof data?.at === "number"
+          ? { timestamp: data.at }
+          : {}),
+    };
+  }
+
+  if (entry.kind === SCHEDULE_REPORT_ENTRY_KIND) {
+    const data = entry.data as Partial<ScheduleReportEntryData> | undefined;
+    const scheduleId = typeof data?.scheduleId === "string" ? data.scheduleId : "";
+    const scheduleName =
+      typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
+        ? data.scheduleName.trim()
+        : "后台任务";
+    const level: ScheduleReportLevel = data?.level === "error" ? "error" : "info";
+    const message =
+      typeof data?.message === "string" && data.message.trim().length > 0
+        ? data.message.trim()
+        : isUserMessage(firstModelMessage)
+          ? extractUserContent(firstModelMessage.content).rawText.trim()
+          : "";
+    const timestamp =
+      typeof data?.at === "number"
+        ? data.at
+        : isUserMessage(firstModelMessage) && typeof firstModelMessage.timestamp === "number"
+          ? firstModelMessage.timestamp
+          : undefined;
+    const branchConversationId =
+      typeof data?.branchConversationId === "number" &&
+      Number.isSafeInteger(data.branchConversationId)
+        ? data.branchConversationId
+        : undefined;
+    const runSeq =
+      typeof data?.runSeq === "number" && Number.isSafeInteger(data.runSeq)
+        ? data.runSeq
+        : undefined;
+    const metaParts = ["后台汇报"];
+    if (runSeq !== undefined) {
+      metaParts.push(`第 ${runSeq} 次执行`);
+    }
+    return {
+      key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId: entry.id,
+      sourceConversationId: entry.conversationId,
+      role: "system",
+      speaker: scheduleName,
+      meta: metaParts.join(" · "),
+      text: message,
+      isError: level === "error",
+      scheduleReport: {
+        scheduleId,
+        scheduleName,
+        level,
+        message,
+        ...(branchConversationId === undefined ? {} : { branchConversationId }),
+        ...(runSeq === undefined ? {} : { runSeq }),
+      },
+      ...(timestamp === undefined ? {} : { timestamp }),
     };
   }
 
@@ -960,7 +1046,7 @@ export function deriveContextUsage(
 ): ContextUsageInfo {
   const view = state.view;
   const live = getLiveState(view);
-  const compacting = (live?.compactions?.length ?? 0) > 0 || state.scheduleCompacting;
+  const compacting = (live?.compactions?.length ?? 0) > 0;
   const rawFailure = live?.compactionFailure?.error;
   const compactionFailure =
     typeof rawFailure === "string" && rawFailure.trim().length > 0
@@ -1152,10 +1238,15 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
         walk = convById.get(walk.parent.conversationId);
       }
 
-      // Group in-tree child forks by parent conversation ID.
+      // Group in-tree child forks by parent conversation ID (excluding background schedule branches).
       const forksByParentConv = new Map<number, Map<number, ConversationSummary[]>>();
       for (const conv of state.conversations) {
-        if (conv.standalone || conv.parent === undefined || conv.rootId !== activeConv.rootId) {
+        if (
+          conv.standalone ||
+          conv.schedule !== undefined ||
+          conv.parent === undefined ||
+          conv.rootId !== activeConv.rootId
+        ) {
           continue;
         }
         let byEntry = forksByParentConv.get(conv.parent.conversationId);
@@ -1377,26 +1468,12 @@ export function applyServerEvent(
         activeConversationId: event.conversationId,
         pendingConversationId: null,
         view: event.view,
-        scheduleCompacting: Boolean(event.scheduleCompacting),
         olderEntries,
         oldestLoadedId: firstEntryId,
         hasOlder,
         loadingOlder: false,
         tree: keepTree ? state.tree : null,
         error: null,
-      };
-    }
-
-    case "conversation.compacting": {
-      if (state.activeConversationId !== event.conversationId) {
-        return state;
-      }
-      if (state.scheduleCompacting === event.compacting) {
-        return state;
-      }
-      return {
-        ...state,
-        scheduleCompacting: event.compacting,
       };
     }
 
@@ -1456,7 +1533,6 @@ export function applyServerEvent(
           ? {
               activeConversationId: null,
               view: null,
-              scheduleCompacting: false,
               olderEntries: [],
               oldestLoadedId: null,
               hasOlder: false,

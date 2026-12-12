@@ -1346,7 +1346,7 @@ class ProjectChat extends HTMLElement {
 
     if (effectiveConversationId !== null) {
       const activeSummary = state.conversations.find((c) => c.id === effectiveConversationId);
-      if (activeSummary !== undefined) {
+      if (activeSummary !== undefined && activeSummary.schedule === undefined) {
         this.#lastVisitedBranchByRoot.set(activeSummary.rootId, activeSummary.id);
       }
     } else if (this.#treeOpen) {
@@ -1683,12 +1683,14 @@ class ProjectChat extends HTMLElement {
       li.classList.toggle("is-streaming", Boolean(item.streaming));
       li.classList.toggle("is-queued", Boolean(item.queued));
       li.classList.toggle("is-compaction", Boolean(item.compaction));
+      li.classList.toggle("is-schedule-report", Boolean(item.scheduleReport));
 
       const forkBoundaryEl = li.querySelector<HTMLElement>("[data-msg-fork-boundary]");
       const headEl = li.querySelector<HTMLElement>("[data-msg-head]");
       const speakerEl = li.querySelector<HTMLElement>("[data-msg-speaker]");
       const metaEl = li.querySelector<HTMLElement>("[data-msg-meta]");
       const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
+      const scheduleLinkBtn = li.querySelector<HTMLButtonElement>("[data-msg-schedule-link]");
       const actionsEl = li.querySelector<HTMLElement>("[data-msg-actions]");
       const editBranchBtn = li.querySelector<HTMLButtonElement>("[data-msg-edit-branch]");
       const forkAfterBtn = li.querySelector<HTMLButtonElement>("[data-msg-fork-after]");
@@ -1758,10 +1760,26 @@ class ProjectChat extends HTMLElement {
           : item.queued
             ? "排队中"
             : item.isError
-              ? "调用失败"
+              ? item.scheduleReport !== undefined
+                ? "异常"
+                : "调用失败"
               : "";
         tagEl.textContent = tagText;
         tagEl.hidden = tagText.length === 0;
+      }
+      if (scheduleLinkBtn) {
+        const branchId = item.scheduleReport?.branchConversationId;
+        if (branchId !== undefined) {
+          scheduleLinkBtn.hidden = false;
+          scheduleLinkBtn.dataset.conversationId = String(branchId);
+          scheduleLinkBtn.setAttribute(
+            "aria-label",
+            `查看「${item.scheduleReport?.scheduleName ?? item.speaker}」的执行记录`,
+          );
+        } else {
+          scheduleLinkBtn.hidden = true;
+          delete scheduleLinkBtn.dataset.conversationId;
+        }
       }
       if (thinkingEl) {
         this.#renderThinking(item.key, thinkingEl, item.thinking, Boolean(item.streaming));
@@ -1774,7 +1792,9 @@ class ProjectChat extends HTMLElement {
       }
       if (bodyEl) {
         bodyEl.hidden = item.text.length === 0;
-        const useMarkdown = (item.role === "assistant" || item.role === "user") && !item.isError;
+        const useMarkdown =
+          item.scheduleReport !== undefined ||
+          ((item.role === "assistant" || item.role === "user") && !item.isError);
         if (useMarkdown) {
           bodyEl.classList.add("md-prose");
           let renderer = this.#markdownRenderers.get(item.key);
@@ -3091,6 +3111,13 @@ class ProjectChat extends HTMLElement {
         }
         break;
       }
+      case "open-schedule-branch": {
+        const id = Number(actionEl.dataset.conversationId);
+        if (Number.isSafeInteger(id) && id > 0) {
+          this.#openConversation(id);
+        }
+        break;
+      }
       case "open-conv-menu": {
         const id = Number(actionEl.dataset.conversationId);
         if (actionEl instanceof HTMLButtonElement && Number.isSafeInteger(id) && id > 0) {
@@ -3902,7 +3929,7 @@ class ProjectChat extends HTMLElement {
             .contextWindow;
     const usageDoc = getUsageState(state.view);
     const live = getLiveState(state.view);
-    const compacting = (live?.compactions?.length ?? 0) > 0 || state.scheduleCompacting;
+    const compacting = (live?.compactions?.length ?? 0) > 0;
     const compactionFailure = live?.compactionFailure?.error;
 
     if (compacting || compactionFailure !== undefined) {

@@ -157,7 +157,6 @@ export class PiSessionClient extends EventTarget {
       activeConversationId: null,
       pendingConversationId: null,
       view: null,
-      scheduleCompacting: false,
       olderEntries: [],
       oldestLoadedId: null,
       hasOlder: false,
@@ -533,7 +532,6 @@ export class PiSessionClient extends EventTarget {
                   ? {
                       activeConversationId: null,
                       view: null,
-                      scheduleCompacting: false,
                       olderEntries: [],
                       oldestLoadedId: null,
                       hasOlder: false,

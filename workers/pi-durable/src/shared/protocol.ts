@@ -263,6 +263,34 @@ export interface ProjectEnvGrantSummary {
   readonly builtin?: boolean;
 }
 
+export const SCHEDULE_REPORT_ENTRY_KIND = "app.schedule-report";
+export const SCHEDULE_TRIGGER_ENTRY_KIND = "app.schedule-trigger";
+
+export type ScheduleReportLevel = "info" | "error";
+
+export type ScheduleReportEntryData = {
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly level: ScheduleReportLevel;
+  readonly message: string;
+  readonly branchConversationId?: number;
+  readonly runSeq?: number;
+  readonly at: number;
+};
+
+export type ScheduleTriggerEntryData = {
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly runSeq: number;
+  readonly at: number;
+};
+
+export interface ScheduleConversationRef {
+  readonly id: string;
+  readonly name: string;
+  readonly ownerConversationId: number;
+}
+
 export interface ConversationSummary {
   readonly id: number;
   readonly title?: string;
@@ -271,6 +299,7 @@ export interface ConversationSummary {
   readonly standalone?: boolean;
   readonly envGrantId?: string;
   readonly envCwd?: string;
+  readonly schedule?: ScheduleConversationRef;
 }
 
 export interface ConversationTreeNode {
@@ -297,6 +326,7 @@ export interface ConversationTreeBranch {
   readonly viewers: readonly string[];
   readonly ownEntryCount: number;
   readonly nodes: readonly ConversationTreeNode[];
+  readonly schedule?: ScheduleConversationRef;
 }
 
 export interface ConversationTreeSnapshot {
@@ -363,18 +393,12 @@ export type ServerEvent =
       readonly conversationId: number;
       readonly watchId: number;
       readonly view: ConversationView;
-      readonly scheduleCompacting?: boolean;
     }
   | {
       readonly type: "conversation.ops";
       readonly conversationId: number;
       readonly watchId: number;
       readonly ops: readonly Op[];
-    }
-  | {
-      readonly type: "conversation.compacting";
-      readonly conversationId: number;
-      readonly compacting: boolean;
     }
   | {
       readonly type: "conversation.deleted";

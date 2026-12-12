@@ -31,7 +31,12 @@ import {
 } from "./env-client.ts";
 import { MCP_EXTENSION_PREFIX } from "./mcp.ts";
 import { loadRemotePromptContext, type LockedEnvPromptContext } from "./remote-context.ts";
-import { createScheduleRuntimeExtension } from "./schedule.ts";
+import {
+  createScheduleRuntimeExtension,
+  createScheduleWorkflowExtension,
+  SCHEDULE_WORKFLOW_EXTENSION_NAME,
+  type ScheduleBranchCreatedInfo,
+} from "./schedule.ts";
 import {
   buildPreamble,
   buildRulesSection,
@@ -62,10 +67,7 @@ export function createChatHarnessOptions(options: {
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
   readonly envContextStore: ConversationEnvContextStore;
-  readonly onScheduleCompactingChange?: (
-    conversationId: ConversationId,
-    compacting: boolean,
-  ) => void;
+  readonly onScheduleBranchCreated?: (info: ScheduleBranchCreatedInfo) => void;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
@@ -200,10 +202,14 @@ export function createChatHarnessOptions(options: {
   const { extension: scheduleRuntimeExtension, runnerTask: scheduleRunnerTask } =
     createScheduleRuntimeExtension(
       options.sandbox,
-      options.onScheduleCompactingChange === undefined
+      options.onScheduleBranchCreated === undefined
         ? undefined
-        : { onCompactingChange: options.onScheduleCompactingChange },
+        : { onBranchCreated: options.onScheduleBranchCreated },
     );
+  const scheduleWorkflowExtension = createScheduleWorkflowExtension({
+    sandbox: options.sandbox,
+    runnerTask: scheduleRunnerTask,
+  });
 
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
@@ -212,19 +218,22 @@ export function createChatHarnessOptions(options: {
   registry.install(codingToolsExtension);
   registry.install(powershellToolExtension);
   registry.install(scheduleRuntimeExtension);
+  registry.install(scheduleWorkflowExtension);
 
   const harnessOptions: HarnessOptions = {
     models: options.models,
     registry,
-    // Dynamically include every installed extension except env opt-in extensions by default;
-    // conversations bound to a remote execution environment opt in via AgentDoc.extensions.
+    // Dynamically include every installed extension except opt-in extensions by default;
+    // env-bound conversations and schedule worker branches opt in via AgentDoc.extensions.
     settings: () => ({
       extensions: registry
         .snapshot()
         .installed()
         .filter(
           (ext) =>
-            ext.name !== CODING_TOOLS_EXTENSION_NAME && ext.name !== POWERSHELL_TOOL_EXTENSION_NAME,
+            ext.name !== CODING_TOOLS_EXTENSION_NAME &&
+            ext.name !== POWERSHELL_TOOL_EXTENSION_NAME &&
+            ext.name !== SCHEDULE_WORKFLOW_EXTENSION_NAME,
         ),
     }),
     env: (target, context) => options.resolveEnv(target, context),
