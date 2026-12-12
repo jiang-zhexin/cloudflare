@@ -80,6 +80,11 @@ const AUTO_LOAD_TOP_THRESHOLD_PX = 240;
 const AUTO_LOAD_ERROR_COOLDOWN_MS = 3000;
 const MAX_TREE_JUMP_PAGES = 30;
 
+function isAtBottom(viewport: HTMLElement): boolean {
+  // scrollTop can be fractional, unlike scrollHeight and clientHeight.
+  return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
+}
+
 function scrollIntoViewAsync(
   element: HTMLElement,
   options: ScrollIntoViewOptions,
@@ -535,8 +540,7 @@ class ProjectChat extends HTMLElement {
         () => {
           if (viewport.clientHeight === 0) return;
           if (Math.abs(viewport.clientHeight - this.#lastViewportHeight) > 1) return;
-          this.#stickToBottom =
-            viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96;
+          this.#stickToBottom = isAtBottom(viewport);
           if (viewport.scrollTop > AUTO_LOAD_TOP_THRESHOLD_PX) {
             this.#olderLoadRequireScroll = false;
           } else {
@@ -1572,17 +1576,14 @@ class ProjectChat extends HTMLElement {
 
     const hasExplicitScroll =
       this.#scrollTargetEntryId !== null || this.#scrollAnchorEntryId !== null;
-    const nearBottom =
-      !hasExplicitScroll &&
-      (forceScrollBottom ||
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 96);
-    this.#stickToBottom = nearBottom;
+    const followBottom = !hasExplicitScroll && (forceScrollBottom || isAtBottom(viewport));
+    this.#stickToBottom = followBottom;
 
     const nextKeys = new Set(items.map((item) => item.key));
     let anchorNode: HTMLLIElement | null = null;
     let prevAnchorOffsetTop = 0;
     const prevScrollTop = viewport.scrollTop;
-    if (!forceScrollBottom && this.#scrollAnchorEntryId === null && !nearBottom) {
+    if (!forceScrollBottom && this.#scrollAnchorEntryId === null && !followBottom) {
       const survivingNodes = new Set<HTMLLIElement>();
       for (const [key, node] of this.#messageNodes) {
         if (nextKeys.has(key)) survivingNodes.add(node);
@@ -1887,13 +1888,13 @@ class ProjectChat extends HTMLElement {
           viewport.scrollTop = viewport.scrollHeight;
         }
       }
-    } else if (nearBottom) {
+    } else if (followBottom) {
       viewport.scrollTop = viewport.scrollHeight;
     }
 
     if (
       !scrolledToTarget &&
-      !nearBottom &&
+      !followBottom &&
       this.#scrollAnchorEntryId === null &&
       anchorNode !== null &&
       anchorNode.isConnected

@@ -1305,7 +1305,14 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
 
   const partial = live?.generation?.message as AssistantMessage | undefined;
   const hasRunningTools = (live?.tools?.length ?? 0) > 0;
-  if (live?.run !== undefined && (live.generation !== undefined || !hasRunningTools)) {
+  // The answer is already in the entry list while yield or afterRun tasks finish.
+  // Keeping the streaming row below it would move the browser's scroll anchor.
+  if (
+    live?.run !== undefined &&
+    live.run.yield === undefined &&
+    live.run.afterRun === undefined &&
+    (live.generation !== undefined || !hasRunningTools)
+  ) {
     const extracted = partial ? extractAssistantContent(partial, true) : undefined;
     const partialText = extracted?.text ?? "";
     const partialThinking = extracted?.thinking;
@@ -1322,7 +1329,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       partial?.model ?? activeModel?.modelId,
     );
     items.push({
-      key: "live-stream",
+      key: `live-stream-${live.run.taskId}`,
       role: "assistant",
       speaker,
       text: hasVisibleLiveContent
