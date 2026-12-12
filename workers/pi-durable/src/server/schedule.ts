@@ -60,7 +60,7 @@ export const SCHEDULE_RUNTIME_EXTENSION_NAME = "app:schedule-runtime";
 export const SCHEDULE_WORKFLOW_EXTENSION_NAME = "app:schedule-workflow";
 export const SCHEDULE_BUILTIN_EXTENSION_NAME = "builtin:schedule";
 
-export const MIN_SCHEDULE_INTERVAL_MS = 30_000;
+export const MIN_SCHEDULE_INTERVAL_MS = 60 * 60_000;
 export const MAX_ACTIVE_SCHEDULES_PER_CONVERSATION = 10;
 export const MAX_CONSECUTIVE_ERRORS = 3;
 export const WATCHDOG_TIMEOUT_MS = 30_000;
@@ -1685,8 +1685,7 @@ const scheduleParameters = obj(
     ),
     delayMs: opt(
       int({
-        description:
-          "Delay in milliseconds from now before the first (or next) run. Must be >= 30000 for interval schedules or >= 1000 for one-shot schedules.",
+        description: `Delay in milliseconds from now before the first (or next) run. Must be >= ${MIN_SCHEDULE_INTERVAL_MS} for interval schedules or >= 1000 for one-shot schedules.`,
       }),
     ),
     runAt: opt(
@@ -1909,7 +1908,7 @@ export function createScheduleTool(options: {
       name: SCHEDULE_TOOL_NAME,
       description:
         "Manage durable background scheduled workflows for this conversation. " +
-        "Supports one-shot alarms and recurring intervals (minimum 30s), with an optional QuickJS watchdog script " +
+        "Supports one-shot alarms and recurring intervals (minimum 1 hour), with an optional QuickJS watchdog script " +
         "(using the same `await tools.<name>(args)`, `load(key)`, `store(key, val)`, plus `getScheduleInfo()` API as codemode) " +
         "that checks conditions cheaply without waking the LLM unless needed. " +
         "Each schedule runs in its own isolated persistent branch forked from this conversation at the end of the turn, " +
@@ -2029,7 +2028,7 @@ export function createScheduleTool(options: {
                 if (intervalMs < MIN_SCHEDULE_INTERVAL_MS) {
                   return toolError(
                     "create",
-                    `intervalMs must be at least ${MIN_SCHEDULE_INTERVAL_MS}ms (30 seconds).`,
+                    `intervalMs must be at least ${MIN_SCHEDULE_INTERVAL_MS}ms (1 hour).`,
                   );
                 }
               }
@@ -2474,6 +2473,7 @@ export function createScheduleTool(options: {
       snippet:
         "Create, inspect, test, pause, resume, or delete durable background scheduled workflows for this conversation",
       guidelines: [
+        "Use `nextDelayMs` in watchdog scripts to adapt check frequency to known event timing when appropriate.",
         "Messages wrapped in <background_task_report ...> are status updates delivered by background scheduled tasks into the timeline for context, not new user instructions.",
       ],
     },

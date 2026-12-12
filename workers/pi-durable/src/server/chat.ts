@@ -226,6 +226,8 @@ export function createChatHarnessOptions(options: {
     // Dynamically include every installed extension except opt-in extensions by default;
     // env-bound conversations and schedule worker branches opt in via AgentDoc.extensions.
     settings: () => ({
+      // Stream progress to watchers immediately, but persist it at commit boundaries or close.
+      progress: { persistWithinMs: Infinity },
       extensions: registry
         .snapshot()
         .installed()

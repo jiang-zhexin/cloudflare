@@ -68,7 +68,7 @@ const EXTERNAL_TOOL_PROMPT_CONTRIBUTIONS: Readonly<Record<string, ToolPromptCont
   codemode: {
     snippet: "Run JavaScript that calls other tools",
     guidelines: [
-      "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+      "Use codemode to chain dependent calls, filter large outputs, or access tools only available through codemode. Use Promise.allSettled for independent calls within scripts.",
       "Images passed to image(block) in codemode are automatically displayed to the user in the chat UI; always call image(block) on generated images instead of fabricating external URLs.",
     ],
   },
@@ -151,6 +151,8 @@ export function buildRulesSection(options: {
       addRule("Use bash for file operations like ls, rg, find");
     }
   }
+
+  addRule("Call independent tools directly in parallel in a single response.");
 
   for (const tool of options.declaredTools) {
     for (const rule of getToolPromptGuidelines(tool)) {
