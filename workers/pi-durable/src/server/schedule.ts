@@ -1652,16 +1652,22 @@ export function createScheduleRuntimeExtension(
 const scheduleParameters = obj(
   {
     action: oneOf(
-      ["create", "list", "update", "pause", "resume", "delete", "run_now", "test"] as const,
+      ["create", "list", "update", "pause", "resume", "delete", "run_now", "send", "test"] as const,
       {
         description:
-          "Operation to perform: create a schedule, list schedules, update/pause/resume/delete one, trigger run_now, or test a watchdog script.",
+          "Operation to perform: create a schedule, list schedules, update/pause/resume/delete one, trigger run_now, send a message to an existing branch, or test a watchdog script.",
       },
     ),
     id: opt(
       str({
         description:
-          "Schedule ID (required for update, pause, resume, delete, run_now; optional for test).",
+          "Schedule ID (required for update, pause, resume, delete, run_now, send; optional for test).",
+      }),
+    ),
+    message: opt(
+      str({
+        description:
+          "One-off instruction for send. Steers a busy branch or starts a turn if idle, without changing the schedule or prompt.",
       }),
     ),
     name: opt(str({ description: "Short human-readable name for the schedule." })),
@@ -2376,6 +2382,40 @@ export function createScheduleTool(options: {
                 args.id,
                 args,
               );
+            }
+
+            case "send": {
+              const { id } = args;
+              const message = args.message?.trim();
+              if (!id || !message)
+                return toolError("send", "`id` and `message` are required for send.");
+
+              const doc = await api.snapshot(ScheduleDoc, api.conversationId, context);
+              const rec = doc?.schedules[id];
+              if (!rec) return toolError("send", `Schedule "${id}" not found.`);
+              const branchId = rec.branchConversationId;
+              if (branchId === undefined)
+                return toolError("send", "The schedule has not created a branch yet.");
+              const branch = await api.conversation(branchId, context);
+              if (!branch)
+                return toolError("send", "The background branch is no longer available.");
+
+              await api.commit(async (tx) => {
+                const current = await tx.doc(ScheduleDoc, api.conversationId);
+                if (current.schedules[id]?.branchConversationId !== branchId) {
+                  throw new Error("The schedule branch changed before delivery.");
+                }
+                await branch.admit(tx, {
+                  type: "input",
+                  content: [{ type: "text", text: message }],
+                  whenBusy: "steer",
+                  requestId: `schedule-send:${api.conversationId}:${api.callId}`,
+                });
+              }, context);
+              return {
+                output: [{ type: "text", text: "Message submitted to the background branch." }],
+                structuredOutput: { ok: true, action: "send" },
+              };
             }
 
             case "run_now": {
