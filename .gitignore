@@ -12,3 +12,4 @@ dist/
 .tsbuild/
 *.tsbuildinfo
 *.erofs
+*.cpio

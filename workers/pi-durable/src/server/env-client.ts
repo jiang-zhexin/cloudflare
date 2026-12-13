@@ -27,7 +27,6 @@ import {
   INTERNAL_ENV_PRINCIPAL_ID_HEADER,
   INTERNAL_ENV_RELAY_ROLE_HEADER,
 } from "./env-relay.ts";
-import { createUnkernelExecutionEnv } from "./env-unkernel.ts";
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
@@ -63,7 +62,8 @@ export function createBuiltinSandboxSummary(): ProjectEnvGrantSummary {
 }
 
 const CHANNEL_OPEN_TIMEOUT_MS = 25_000;
-const CONNECTION_IDLE_TIMEOUT_MS = 30_000;
+const SANDBOX_IDLE_TIMEOUT_MS = 10_000;
+const REMOTE_IDLE_TIMEOUT_MS = 30_000;
 const HOST_INFO_PROBE_TIMEOUT_MS = 5_000;
 
 export type ConversationEnvState = {
@@ -98,8 +98,8 @@ interface PendingChannelOpen {
 
 interface HostConnectionPoolEntry {
   readonly hostId: string;
-  readonly principalId: string;
   readonly connection: Connection;
+  disconnect?: () => void;
   inFlight: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -177,18 +177,22 @@ export class ProjectEnvManager {
     if (!grantId) return undefined;
 
     if (isBuiltinSandboxEnvId(grantId)) {
-      const sandboxStub = this.#env.UNKERNEL_SANDBOX.getByName(projectId);
+      const entry = this.#getOrCreatePoolEntry(BUILTIN_SANDBOX_ENV_ID);
       const resolvedCwd = resolveEnvCwd(
         target.cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
         BUILTIN_SANDBOX_DEFAULT_HOME,
         false,
       );
-      const rawEnv = createUnkernelExecutionEnv({
-        sandbox: sandboxStub,
-        id: `unkernel:${projectId}`,
-        cwd: resolvedCwd,
-        home: BUILTIN_SANDBOX_DEFAULT_HOME,
-      });
+      const env = wrapEnvWithActivityTracking(
+        new RemoteExecutionEnv({
+          connection: entry.connection,
+          id: `unkernel:${projectId}`,
+          cwd: resolvedCwd,
+        }),
+        () => this.#beginActivity(entry),
+        () => this.#endActivity(entry),
+      );
+      // Resolving project metadata alone should not boot the VM.
       const remoteInfo: RemoteInfo = {
         protocol: 1,
         version: "unkernel",
@@ -202,7 +206,7 @@ export class ProjectEnvManager {
         pid: 1,
       };
       const resolved: ResolvedConversationEnv = {
-        env: rawEnv,
+        env,
         grantId: BUILTIN_SANDBOX_ENV_ID,
         hostId: BUILTIN_SANDBOX_ENV_ID,
         alias: BUILTIN_SANDBOX_ALIAS,
@@ -210,7 +214,7 @@ export class ProjectEnvManager {
         cwd: resolvedCwd,
         remoteInfo,
       };
-      this.#resolvedMeta.set(rawEnv, resolved);
+      this.#resolvedMeta.set(env, resolved);
       return resolved;
     }
 
@@ -331,19 +335,24 @@ export class ProjectEnvManager {
     }
   }
 
-  #getOrCreatePoolEntry(hostId: string, principalId: string): HostConnectionPoolEntry {
+  #getOrCreatePoolEntry(hostId: string, principalId?: string): HostConnectionPoolEntry {
     const existing = this.#pool.get(hostId);
     if (existing !== undefined) {
       return existing;
     }
 
     const connection = new Connection({
-      transport: (token, events) => this.#openTransport(hostId, principalId, token, events),
+      transport: async (token, events) => {
+        const transport = await this.#openTransport(hostId, principalId, token, events);
+        // An environment can outlive an idle guest. End just the stream so
+        // the same Connection can lazily start another serve process.
+        if (principalId === undefined) entry.disconnect = () => events.end("sandbox idle");
+        return transport;
+      },
     });
 
     const entry: HostConnectionPoolEntry = {
       hostId,
-      principalId,
       connection,
       inFlight: 0,
       idleTimer: null,
@@ -371,12 +380,21 @@ export class ProjectEnvManager {
     if (entry.idleTimer !== null) {
       clearTimeout(entry.idleTimer);
     }
-    entry.idleTimer = setTimeout(() => {
-      entry.idleTimer = null;
-      if (entry.inFlight === 0 && this.#pool.get(entry.hostId) === entry) {
-        this.#evictPoolEntry(entry);
-      }
-    }, CONNECTION_IDLE_TIMEOUT_MS);
+    const sandbox = isBuiltinSandboxEnvId(entry.hostId);
+    entry.idleTimer = setTimeout(
+      () => {
+        entry.idleTimer = null;
+        if (entry.inFlight === 0 && this.#pool.get(entry.hostId) === entry) {
+          if (entry.disconnect) {
+            entry.disconnect();
+            delete entry.disconnect;
+          } else if (!sandbox) {
+            this.#evictPoolEntry(entry);
+          }
+        }
+      },
+      sandbox ? SANDBOX_IDLE_TIMEOUT_MS : REMOTE_IDLE_TIMEOUT_MS,
+    );
   }
 
   #evictPoolEntry(entry: HostConnectionPoolEntry): void {
@@ -396,7 +414,7 @@ export class ProjectEnvManager {
 
   async #openTransport(
     hostId: string,
-    principalId: string,
+    principalId: string | undefined,
     token: string,
     events: TransportEvents,
   ): Promise<Transport> {
@@ -414,21 +432,27 @@ export class ProjectEnvManager {
       controller.abort(new Error("连接远端执行机器超时，请检查机器是否在线。"));
     }, CHANNEL_OPEN_TIMEOUT_MS);
 
-    const relay = this.#env.ENV_RELAYS.getByName(hostId);
-
     let response: Response;
     try {
-      // Open an outbound DO-to-DO WebSocket to EnvRelay so Session DO never receives
-      // an inbound eyeball fetch() from the remote pi-env host during generation.
-      response = await relay.fetch("https://env-relay/internal/channel", {
-        headers: {
-          Upgrade: "websocket",
-          [INTERNAL_ENV_RELAY_ROLE_HEADER]: "session-channel",
-          [INTERNAL_ENV_CHANNEL_ID_HEADER]: connectionId,
-          [INTERNAL_ENV_PRINCIPAL_ID_HEADER]: principalId,
-        },
-        signal: controller.signal,
-      });
+      if (principalId === undefined) {
+        response = await this.#env.UNKERNEL_SANDBOX.getByName(projectId).fetch(
+          "https://unkernel/internal/channel",
+          { headers: { Upgrade: "websocket", "x-pi-env-token": token }, signal: controller.signal },
+        );
+      } else {
+        response = await this.#env.ENV_RELAYS.getByName(hostId).fetch(
+          "https://env-relay/internal/channel",
+          {
+            headers: {
+              Upgrade: "websocket",
+              [INTERNAL_ENV_RELAY_ROLE_HEADER]: "session-channel",
+              [INTERNAL_ENV_CHANNEL_ID_HEADER]: connectionId,
+              [INTERNAL_ENV_PRINCIPAL_ID_HEADER]: principalId,
+            },
+            signal: controller.signal,
+          },
+        );
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         const reason: unknown = controller.signal.reason;
@@ -499,6 +523,12 @@ export class ProjectEnvManager {
     });
 
     socket.addEventListener("close", (event) => {
+      if (principalId === undefined && event.code === 1006) {
+        finish(
+          "Sandbox terminated unexpectedly (WebSocket 1006), possibly due to out-of-memory (OOM). Do not retry this command. Use a less memory-intensive approach.",
+        );
+        return;
+      }
       const reason = event.reason ? `${event.code} ${event.reason}` : `closed (${event.code})`;
       finish(`env channel ${reason}`);
     });
@@ -511,7 +541,7 @@ export class ProjectEnvManager {
 
     // Send pi-env head after transport resolves so events never fire before resolution.
     queueMicrotask(() => {
-      if (ended) return;
+      if (ended || principalId === undefined) return;
       try {
         socket.send(JSON.stringify({ type: "pi-env", token }));
       } catch (error) {

@@ -2,7 +2,6 @@ import { DEFAULT_DISTRO_ASSET_PATH } from "./distro.ts";
 import {
   DEFAULT_SANDBOX_CWD,
   DEFAULT_SANDBOX_HOME,
-  DEFAULT_SANDBOX_IDLE_TIMEOUT_MS,
   DEFAULT_SANDBOX_MEMORY_MIB,
   DEFAULT_SANDBOX_USER,
   UnkernelSandboxDurableObject,
@@ -10,7 +9,6 @@ import {
 
 export class UnkernelSandbox extends UnkernelSandboxDurableObject {
   protected override memoryMiB = DEFAULT_SANDBOX_MEMORY_MIB;
-  protected override idleTimeoutMs = DEFAULT_SANDBOX_IDLE_TIMEOUT_MS;
   protected override distroAssetPath = DEFAULT_DISTRO_ASSET_PATH;
   protected override guestUser = DEFAULT_SANDBOX_USER;
   protected override defaultHome = DEFAULT_SANDBOX_HOME;

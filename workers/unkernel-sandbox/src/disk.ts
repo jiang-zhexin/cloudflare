@@ -573,12 +573,28 @@ export class SqlOverlayStore implements OverlayStore {
 export async function openPersistentDataDisk(
   storage: DurableObjectStorage,
   module: WebAssembly.Module,
+  onWrite: () => void,
 ): Promise<CowDisk> {
   const template = await getDataDiskTemplate(module);
   const base = SparseBase.fromKwsparse(template);
   base.identity = `kwdata:${template.size}`;
   const store = new SqlOverlayStore(storage);
-  return new CowDisk(base, { store }).open({ onMismatch: "clear" });
+  // Observe the guest block device rather than treating pi-env output or
+  // keepalives as filesystem mutations. CowDisk.discard calls writeZeroes.
+  class ProjectDisk extends CowDisk {
+    override write(off: number, views: Uint8Array[]) {
+      const result = super.write(off, views);
+      onWrite();
+      return result;
+    }
+
+    override writeZeroes(off: number, len: number) {
+      const result = super.writeZeroes(off, len);
+      onWrite();
+      return result;
+    }
+  }
+  return new ProjectDisk(base, { store }).open({ onMismatch: "clear" });
 }
 
 export function clearPersistentDataDisk(storage: DurableObjectStorage): void {

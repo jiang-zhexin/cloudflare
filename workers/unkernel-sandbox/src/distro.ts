@@ -42,13 +42,13 @@ function normalizeAssetPath(assetPath: string): string {
   return assetPath.startsWith("/") ? assetPath : `/${assetPath}`;
 }
 
-async function fetchDistroBytes(assets: Fetcher, assetPath: string): Promise<Uint8Array> {
+export async function fetchAssetBytes(assets: Fetcher, assetPath: string): Promise<Uint8Array> {
   const normalizedPath = normalizeAssetPath(assetPath);
   const response = await assets.fetch(new URL(normalizedPath, "http://localhost"));
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).trim().slice(0, 200);
     throw new Error(
-      `Distro image "${normalizedPath}" was not found in static ASSETS (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`,
+      `Guest asset "${normalizedPath}" was not found in static ASSETS (HTTP ${response.status}${detail ? `: ${detail}` : ""}).`,
     );
   }
   return new Uint8Array(await response.arrayBuffer());
@@ -65,7 +65,7 @@ export async function loadDistroFromAssets(
   const normalizedPath = normalizeAssetPath(assetPath);
   let bytesPromise = distroBytesCache.get(normalizedPath);
   if (bytesPromise === undefined) {
-    bytesPromise = fetchDistroBytes(assets, normalizedPath).catch((error: unknown) => {
+    bytesPromise = fetchAssetBytes(assets, normalizedPath).catch((error: unknown) => {
       if (distroBytesCache.get(normalizedPath) === bytesPromise) {
         distroBytesCache.delete(normalizedPath);
       }

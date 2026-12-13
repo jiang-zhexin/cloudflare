@@ -134,9 +134,6 @@ importers:
 
   workers/unkernel-sandbox:
     dependencies:
-      '@earendil-works/pi-durable':
-        specifier: ^1.10.0
-        version: 1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.21.0)(zod@4.6.7)
       reylo:
         specifier: ^0.11.1
         version: 0.11.1
@@ -147,6 +144,9 @@ importers:
       '@cloudflare/vite-plugin':
         specifier: ^2.0.3
         version: 2.0.3(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12))(workerd@1.20261127.1)
+      '@earendil-works/pi-env':
+        specifier: ^1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.14.0)(ws@8.21.0)(zod@4.6.7)
       cf:
         specifier: ^1.1.0
         version: 1.1.0(@types/node@26.6.12)
