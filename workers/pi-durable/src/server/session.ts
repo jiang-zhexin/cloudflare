@@ -1605,6 +1605,12 @@ export class Session extends DurableObject<Env> {
     }
 
     if (created) {
+      const chars = [...text.trim().replace(/\s+/g, " ")];
+      if (chars.length > 0) {
+        const title =
+          chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
+        await this.#setConversationTitle(conversation.id, title);
+      }
       await this.#broadcastSessionSnapshot();
     }
 
@@ -1939,14 +1945,7 @@ export class Session extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        const key = String(conversation.id);
-        const existing = this.#conversationMeta[key];
-        const nextMeta: Record<string, ConversationMetaEntry> = {
-          ...this.#conversationMeta,
-          [key]: { ...existing, title: command.title },
-        };
-        await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
-        this.#conversationMeta = nextMeta;
+        await this.#setConversationTitle(conversation.id, command.title);
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
           type: "command.result",
@@ -2271,6 +2270,16 @@ export class Session extends DurableObject<Env> {
         return;
       }
     }
+  }
+
+  async #setConversationTitle(id: ConversationId, title: string): Promise<void> {
+    const key = String(id);
+    const nextMeta = {
+      ...this.#conversationMeta,
+      [key]: { ...this.#conversationMeta[key], title },
+    };
+    await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+    this.#conversationMeta = nextMeta;
   }
 
   async #requireConversation(id: ConversationId): Promise<Conversation> {
