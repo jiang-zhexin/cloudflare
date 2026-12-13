@@ -1,6 +1,7 @@
 ---
 import ChevronLeftIcon from "@/assets/icons/chevron-left.svg";
 import ChevronRightIcon from "@/assets/icons/chevron-right.svg";
+import ClockIcon from "@/assets/icons/clock.svg";
 import CloseIcon from "@/assets/icons/close.svg";
 import CopyIcon from "@/assets/icons/copy.svg";
 import EllipsisIcon from "@/assets/icons/ellipsis.svg";
@@ -584,14 +585,15 @@ import "@/client/markdown/prose.css";
                 </button>
                 <button
                   type="submit"
-                  class="composer-icon-btn follow-up-btn"
+                  class="follow-up-btn"
                   data-follow-up-btn
-                  aria-label="当前任务结束后发送"
+                  aria-label="稍后发送，当前任务结束后处理"
                   aria-keyshortcuts="Alt+Enter"
                   title="当前任务结束后发送（Alt+Enter）"
                   hidden
                 >
-                  稍后
+                  <ClockIcon width={15} height={15} aria-hidden="true" />
+                  <span class="composer-btn-label">稍后</span>
                 </button>
                 <button type="submit" class="send-btn" data-send-btn aria-label="发送消息">
                   <SendIcon width={15} height={15} aria-hidden="true" />
@@ -2161,8 +2163,7 @@ import "@/client/markdown/prose.css";
     color: var(--accent-fg);
     font-weight: 600;
   }
-  .send-btn,
-  .stop-btn {
+  .composer-submit > button {
     flex: none;
     box-sizing: border-box;
     display: inline-flex;
@@ -2179,8 +2180,14 @@ import "@/client/markdown/prose.css";
     white-space: nowrap;
     cursor: pointer;
   }
-  .send-btn:focus-visible,
-  .stop-btn:focus-visible {
+  .composer-submit > button[hidden] {
+    display: none;
+  }
+  .composer-submit > button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .composer-submit > button:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
@@ -2189,24 +2196,23 @@ import "@/client/markdown/prose.css";
     background: var(--accent);
     color: var(--accent-on);
   }
+  .follow-up-btn {
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
   @media (hover: hover) {
-    .send-btn:hover {
+    .send-btn:hover:not(:disabled) {
       background: var(--accent-hover);
+    }
+    .follow-up-btn:hover:not(:disabled) {
+      border-color: var(--border-strong);
     }
   }
   .stop-btn {
     border: 1px solid var(--danger-border);
     background: var(--danger-bg);
     color: var(--danger-fg);
-  }
-  .follow-up-btn {
-    font: inherit;
-    font-size: 0.84rem;
-    white-space: nowrap;
-  }
-  .follow-up-btn[hidden],
-  .stop-btn[hidden] {
-    display: none;
   }
 
   @media (max-width: 48rem) {
@@ -3848,7 +3854,7 @@ import "@/client/markdown/prose.css";
     }
   }
 
-  @container composer (inline-size < 28rem) {
+  @container composer (inline-size < 32rem) {
     .composer-actions,
     .composer-controls,
     .composer-submit {
@@ -3857,9 +3863,21 @@ import "@/client/markdown/prose.css";
     .composer-btn-label {
       display: none;
     }
-    .send-btn,
-    .stop-btn {
+    .composer-submit > button {
       padding: 0;
+    }
+  }
+
+  @container composer (inline-size < 23rem) {
+    .composer-actions:has(.follow-up-btn:not([hidden])) {
+      flex-wrap: wrap;
+
+      .composer-controls {
+        flex-basis: 100%;
+      }
+      .composer-submit {
+        margin-inline-start: auto;
+      }
     }
   }
 </style>
