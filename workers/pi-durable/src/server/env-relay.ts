@@ -5,9 +5,6 @@ export const ENV_CHANNEL_SUBPROTOCOL = "pi-server.channel.v1";
 
 export const INTERNAL_ENV_RELAY_ROLE_HEADER = "x-pi-env-relay-role";
 export const INTERNAL_ENV_CHANNEL_ID_HEADER = "x-pi-env-channel-id";
-export const INTERNAL_ENV_PRINCIPAL_ID_HEADER = "x-pi-env-principal-id";
-
-export type EnvRelayRole = "host-control" | "host-channel" | "session-channel";
 
 const HOST_SOCKET_TAG = "host";
 const PROTOCOL_VERSION = 2;
@@ -25,30 +22,6 @@ export interface EnvHostLiveStatus {
 interface HostSocketAttachment {
   readonly connectedAt: number;
   readonly name?: string;
-}
-
-interface ChannelOpenFailure {
-  readonly status: number;
-  readonly message: string;
-}
-
-interface PendingChannelBridge {
-  readonly sessionServer: WebSocket;
-  readonly timer: ReturnType<typeof setTimeout>;
-  readonly resolve: () => void;
-  readonly reject: (failure: ChannelOpenFailure) => void;
-}
-
-interface ActiveBridge {
-  readonly close: (code?: number, reason?: string) => void;
-}
-
-function setArrayBufferBinaryType(socket: WebSocket): void {
-  // Under compatibilityDate >= 2026-12-01 workerd defaults WebSocket.binaryType to "blob";
-  // pi-env frames are raw binary streams and must arrive synchronously as ArrayBuffer.
-  if ("binaryType" in socket) {
-    (socket as WebSocket & { binaryType: string }).binaryType = "arraybuffer";
-  }
 }
 
 function safeCloseWebSocket(socket: WebSocket, code?: number, reason = ""): void {
@@ -110,8 +83,8 @@ function hasSubprotocol(request: Request, target: string): boolean {
 }
 
 export class EnvRelay extends DurableObject<Env> {
-  readonly #pendingChannels = new Map<string, PendingChannelBridge>();
-  readonly #activeBridges = new Set<ActiveBridge>();
+  readonly #pendingChannels = new Map<string, PromiseWithResolvers<WebSocket>>();
+  readonly #activeBridges = new Set<(code: number, reason: string) => void>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -131,90 +104,6 @@ export class EnvRelay extends DurableObject<Env> {
     return null;
   }
 
-  #rejectPending(connectionId: string, failure: ChannelOpenFailure): void {
-    const pending = this.#pendingChannels.get(connectionId);
-    if (pending === undefined) return;
-    this.#pendingChannels.delete(connectionId);
-    clearTimeout(pending.timer);
-    pending.reject(failure);
-  }
-
-  #bridgeSockets(sessionServer: WebSocket, hostServer: WebSocket): void {
-    let closed = false;
-    let sessionBlobQueue: Promise<void> = Promise.resolve();
-    let hostBlobQueue: Promise<void> = Promise.resolve();
-
-    const closeBoth = (code?: number, reason?: string) => {
-      if (closed) return;
-      closed = true;
-      this.#activeBridges.delete(bridge);
-      safeCloseWebSocket(sessionServer, code, reason);
-      safeCloseWebSocket(hostServer, code, reason);
-    };
-
-    const bridge: ActiveBridge = { close: closeBoth };
-    this.#activeBridges.add(bridge);
-
-    const forwardPayload = (
-      target: WebSocket,
-      payload: unknown,
-      enqueueBlob: (task: () => Promise<void>) => void,
-    ) => {
-      if (closed) return;
-      if (payload instanceof Blob) {
-        enqueueBlob(async () => {
-          if (closed) return;
-          try {
-            const buffer = await payload.arrayBuffer();
-            if (!closed) target.send(buffer);
-          } catch {
-            closeBoth(1011, "Channel relay error");
-          }
-        });
-        return;
-      }
-      try {
-        if (
-          typeof payload === "string" ||
-          payload instanceof ArrayBuffer ||
-          ArrayBuffer.isView(payload)
-        ) {
-          target.send(payload);
-        }
-      } catch {
-        closeBoth(1011, "Channel relay error");
-      }
-    };
-
-    sessionServer.addEventListener("message", (event) => {
-      forwardPayload(hostServer, event.data, (task) => {
-        sessionBlobQueue = sessionBlobQueue.then(task);
-      });
-    });
-
-    hostServer.addEventListener("message", (event) => {
-      forwardPayload(sessionServer, event.data, (task) => {
-        hostBlobQueue = hostBlobQueue.then(task);
-      });
-    });
-
-    sessionServer.addEventListener("close", (event) => {
-      closeBoth(event.code, event.reason);
-    });
-
-    hostServer.addEventListener("close", (event) => {
-      closeBoth(event.code, event.reason);
-    });
-
-    sessionServer.addEventListener("error", () => {
-      closeBoth(1011, "Session channel error");
-    });
-
-    hostServer.addEventListener("error", () => {
-      closeBoth(1011, "Host channel error");
-    });
-  }
-
   override async fetch(request: Request): Promise<Response> {
     if (request.method !== "GET") {
       return Response.json({ error: "Method not allowed" }, { status: 405 });
@@ -227,9 +116,6 @@ export class EnvRelay extends DurableObject<Env> {
     }
 
     const role = request.headers.get(INTERNAL_ENV_RELAY_ROLE_HEADER);
-    if (role === "session-channel") {
-      return this.#handleSessionChannel(request);
-    }
     if (role === "host-channel") {
       return this.#handleHostChannel(request);
     }
@@ -285,109 +171,82 @@ export class EnvRelay extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Handle an outbound WebSocket upgrade initiated by Session DO.
-   * Sends `connection_open` to the remote pi-env host and waits for the host's reverse
-   * channel to connect to EnvRelay, bridging the two sockets here so Session DO never
-   * receives an inbound eyeball request.
-   */
-  async #handleSessionChannel(request: Request): Promise<Response> {
-    const connectionId = request.headers.get(INTERNAL_ENV_CHANNEL_ID_HEADER)?.trim();
-    const principalId = request.headers.get(INTERNAL_ENV_PRINCIPAL_ID_HEADER)?.trim();
-    if (!connectionId || !principalId) {
-      return Response.json({ error: "Missing channel headers" }, { status: 400 });
-    }
+  /** The external agent connects back over WebSocket; the session only sees stdio. */
+  async openChannel(principalId: string, token: string, stdin: ReadableStream<Uint8Array>) {
+    if (!principalId.trim() || !/^[a-f0-9]{32}$/.test(token))
+      throw new Error("Invalid pi-env channel");
+    const host = this.#getActiveHostSocket();
+    if (!host) throw new Error("执行机器当前离线，请确认远端 pi-env agent 正在运行。");
 
-    const hostControl = this.#getActiveHostSocket();
-    if (hostControl === null) {
-      return Response.json(
-        { error: "执行机器当前离线，请确认远端 pi-env agent 正在运行。" },
-        { status: 503 },
+    const connectionId = crypto.randomUUID();
+    const reader = stdin.getReader();
+    const pending = Promise.withResolvers<WebSocket>();
+    this.#pendingChannels.set(connectionId, pending);
+    const timer = setTimeout(() => {
+      pending.reject(new Error("连接远端执行机器超时，请检查机器是否在线。"));
+    }, CHANNEL_OPEN_TIMEOUT_MS);
+
+    // Pull immediately: a transferred stream won't report EOF until read.
+    // Keep the first chunk in case it arrives before the reverse connection.
+    const first = reader.read();
+    void first.then(({ done }) => {
+      if (done) pending.reject(new Error("连接远端执行机器已取消。"));
+    }, pending.reject);
+
+    try {
+      host.send(
+        JSON.stringify({
+          version: PROTOCOL_VERSION,
+          type: "connection_open",
+          connection_id: connectionId,
+          kind: "ws",
+          principal: { kind: "user", id: principalId, organization_id: principalId },
+        }),
       );
-    }
-
-    if (this.#pendingChannels.has(connectionId)) {
-      return Response.json({ error: "Duplicate channel request" }, { status: 409 });
-    }
-
-    const sessionPair = new WebSocketPair();
-    const sessionClient = sessionPair[0];
-    const sessionServer = sessionPair[1];
-
-    const hostReady = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pendingChannels.delete(connectionId);
-        reject({
-          status: 504,
-          message: "连接远端执行机器超时，请检查机器是否在线。",
-        } satisfies ChannelOpenFailure);
-      }, CHANNEL_OPEN_TIMEOUT_MS);
-
-      this.#pendingChannels.set(connectionId, {
-        sessionServer,
-        timer,
-        resolve,
-        reject,
-      });
-    });
-
-    const controlFrame = JSON.stringify({
-      version: PROTOCOL_VERSION,
-      type: "connection_open",
-      connection_id: connectionId,
-      kind: "ws",
-      principal: {
-        kind: "user",
-        id: principalId,
-        organization_id: principalId,
-      },
-    });
-
-    const onAbort = () => {
-      this.#rejectPending(connectionId, {
-        status: 499,
-        message: "连接远端执行机器已取消。",
-      });
-    };
-    request.signal.addEventListener("abort", onAbort, { once: true });
-
-    try {
-      hostControl.send(controlFrame);
     } catch {
-      request.signal.removeEventListener("abort", onAbort);
-      const pending = this.#pendingChannels.get(connectionId);
-      if (pending !== undefined) {
-        this.#pendingChannels.delete(connectionId);
-        clearTimeout(pending.timer);
-      }
-      void hostReady.catch(() => undefined);
-      return Response.json({ error: "向执行机器发送建连指令失败，请稍后重试。" }, { status: 502 });
+      pending.reject(new Error("向执行机器发送建连指令失败，请稍后重试。"));
     }
 
+    let socket: WebSocket;
     try {
-      await hostReady;
+      socket = await pending.promise;
     } catch (error) {
-      const failure =
-        typeof error === "object" &&
-        error !== null &&
-        "status" in error &&
-        "message" in error &&
-        typeof (error as { status: unknown }).status === "number" &&
-        typeof (error as { message: unknown }).message === "string"
-          ? (error as ChannelOpenFailure)
-          : { status: 502, message: "建立远端执行环境通道失败。" };
-      return Response.json({ error: failure.message }, { status: failure.status });
+      void reader.cancel().catch(() => undefined);
+      throw error;
     } finally {
-      request.signal.removeEventListener("abort", onAbort);
+      this.#pendingChannels.delete(connectionId);
+      clearTimeout(timer);
     }
 
-    return new Response(null, {
-      status: 101,
-      webSocket: sessionClient,
+    const output = new IdentityTransformStream();
+    const writer = output.writable.getWriter();
+    const close = (code = 1000, reason = "") => {
+      if (!this.#activeBridges.delete(close)) return;
+      safeCloseWebSocket(socket, code, reason);
+      void reader.cancel().catch(() => undefined);
+      void writer.close().catch(() => undefined);
+    };
+    this.#activeBridges.add(close);
+    const fail = () => close(1011, "Channel relay error");
+    socket.binaryType = "arraybuffer";
+    socket.addEventListener("message", ({ data }) => {
+      if (!(data instanceof ArrayBuffer)) return fail();
+      void writer.write(data).catch(fail);
     });
+    socket.addEventListener("close", ({ code, reason }) => close(code, reason));
+    socket.addEventListener("error", fail);
+    socket.accept();
+
+    const forward = async () => {
+      socket.send(JSON.stringify({ type: "pi-env", token }));
+      for (let chunk = await first; !chunk.done; chunk = await reader.read()) {
+        socket.send(chunk.value);
+      }
+    };
+    this.ctx.waitUntil(forward().then(() => close(), fail));
+    return { stdout: output.readable, stderr: null };
   }
 
-  /** Accept the remote pi-env host's reverse channel WebSocket and bridge it to the waiting Session socket. */
   #handleHostChannel(request: Request): Response {
     const connectionId = request.headers.get(INTERNAL_ENV_CHANNEL_ID_HEADER)?.trim();
     if (!connectionId) {
@@ -399,20 +258,8 @@ export class EnvRelay extends DurableObject<Env> {
       return Response.json({ error: "Unknown or expired channel" }, { status: 404 });
     }
     this.#pendingChannels.delete(connectionId);
-    clearTimeout(pending.timer);
-
-    const hostPair = new WebSocketPair();
-    const hostClient = hostPair[0];
-    const hostServer = hostPair[1];
-
-    setArrayBufferBinaryType(hostServer);
-    setArrayBufferBinaryType(pending.sessionServer);
-
-    this.#bridgeSockets(pending.sessionServer, hostServer);
-
-    hostServer.accept();
-    pending.sessionServer.accept();
-    pending.resolve();
+    const { 0: hostClient, 1: hostServer } = new WebSocketPair();
+    pending.resolve(hostServer);
 
     return new Response(null, {
       status: 101,
@@ -437,15 +284,8 @@ export class EnvRelay extends DurableObject<Env> {
   }
 
   disconnect(reason = "Host revoked"): void {
-    for (const connectionId of this.#pendingChannels.keys()) {
-      this.#rejectPending(connectionId, {
-        status: 502,
-        message: formatHostRejectMessage(1008),
-      });
-    }
-    for (const bridge of this.#activeBridges) {
-      bridge.close(1008, reason);
-    }
+    this.#rejectPending(1008);
+    for (const close of this.#activeBridges) close(1008, reason);
     for (const socket of this.ctx.getWebSockets(HOST_SOCKET_TAG)) {
       try {
         socket.close(1008, reason);
@@ -479,10 +319,7 @@ export class EnvRelay extends DurableObject<Env> {
     if (type === "connection_close" && typeof record.connection_id === "string") {
       const connectionId = record.connection_id;
       const code = typeof record.code === "number" ? record.code : undefined;
-      this.#rejectPending(connectionId, {
-        status: 502,
-        message: formatHostRejectMessage(code),
-      });
+      this.#pendingChannels.get(connectionId)?.reject(new Error(formatHostRejectMessage(code)));
     }
   }
 
@@ -512,11 +349,13 @@ export class EnvRelay extends DurableObject<Env> {
       .filter((ws) => ws !== closedSocket && ws.readyState === WebSocket.OPEN);
     if (remaining.length > 0) return;
 
-    for (const connectionId of this.#pendingChannels.keys()) {
-      this.#rejectPending(connectionId, {
-        status: 502,
-        message: formatHostRejectMessage(1006),
-      });
+    this.#rejectPending(1006);
+  }
+
+  #rejectPending(code: number): void {
+    for (const pending of this.#pendingChannels.values()) {
+      pending.reject(new Error(formatHostRejectMessage(code)));
     }
+    this.#pendingChannels.clear();
   }
 }

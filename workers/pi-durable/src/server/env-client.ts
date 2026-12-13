@@ -22,11 +22,6 @@ import {
 } from "../shared/protocol.ts";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import updateEnvHostInfo from "../sql/update_env_host_info.sql";
-import {
-  INTERNAL_ENV_CHANNEL_ID_HEADER,
-  INTERNAL_ENV_PRINCIPAL_ID_HEADER,
-  INTERNAL_ENV_RELAY_ROLE_HEADER,
-} from "./env-relay.ts";
 
 export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
@@ -91,11 +86,6 @@ export function createProjectPowerShellToolExtension() {
   });
 }
 
-interface PendingChannelOpen {
-  readonly hostId: string;
-  readonly controller: AbortController;
-}
-
 interface HostConnectionPoolEntry {
   readonly hostId: string;
   readonly connection: Connection;
@@ -144,7 +134,6 @@ function wrapEnvWithActivityTracking(
 export class ProjectEnvManager {
   readonly #env: Env;
   readonly #getProjectId: () => string | undefined;
-  readonly #pendingOpens = new Set<PendingChannelOpen>();
   readonly #pool = new Map<string, HostConnectionPoolEntry>();
   readonly #resolvedMeta = new WeakMap<ExecutionEnv, ResolvedConversationEnv>();
 
@@ -317,21 +306,12 @@ export class ProjectEnvManager {
     if (entry !== undefined) {
       this.#evictPoolEntry(entry);
     }
-    for (const pending of this.#pendingOpens) {
-      if (pending.hostId !== hostId) continue;
-      this.#pendingOpens.delete(pending);
-      pending.controller.abort(new Error("该执行环境的连接已被关闭。"));
-    }
   }
 
   closeAll(): void {
     const entries = Array.from(this.#pool.values());
     for (const entry of entries) {
       this.#evictPoolEntry(entry);
-    }
-    for (const pending of this.#pendingOpens) {
-      this.#pendingOpens.delete(pending);
-      pending.controller.abort(new Error("会话已关闭。"));
     }
   }
 
@@ -342,8 +322,8 @@ export class ProjectEnvManager {
     }
 
     const connection = new Connection({
-      transport: async (token, events) => {
-        const transport = await this.#openTransport(hostId, principalId, token, events);
+      transport: async (token, events, signal) => {
+        const transport = await this.#openTransport(hostId, principalId, token, events, signal);
         // An environment can outlive an idle guest. End just the stream so
         // the same Connection can lazily start another serve process.
         if (principalId === undefined) entry.disconnect = () => events.end("sandbox idle");
@@ -405,11 +385,8 @@ export class ProjectEnvManager {
     if (this.#pool.get(entry.hostId) === entry) {
       this.#pool.delete(entry.hostId);
     }
-    try {
-      entry.connection.close();
-    } catch {
-      // Ignore close errors.
-    }
+    // Connection.close() also aborts the signal of a pending transport.
+    void entry.connection.close().catch(() => undefined);
   }
 
   async #openTransport(
@@ -417,154 +394,81 @@ export class ProjectEnvManager {
     principalId: string | undefined,
     token: string,
     events: TransportEvents,
+    signal: AbortSignal,
   ): Promise<Transport> {
     const projectId = this.#getProjectId();
     if (!projectId) {
       throw new Error("项目未初始化，无法建立执行环境连接。");
     }
 
-    const connectionId = crypto.randomUUID().toLowerCase();
-    const controller = new AbortController();
-    const pending: PendingChannelOpen = { hostId, controller };
-    this.#pendingOpens.add(pending);
-
+    // Each side transfers its readable streams over RPC and keeps its writers.
+    const input = new IdentityTransformStream();
+    const writer = input.writable.getWriter();
+    const cancelled = Promise.withResolvers<never>();
+    const onAbort = () => cancelled.reject(new Error("执行环境连接已取消。"));
     const timer = setTimeout(() => {
-      controller.abort(new Error("连接远端执行机器超时，请检查机器是否在线。"));
+      cancelled.reject(new Error("连接执行环境超时，请稍后重试。"));
     }, CHANNEL_OPEN_TIMEOUT_MS);
 
-    let response: Response;
+    signal.addEventListener("abort", onAbort, { once: true });
+    let channel;
     try {
-      if (principalId === undefined) {
-        response = await this.#env.UNKERNEL_SANDBOX.getByName(projectId).fetch(
-          "https://unkernel/internal/channel",
-          { headers: { Upgrade: "websocket", "x-pi-env-token": token }, signal: controller.signal },
-        );
-      } else {
-        response = await this.#env.ENV_RELAYS.getByName(hostId).fetch(
-          "https://env-relay/internal/channel",
-          {
-            headers: {
-              Upgrade: "websocket",
-              [INTERNAL_ENV_RELAY_ROLE_HEADER]: "session-channel",
-              [INTERNAL_ENV_CHANNEL_ID_HEADER]: connectionId,
-              [INTERNAL_ENV_PRINCIPAL_ID_HEADER]: principalId,
-            },
-            signal: controller.signal,
-          },
-        );
-      }
+      signal.throwIfAborted();
+      const opening =
+        principalId === undefined
+          ? this.#env.UNKERNEL_SANDBOX.getByName(projectId).openChannel(token, input.readable)
+          : this.#env.ENV_RELAYS.getByName(hostId).openChannel(principalId, token, input.readable);
+      channel = await Promise.race([opening, cancelled.promise]);
     } catch (error) {
-      if (controller.signal.aborted) {
-        const reason: unknown = controller.signal.reason;
-        throw reason instanceof Error ? reason : new Error("连接远端执行机器已取消。");
-      }
+      // Closing the input also cancels a pending reverse connection in EnvRelay.
+      void writer.close().catch(() => undefined);
       throw error;
     } finally {
       clearTimeout(timer);
-      this.#pendingOpens.delete(pending);
-    }
-
-    if (controller.signal.aborted) {
-      try {
-        response.webSocket?.close(1000, "");
-      } catch {
-        // Ignore already-closed socket.
-      }
-      const reason: unknown = controller.signal.reason;
-      throw reason instanceof Error ? reason : new Error("连接远端执行机器已取消。");
-    }
-
-    const socket = response.webSocket;
-    if (response.status !== 101 || socket === null) {
-      let message = "建立远端执行环境通道失败。";
-      try {
-        const payload = (await response.json()) as { error?: unknown };
-        if (typeof payload.error === "string" && payload.error.trim().length > 0) {
-          message = payload.error;
-        }
-      } catch {
-        // Ignore non-JSON error body.
-      }
-      throw new Error(message);
-    }
-
-    // Under compatibilityDate >= 2026-12-01 workerd defaults WebSocket.binaryType to "blob";
-    // configure binaryType and event listeners before accept() so no early frames are missed.
-    if ("binaryType" in socket) {
-      (socket as WebSocket & { binaryType: string }).binaryType = "arraybuffer";
+      signal.removeEventListener("abort", onAbort);
     }
 
     let ended = false;
-    let blobQueue: Promise<void> = Promise.resolve();
     const finish = (reason: string) => {
       if (ended) return;
       ended = true;
       events.end(reason);
     };
-
-    socket.addEventListener("message", (event) => {
-      if (ended) return;
-      const payload = event.data;
-      if (payload instanceof ArrayBuffer) {
-        events.data(new Uint8Array(payload));
-      } else if (ArrayBuffer.isView(payload)) {
-        events.data(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength));
-      } else if (payload instanceof Blob) {
-        blobQueue = blobQueue.then(async () => {
-          if (ended) return;
-          const buffer = await payload.arrayBuffer();
-          if (!ended) {
-            events.data(new Uint8Array(buffer));
-          }
-        });
-      } else if (typeof payload === "string") {
-        events.log(payload);
-      }
-    });
-
-    socket.addEventListener("close", (event) => {
-      if (principalId === undefined && event.code === 1006) {
+    const fail = (error: unknown) => {
+      if (
+        principalId === undefined &&
+        error instanceof Error &&
+        error.message.includes("disconnected")
+      ) {
         finish(
-          "Sandbox terminated unexpectedly (WebSocket 1006), possibly due to out-of-memory (OOM). Do not retry this command. Use a less memory-intensive approach.",
+          "Sandbox terminated unexpectedly, possibly due to out-of-memory (OOM). Do not retry this command. Use a less memory-intensive approach.",
         );
-        return;
+      } else {
+        finish(error instanceof Error ? error.message : "Execution environment stream failed");
       }
-      const reason = event.reason ? `${event.code} ${event.reason}` : `closed (${event.code})`;
-      finish(`env channel ${reason}`);
-    });
+    };
 
-    socket.addEventListener("error", () => {
-      finish("env channel socket error");
-    });
-
-    socket.accept();
-
-    // Send pi-env head after transport resolves so events never fire before resolution.
-    queueMicrotask(() => {
-      if (ended || principalId === undefined) return;
-      try {
-        socket.send(JSON.stringify({ type: "pi-env", token }));
-      } catch (error) {
-        finish(error instanceof Error ? error.message : "Failed to send pi-env head");
+    const pump = async (stream: ReadableStream<Uint8Array>, send: (chunk: Uint8Array) => void) => {
+      for await (const chunk of stream) {
+        if (!ended) send(chunk);
       }
-    });
+    };
+    const streams = [pump(channel.stdout, events.data)];
+    if (channel.stderr) {
+      const decoder = new TextDecoder();
+      streams.push(
+        pump(channel.stderr, (chunk) => events.log(decoder.decode(chunk, { stream: true }))),
+      );
+    }
+    const drained = Promise.all(streams).then(() => finish("pi-env channel closed"), fail);
 
     return {
-      write(data: Uint8Array) {
-        if (ended) return;
-        try {
-          socket.send(data);
-        } catch (error) {
-          finish(error instanceof Error ? error.message : "Failed to write to env channel");
-        }
+      write(data) {
+        if (!ended) void writer.write(data).catch(fail);
       },
-      close() {
+      async close() {
         ended = true;
-        try {
-          socket.close(1000, "");
-        } catch {
-          // Ignore already-closed socket.
-        }
+        await Promise.allSettled([writer.close(), drained]);
       },
     };
   }

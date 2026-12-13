@@ -13,7 +13,6 @@ import { generateOpaqueToken, sha256Hex, timingSafeEqualHex } from "./env-crypto
 import {
   ENV_CHANNEL_SUBPROTOCOL,
   INTERNAL_ENV_CHANNEL_ID_HEADER,
-  INTERNAL_ENV_PRINCIPAL_ID_HEADER,
   INTERNAL_ENV_RELAY_ROLE_HEADER,
 } from "./env-relay.ts";
 
@@ -30,7 +29,6 @@ function buildRelayHeaders(
   const headers = new Headers(source);
   headers.delete(INTERNAL_ENV_RELAY_ROLE_HEADER);
   headers.delete(INTERNAL_ENV_CHANNEL_ID_HEADER);
-  headers.delete(INTERNAL_ENV_PRINCIPAL_ID_HEADER);
   headers.set(INTERNAL_ENV_RELAY_ROLE_HEADER, role);
   if (connectionId !== undefined) {
     headers.set(INTERNAL_ENV_CHANNEL_ID_HEADER, connectionId);

@@ -107,17 +107,8 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
 
   // Only reachable through the project's Durable Object binding. The token is
   // pi-env's stdio synchronization marker, not a public authentication token.
-  override async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname !== "/internal/channel")
-      return new Response(null, { status: 404 });
-    const token = request.headers.get("x-pi-env-token");
-    if (
-      request.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
-      !token ||
-      !/^[a-f0-9]{32}$/.test(token)
-    ) {
-      return Response.json({ error: "Invalid pi-env channel" }, { status: 400 });
-    }
+  async openChannel(token: string, stdin: ReadableStream<Uint8Array>) {
+    if (!/^[a-f0-9]{32}$/.test(token)) throw new Error("Invalid pi-env token");
     if (this.#stopping) await this.#stopping;
     this.#opening++;
     try {
@@ -134,52 +125,23 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
       });
       if (this.#stopping || vm !== this.#vm) {
         await proc.close();
-        return new Response(null, { status: 503 });
+        throw new Error("Sandbox is stopping");
       }
-      const { 0: client, 1: server } = new WebSocketPair();
       this.#sessions.add(proc);
-      this.ctx.waitUntil(this.#bridge(server, proc));
-      return new Response(null, { status: 101, webSocket: client });
+      // RPC transfers the output streams to the caller. EOF on stdin ends
+      // pi-env; a disconnected caller must also release its guest process.
+      this.ctx.waitUntil(stdin.pipeTo(proc.stdin).catch(() => proc.close()));
+      this.ctx.waitUntil(
+        proc.ended
+          .catch((error: unknown) => console.warn("pi-env channel failed", error))
+          .finally(() => {
+            this.#sessions.delete(proc);
+            this.#stopIfUnused();
+          }),
+      );
+      return { stdout: proc.stdout, stderr: proc.stderr };
     } finally {
       this.#opening--;
-      this.#stopIfUnused();
-    }
-  }
-
-  async #bridge(socket: WebSocket, proc: Subprocess): Promise<void> {
-    const input = proc.stdin.getWriter();
-    const abort = () => {
-      void proc.close().catch(() => undefined);
-    };
-    socket.binaryType = "arraybuffer";
-    socket.addEventListener("message", ({ data }) => {
-      if (!(data instanceof ArrayBuffer)) return abort();
-      // The stream writer serializes frames even when multiple messages arrive in one turn.
-      void input.write(new Uint8Array(data)).catch(abort);
-    });
-    socket.addEventListener("close", () => {
-      void input.close().catch(abort);
-    });
-    socket.addEventListener("error", abort);
-    socket.accept();
-    const pump = async (stream: ReadableStream<Uint8Array>, send: (chunk: Uint8Array) => void) => {
-      for await (const chunk of stream) {
-        if (socket.readyState === WebSocket.OPEN) send(chunk);
-      }
-    };
-    const decoder = new TextDecoder();
-    try {
-      await Promise.all([
-        pump(proc.stdout, (chunk) => socket.send(chunk)),
-        pump(proc.stderr, (chunk) => socket.send(decoder.decode(chunk, { stream: true }))),
-        proc.ended,
-      ]);
-    } catch (error) {
-      console.warn("pi-env channel closed", error);
-    } finally {
-      if (socket.readyState === WebSocket.OPEN) socket.close(1000, "pi-env exited");
-      await proc.close().catch(() => undefined);
-      this.#sessions.delete(proc);
       this.#stopIfUnused();
     }
   }
