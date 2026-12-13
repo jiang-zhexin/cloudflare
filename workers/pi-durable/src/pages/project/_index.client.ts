@@ -9,7 +9,6 @@ import {
 import {
   buildProjectSettingsUrl,
   buildProjectUrl,
-  formatDateTime,
   parseConversationIdParam,
 } from "@/client/config.ts";
 import { formatBannerError, formatRunFailureBanner } from "@/client/error-format.ts";
@@ -114,6 +113,18 @@ function scrollIntoViewAsync(
 
 function conversationLabel(conv: ConversationSummary): string {
   return formatConversationLabel(conv);
+}
+
+function formatCompactMessageTime(epochMs: number, today: Date): string {
+  const date = new Date(epochMs);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const sameYear = date.getFullYear() === today.getFullYear();
+  if (sameYear && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()) {
+    return time;
+  }
+  const monthDay = `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+  return sameYear ? `${monthDay} ${time}` : `${date.getFullYear()}/${monthDay} ${time}`;
 }
 
 function formatTokenCount(tokens: number): string {
@@ -1633,6 +1644,7 @@ class ProjectChat extends HTMLElement {
       }
     }
 
+    const today = new Date();
     let previousNode: HTMLLIElement | null = null;
     for (const item of items) {
       let li = this.#messageNodes.get(item.key);
@@ -1668,7 +1680,9 @@ class ProjectChat extends HTMLElement {
       const forkBoundaryEl = li.querySelector<HTMLElement>("[data-msg-fork-boundary]");
       const headEl = li.querySelector<HTMLElement>("[data-msg-head]");
       const speakerEl = li.querySelector<HTMLElement>("[data-msg-speaker]");
-      const metaEl = li.querySelector<HTMLElement>("[data-msg-meta]");
+      const metaEl = li.querySelector<HTMLElement>(
+        item.compaction ? "[data-compaction-meta]" : "[data-msg-meta]",
+      );
       const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
       const scheduleLinkBtn = li.querySelector<HTMLButtonElement>("[data-msg-schedule-link]");
       const actionsEl = li.querySelector<HTMLElement>("[data-msg-actions]");
@@ -1732,9 +1746,15 @@ class ProjectChat extends HTMLElement {
 
       if (speakerEl && speakerEl.textContent !== item.speaker) {
         speakerEl.textContent = item.speaker;
+        speakerEl.title = item.speaker;
       }
       if (metaEl) {
-        const metaText = [item.meta, item.timestamp ? formatDateTime(item.timestamp) : undefined]
+        const metaText = [
+          item.compaction?.sourceLabel ?? item.meta,
+          item.timestamp === undefined
+            ? undefined
+            : formatCompactMessageTime(item.timestamp, today),
+        ]
           .filter(Boolean)
           .join(" · ");
         if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
@@ -1773,7 +1793,7 @@ class ProjectChat extends HTMLElement {
         this.#renderThinking(item.key, thinkingEl, item.thinking, Boolean(item.streaming));
       }
       if (compactionEl) {
-        this.#renderCompaction(item.key, compactionEl, item.compaction, item.timestamp);
+        this.#renderCompaction(item.key, compactionEl, item.compaction);
       }
       if (imagesEl) {
         this.#renderMessageImages(imagesEl, item.images, "用户上传的图片");
@@ -3669,10 +3689,8 @@ class ProjectChat extends HTMLElement {
     key: string,
     detailsEl: HTMLDetailsElement,
     compaction: CompactionView | undefined,
-    timestamp: number | undefined,
   ) {
     const previewEl = detailsEl.querySelector<HTMLElement>("[data-compaction-preview]");
-    const metaEl = detailsEl.querySelector<HTMLElement>("[data-compaction-meta]");
     const contentEl = detailsEl.querySelector<HTMLElement>("[data-compaction-content]");
 
     if (!compaction) {
@@ -3696,15 +3714,6 @@ class ProjectChat extends HTMLElement {
         previewEl.textContent = preview;
       }
       previewEl.hidden = preview.length === 0;
-    }
-    if (metaEl) {
-      const metaText = [compaction.sourceLabel, timestamp ? formatDateTime(timestamp) : undefined]
-        .filter(Boolean)
-        .join(" · ");
-      if (metaEl.textContent !== metaText) {
-        metaEl.textContent = metaText;
-      }
-      metaEl.hidden = metaText.length === 0;
     }
     if (contentEl) {
       let renderer = this.#compactionRenderers.get(key);

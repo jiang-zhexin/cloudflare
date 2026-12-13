@@ -25,7 +25,7 @@ export async function copyTextFromButton(button: HTMLButtonElement, text: string
     button.dataset.copied = "true";
     label.textContent = "已复制";
   } catch {
-    delete button.dataset.copied;
+    button.dataset.copied = "false";
     label.textContent = "复制失败";
   }
 

@@ -338,7 +338,7 @@ import "@/client/markdown/prose.css";
                 <div class="fork-boundary" data-msg-fork-boundary hidden></div>
                 <div class="message-head" data-msg-head>
                   <strong class="message-speaker" data-msg-speaker></strong>
-                  <span class="message-meta" data-msg-meta></span>
+                  <span class="message-meta" data-msg-meta hidden></span>
                   <span class="message-tag" data-msg-tag hidden></span>
                   <button
                     type="button"
@@ -354,10 +354,24 @@ import "@/client/markdown/prose.css";
                       type="button"
                       class="msg-action-btn"
                       data-msg-copy
+                      title="复制"
                       aria-live="polite"
                       hidden
                     >
-                      <CopyIcon width={13} height={13} aria-hidden="true" />
+                      <CopyIcon class="copy-icon" width={13} height={13} aria-hidden="true" />
+                      <svg
+                        class="copy-feedback"
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path class="copy-success" d="m5 12 4 4L19 6" />
+                        <path class="copy-error" d="M6 6l12 12M18 6 6 18" />
+                      </svg>
                       <span>复制</span>
                     </button>
                     <button
@@ -365,6 +379,7 @@ import "@/client/markdown/prose.css";
                       class="msg-action-btn"
                       data-action="edit-branch-message"
                       data-msg-edit-branch
+                      title="编辑并分支"
                       hidden
                     >
                       <PencilIcon width={13} height={13} aria-hidden="true" />
@@ -375,6 +390,7 @@ import "@/client/markdown/prose.css";
                       class="msg-action-btn"
                       data-action="fork-after-message"
                       data-msg-fork-after
+                      title="从此处分支"
                       hidden
                     >
                       <GitBranchIcon width={13} height={13} aria-hidden="true" />
@@ -1250,6 +1266,7 @@ import "@/client/markdown/prose.css";
   }
 
   .message-list {
+    container: messages / inline-size;
     list-style: none;
     margin: 0;
     padding: 0;
@@ -2383,20 +2400,75 @@ import "@/client/markdown/prose.css";
     font-size: 0.74rem;
     font-weight: 500;
     cursor: pointer;
-    transition:
-      background-color var(--control-transition, 0s),
-      color var(--control-transition, 0s);
+    transition: color var(--control-transition, 0s);
   }
+  .copy-feedback,
   .msg-action-btn[hidden] {
     display: none;
   }
   .msg-action-btn:hover {
-    background: var(--surface-subtle);
     color: var(--fg);
   }
   .msg-action-btn:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 1px;
+  }
+
+  @container messages (inline-size < 34rem) {
+    .message-head:has(.message-actions:not([hidden])) {
+      flex-wrap: nowrap;
+
+      .message-speaker {
+        flex: 1 0 3.5rem;
+        max-inline-size: max-content;
+      }
+      .message-speaker,
+      .message-meta {
+        min-inline-size: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+    }
+    .message-tag,
+    .message-actions {
+      flex: none;
+    }
+    .message-actions {
+      gap: 0;
+      opacity: 0.82;
+    }
+    .msg-action-btn {
+      justify-content: center;
+      inline-size: 2.75rem;
+      block-size: 2.75rem;
+      margin-block: -0.5rem;
+      padding: 0;
+    }
+    .msg-action-btn :global(svg) {
+      inline-size: 1rem;
+      block-size: 1rem;
+    }
+    .msg-action-btn span {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    [data-copied] :global(.copy-icon),
+    [data-copied="true"] .copy-error,
+    [data-copied="false"] .copy-success {
+      display: none;
+    }
+    [data-copied] .copy-feedback {
+      display: block;
+      color: var(--success-fg);
+    }
+    [data-copied="false"] .copy-feedback {
+      color: var(--danger-fg);
+    }
   }
 
   .branch-switcher {
