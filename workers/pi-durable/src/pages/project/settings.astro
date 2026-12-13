@@ -6,7 +6,11 @@ import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
 import { listProviderSummaries } from "@/server/providers.ts";
 import { BUILTIN_TOOLS_CATALOG } from "@/shared/builtin-tools.ts";
-import { THINKING_LEVELS } from "@/shared/protocol.ts";
+import {
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_HOST_NAME,
+  THINKING_LEVELS,
+} from "@/shared/protocol.ts";
 
 const providerSummaries = listProviderSummaries().map(({ id, name }) => ({ id, name }));
 
@@ -570,7 +574,8 @@ const CODEMODE_MODEL_SECTIONS = [
                     <span class="badge neutral">项目内置</span>
                   </div>
                   <p class="mcp-detail" data-sandbox-detail>
-                    Alpine Linux (arm64) · 默认目录：/home/user/workspace
+                    {BUILTIN_SANDBOX_HOST_NAME} (linux/arm64) · 默认目录：
+                    {BUILTIN_SANDBOX_DEFAULT_CWD}
                   </p>
                 </div>
                 <button
@@ -942,7 +947,8 @@ const CODEMODE_MODEL_SECTIONS = [
             重置项目云端沙盒
           </h1>
           <p class="dialog-body">
-            将停止当前沙盒并清空项目持久化磁盘中的所有文件、已安装包与工作区数据（/home/user/workspace），且无法恢复。历史对话记录不受影响。
+            将停止当前沙盒并清空持久化磁盘 /data 中的所有文件（包括工作区{" "}
+            {BUILTIN_SANDBOX_DEFAULT_CWD}），且无法恢复。历史对话记录不受影响。
           </p>
           <p class="dialog-error" data-reset-sandbox-error role="alert" hidden></p>
           <div class="dialog-actions">

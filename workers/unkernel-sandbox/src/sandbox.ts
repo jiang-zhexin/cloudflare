@@ -1,17 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
 import { migrate } from "reylo";
 import unkernelWasm from "unkernel/unkernel.wasm";
-import { createKernel, NetStack, type KernelInstance, type Subprocess } from "unkernel/web";
+import {
+  BaseDisk,
+  createKernel,
+  NetStack,
+  type KernelInstance,
+  type Subprocess,
+} from "unkernel/web";
 
 import { clearPersistentDataDisk, openPersistentDataDisk } from "./disk.ts";
-import { DEFAULT_DISTRO_ASSET_PATH, fetchAssetBytes, loadDistroFromAssets } from "./distro.ts";
 import { createCloudflareNetBackend } from "./net.ts";
 
-export const DEFAULT_SANDBOX_MEMORY_MIB = 64;
-export const DEFAULT_SANDBOX_USER = "user";
-export const DEFAULT_SANDBOX_HOME = "/home/user";
-export const DEFAULT_SANDBOX_CWD = "/home/user/workspace";
-
+// Leave room for the host and disk cache within the isolate's 128 MiB limit.
+const DEFAULT_SANDBOX_MEMORY_MIB = 64;
+const DEFAULT_SANDBOX_USER = "user";
+const DEFAULT_SANDBOX_HOME = "/home/user";
 const SYNC_DEBOUNCE_MS = 100;
 
 let waitAsyncDisabled = false;
@@ -37,26 +41,17 @@ function disableWorkerdWaitAsync(): void {
   }
 }
 
-/**
- * Durable Object hosting an Alpine Linux VM via `unkernel` with persistent ext4 storage in DO SQLite
- * and native outbound TCP/DNS networking.
- */
-export class UnkernelSandboxDurableObject extends DurableObject<Env> {
+async function loadAsset(assets: Fetcher, name: string): Promise<Uint8Array> {
+  const response = await assets.fetch(`http://localhost/${name}`);
+  if (!response.ok) throw new Error(`Failed to load ${name} (HTTP ${response.status})`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+export class UnkernelSandbox extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrate(this.ctx.storage);
   }
-
-  /** Guest memory in MiB. Keep well below Cloudflare's 128 MiB isolate limit. */
-  protected memoryMiB = DEFAULT_SANDBOX_MEMORY_MIB;
-  /** Path of the read-only distro image inside static `ASSETS`. */
-  protected distroAssetPath = DEFAULT_DISTRO_ASSET_PATH;
-  /** Guest user account used for file operations and command execution. */
-  protected guestUser = DEFAULT_SANDBOX_USER;
-  /** Home directory inside the guest. */
-  protected defaultHome = DEFAULT_SANDBOX_HOME;
-  /** Default working directory inside the guest (persisted on the Alpine overlay). */
-  protected defaultCwd = DEFAULT_SANDBOX_CWD;
 
   #vm: KernelInstance | undefined;
   #booting: Promise<KernelInstance> | undefined;
@@ -67,9 +62,9 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
 
   async #boot(): Promise<KernelInstance> {
     disableWorkerdWaitAsync();
-    const [distro, initrd, dataDisk] = await Promise.all([
-      loadDistroFromAssets(this.env.ASSETS, this.distroAssetPath),
-      fetchAssetBytes(this.env.ASSETS, "/initrd.cpio"),
+    const [initrd, alpine, dataDisk] = await Promise.all([
+      loadAsset(this.env.ASSETS, "initrd.cpio"),
+      loadAsset(this.env.ASSETS, "alpine.erofs"),
       openPersistentDataDisk(this.ctx.storage, unkernelWasm, () => this.#scheduleSync()),
     ]);
     const backend = createCloudflareNetBackend();
@@ -78,9 +73,12 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
       vm = await createKernel({
         kernel: unkernelWasm,
         initrd,
-        memoryMiB: this.memoryMiB,
+        distro: new BaseDisk({
+          size: alpine.byteLength,
+          read: (offset, length) => alpine.subarray(offset, offset + length),
+        }),
+        memoryMiB: DEFAULT_SANDBOX_MEMORY_MIB,
         jit: false,
-        distro,
         disks: [dataDisk],
         net: new NetStack({ backend, log: (msg) => console.log(`[unkernel:net] ${msg}`) }),
         log: (msg) => console.log(`[unkernel] ${msg}`),
@@ -94,8 +92,6 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
       if (this.#vm === vm) this.#vm = undefined;
     });
     try {
-      const cwd = await vm.exec("mkdir", ["-p", "--", this.defaultCwd], { user: this.guestUser });
-      if (cwd.exitCode !== 0) throw new Error(`Failed to prepare workspace: ${cwd.stderr}`);
       this.#vm = vm;
       return vm;
     } catch (error) {
@@ -118,9 +114,9 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
         });
       }
       const vm = this.#vm ?? (await this.#booting!);
-      const proc = await vm.spawn("/usr/local/bin/pi-env", ["serve", "--token", token], {
-        user: this.guestUser,
-        cwd: this.defaultCwd,
+      const proc = await vm.spawn("/usr/lib/kw/pi-env", ["serve", "--token", token], {
+        user: DEFAULT_SANDBOX_USER,
+        cwd: DEFAULT_SANDBOX_HOME,
         pty: false,
       });
       if (this.#stopping || vm !== this.#vm) {
@@ -168,10 +164,10 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
     return {
       os: "linux",
       arch: "arm64",
-      home: this.defaultHome,
+      home: DEFAULT_SANDBOX_HOME,
       tmpdir: "/tmp",
-      cwd: this.defaultCwd,
-      memoryMiB: this.memoryMiB,
+      cwd: DEFAULT_SANDBOX_HOME,
+      memoryMiB: DEFAULT_SANDBOX_MEMORY_MIB,
     } as const;
   }
 
@@ -193,6 +189,15 @@ export class UnkernelSandboxDurableObject extends DurableObject<Env> {
     await Promise.allSettled([...this.#sessions].map((proc) => proc.close()));
     await this.#syncRunning;
     if (!vm.kernel.result) {
+      // unkernel's vm.sync() requests ksys_sync() but resolves on the next disk
+      // flush, which can precede the ext4 journal commit. Wait for sync(2) in
+      // the guest before the final flush so vm.stop() can't cut that commit short.
+      try {
+        const result = await vm.exec("/bin/sync", [], { user: DEFAULT_SANDBOX_USER });
+        if (result.exitCode !== 0) console.warn("Guest sync failed", result.stderr);
+      } catch (error) {
+        console.warn("Guest sync failed", error);
+      }
       await this.sync().catch(() => false);
       vm.stop({ reason: "stopped by host" });
       await vm.exited;

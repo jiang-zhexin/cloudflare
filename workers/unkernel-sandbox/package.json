@@ -9,7 +9,7 @@
     "dev": "cf dev",
     "dev:init": "cf workers types && reylo migrate dev && nub scripts/image.ts",
     "deploy": "cf deploy",
-    "image:build": "nub scripts/image.ts --force",
+    "image:build": "nub scripts/image.ts",
     "reylo": "reylo"
   },
   "dependencies": {
