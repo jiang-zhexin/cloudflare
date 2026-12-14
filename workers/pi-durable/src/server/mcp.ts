@@ -518,12 +518,14 @@ interface PooledConnection {
  */
 export class McpClientManager {
   readonly #db: D1Database;
+  readonly #mcp: Env["MCP"];
   readonly #refreshQueue = new KeyedSerialQueue<string>();
   readonly #pool = new Map<string, PooledConnection>();
   readonly #connecting = new Map<string, Promise<PooledConnection>>();
 
-  constructor(db: D1Database) {
-    this.#db = db;
+  constructor(env: Pick<Env, "DB" | "MCP">) {
+    this.#db = env.DB;
+    this.#mcp = env.MCP;
   }
 
   async withClient<T>(
@@ -685,7 +687,12 @@ export class McpClientManager {
       openGetStream: false,
       ...(config.headers === undefined ? {} : { headers: config.headers }),
       ...(authProvider === undefined ? {} : { authProvider }),
-      ...(config.auth ? { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) } : {}),
+      fetch: (url, init) => {
+        if (new URL(url).hostname === "mcp.zhexin.org") {
+          return this.#mcp.fetch(url, { ...init, redirect: "error" });
+        }
+        return fetch(url, config.auth ? { ...init, redirect: "error" } : init);
+      },
     });
     const client = new McpClient({
       name: MCP_OAUTH_CLIENT_NAME,
@@ -725,7 +732,7 @@ export class McpClientManager {
 }
 
 export async function syncMcpServer(
-  db: D1Database,
+  env: Pick<Env, "DB" | "MCP">,
   mcpServerId: string,
   options: { readonly manager?: McpClientManager; readonly appOrigin?: string } = {},
 ): Promise<
@@ -737,7 +744,8 @@ export async function syncMcpServer(
     }
   | { readonly ok: false; readonly authRequired: boolean; readonly error: string }
 > {
-  const manager = options.manager ?? new McpClientManager(db);
+  const db = env.DB;
+  const manager = options.manager ?? new McpClientManager(env);
   const now = Date.now();
   try {
     const synced = await manager.withClient(

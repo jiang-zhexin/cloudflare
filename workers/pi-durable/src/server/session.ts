@@ -584,7 +584,7 @@ export class Session extends DurableObject<Env> {
     }
     this.#settings = normalizedSettings;
     this.#registry = createRegistry();
-    this.#mcpClients = new McpClientManager(this.env.DB);
+    this.#mcpClients = new McpClientManager(this.env);
     this.#envManager = new ProjectEnvManager(this.env, () => this.#projectId);
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,

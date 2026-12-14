@@ -2,6 +2,7 @@ import { bindings, defineConfig, defineWorker, exports } from "cf/config";
 
 import { worker as AuthWorker } from "../auth/cloudflare.config.ts";
 import { worker as CodemodeSandboxWorker } from "../codemode-sandbox/cloudflare.config.ts";
+import { worker as McpWorker } from "../mcp/cloudflare.config.ts";
 import { worker as UnkernelSandboxWorker } from "../unkernel-sandbox/cloudflare.config.ts";
 import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
@@ -39,6 +40,7 @@ export default defineConfig({
         exportName: "CodemodeSandbox",
         worker: CodemodeSandboxWorker,
       }),
+      MCP: bindings.worker({ worker: McpWorker }),
       UNKERNEL_SANDBOX: bindings.durableObject({
         exportName: "UnkernelSandbox",
         worker: UnkernelSandboxWorker,

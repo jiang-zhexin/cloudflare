@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": [".cloudflare/types", "*.config.ts", "src"]
+}

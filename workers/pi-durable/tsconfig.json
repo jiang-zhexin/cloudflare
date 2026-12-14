@@ -3,6 +3,7 @@
   "references": [
     { "path": "../auth" },
     { "path": "../codemode-sandbox" },
+    { "path": "../mcp" },
     { "path": "../unkernel-sandbox" }
   ],
   "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src"],

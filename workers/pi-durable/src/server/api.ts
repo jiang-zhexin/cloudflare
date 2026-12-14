@@ -1017,7 +1017,7 @@ const api = baseApp
     }
 
     // Probe immediately: open/header servers sync tools right away; OAuth servers record 401 challenge.
-    await syncMcpServer(c.env.DB, created.id, { appOrigin });
+    await syncMcpServer(c.env, created.id, { appOrigin });
 
     const refreshed = await getUserMcpServer.run(c.env.DB, { id: created.id, user_id: user.id });
     return c.json({ server: formatUserMcpServer(refreshed ?? created) }, 201);
@@ -1096,7 +1096,7 @@ const api = baseApp
       return c.json({ error: "MCP server not found" }, 404);
     }
 
-    await syncMcpServer(c.env.DB, updated.id, { appOrigin });
+    await syncMcpServer(c.env, updated.id, { appOrigin });
     await syncAffectedProjectsForMcpServer(c.env, updated.id);
 
     const latest = await getUserMcpServer.run(c.env.DB, { id: updated.id, user_id: user.id });
@@ -1132,7 +1132,7 @@ const api = baseApp
       return c.json({ error: "MCP server not found" }, 404);
     }
 
-    const syncResult = await syncMcpServer(c.env.DB, mcpServerId, {
+    const syncResult = await syncMcpServer(c.env, mcpServerId, {
       appOrigin: new URL(c.req.url).origin,
     });
     await syncAffectedProjectsForMcpServer(c.env, mcpServerId);
@@ -1198,7 +1198,7 @@ const api = baseApp
     }
 
     if (started.kind === "authorized") {
-      await syncMcpServer(c.env.DB, existing.id, { appOrigin });
+      await syncMcpServer(c.env, existing.id, { appOrigin });
       await syncAffectedProjectsForMcpServer(c.env, existing.id);
       const latest = await getUserMcpServer.run(c.env.DB, { id: existing.id, user_id: user.id });
       return c.json(
@@ -1333,7 +1333,7 @@ const api = baseApp
       });
     }
 
-    const syncResult = await syncMcpServer(c.env.DB, server.id, { appOrigin });
+    const syncResult = await syncMcpServer(c.env, server.id, { appOrigin });
     await syncAffectedProjectsForMcpServer(c.env, server.id);
 
     if (!syncResult.ok) {
@@ -1721,7 +1721,7 @@ const api = baseApp
 
     // Sync tools lazily if this server has never synced successfully yet.
     if (server.tools_synced_at === null) {
-      await syncMcpServer(c.env.DB, server.id, { appOrigin: new URL(c.req.url).origin });
+      await syncMcpServer(c.env, server.id, { appOrigin: new URL(c.req.url).origin });
     }
 
     const existingGrants = await listProjectMcpGrants.run(c.env.DB, { project_id: projectId });
