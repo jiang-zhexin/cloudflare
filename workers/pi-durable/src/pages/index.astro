@@ -10,6 +10,49 @@ import { listProviderSummaries } from "@/server/providers.ts";
 
 const providers = listProviderSummaries();
 
+const piEnvDownloads = [
+  {
+    name: "pi-env-linux-x64",
+    href: "/downloads/pi-env/pi-env-linux-x64/pi-env",
+    filename: "pi-env",
+  },
+  {
+    name: "pi-env-linux-arm64",
+    href: "/downloads/pi-env/pi-env-linux-arm64/pi-env",
+    filename: "pi-env",
+  },
+  {
+    name: "pi-env-darwin-arm64",
+    href: "/downloads/pi-env/pi-env-darwin-arm64/pi-env",
+    filename: "pi-env",
+  },
+  {
+    name: "pi-env-darwin-x64",
+    href: "/downloads/pi-env/pi-env-darwin-x64/pi-env",
+    filename: "pi-env",
+  },
+  {
+    name: "pi-env-windows-x64",
+    href: "/downloads/pi-env/pi-env-windows-x64/pi-env.exe",
+    filename: "pi-env.exe",
+  },
+  {
+    name: "pi-env-windows-arm64",
+    href: "/downloads/pi-env/pi-env-windows-arm64/pi-env.exe",
+    filename: "pi-env.exe",
+  },
+  {
+    name: "pi-env-android-arm64",
+    href: "/downloads/pi-env/pi-env-android-arm64/pi-env",
+    filename: "pi-env",
+  },
+  {
+    name: "pi-env-android-x64",
+    href: "/downloads/pi-env/pi-env-android-x64/pi-env",
+    filename: "pi-env",
+  },
+] as const;
+
 export const prerender = true;
 ---
 
@@ -884,22 +927,28 @@ export const prerender = true;
                   class="md-code-pre"
                   role="region"
                   aria-label="bash 代码块"
+                  tabindex="0"
                 ><code data-md-code data-enroll-env-command>正在生成配对命令…</code></pre>
               </div>
             </div>
-            <p class="field-hint env-downloads-hint">
-              尚未安装 <code>pi-env</code>？
-              <a
-                class="env-download-link"
-                data-env-download-link
-                href="/downloads/pi-env/pi-env-linux-x64/pi-env"
-                download="pi-env"
-              >
-                下载客户端
-              </a>
-            </p>
             <p class="field-hint env-enroll-hint" data-enroll-env-hint role="status"></p>
             <p class="dialog-error" data-enroll-env-error role="alert" hidden></p>
+            <details class="env-downloads" data-env-downloads>
+              <summary class="env-downloads-summary">
+                <span>
+                  尚未安装 <code>pi-env</code>？
+                </span>
+              </summary>
+              <ul class="env-downloads-list">
+                {piEnvDownloads.map((item) => (
+                  <li>
+                    <a class="env-download-link" href={item.href} download={item.filename}>
+                      {item.name}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </details>
             <div class="dialog-actions">
               <button
                 type="button"
@@ -1911,21 +1960,87 @@ export const prerender = true;
     outline: 1px solid var(--ring);
     outline-offset: 0;
   }
-  .env-enroll-hint,
-  .env-downloads-hint {
+  .env-enroll-hint {
     margin: 0;
   }
-  .env-download-link {
-    color: var(--accent-fg);
-    font-weight: 550;
-    text-decoration: none;
+  .env-downloads {
+    min-inline-size: 0;
   }
-  .env-download-link:hover {
-    text-decoration: underline;
+  .env-downloads-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    padding: 0.1rem 0;
+    color: var(--fg-muted);
+    font-size: 0.82rem;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    transition: color var(--control-transition, 0s);
+  }
+  .env-downloads-summary::-webkit-details-marker {
+    display: none;
+  }
+  .env-downloads-summary::before {
+    content: "";
+    inline-size: 0.42em;
+    block-size: 0.42em;
+    border-inline-end: 1.5px solid currentColor;
+    border-block-end: 1.5px solid currentColor;
+    rotate: -45deg;
+    flex-shrink: 0;
+  }
+  .env-downloads[open] > .env-downloads-summary::before {
+    rotate: 45deg;
+  }
+  .env-downloads-summary:hover {
+    color: var(--fg);
+  }
+  .env-downloads-summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+  }
+  .env-downloads::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  .env-downloads:not([open])::details-content {
+    block-size: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .env-downloads-summary::before {
+      transition: rotate 150ms ease;
+    }
+    .env-downloads::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 180ms;
+      transition-timing-function: ease-in-out;
+      transition-behavior: allow-discrete;
+    }
+  }
+  .env-downloads-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    gap: 0.45rem 1rem;
+    margin: 0.5rem 0 0;
+    padding: 0 0 0 0.85rem;
+    list-style: none;
+  }
+  .env-download-link {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent-fg);
+    font-size: 0.82rem;
+    font-weight: 600;
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.28em;
   }
   .env-download-link:focus-visible {
     outline: 2px solid var(--ring);
-    outline-offset: 2px;
+    outline-offset: 4px;
     border-radius: 0.2rem;
   }
 

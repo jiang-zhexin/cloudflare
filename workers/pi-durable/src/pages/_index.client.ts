@@ -16,85 +16,6 @@ import {
 import { AUTH_ORIGIN, formatDateTime, parseAvatarUrl } from "@/client/config.ts";
 import { copyCodeFromButton, highlightCodeElement } from "@/client/markdown/index.ts";
 
-interface NavigatorUADataLike {
-  readonly platform?: string;
-  getHighEntropyValues?(hints: readonly string[]): Promise<{
-    readonly platform?: string;
-    readonly architecture?: string;
-  }>;
-}
-
-interface PiEnvDownloadTarget {
-  readonly href: string;
-  readonly filename: string;
-  readonly label: string;
-}
-
-async function detectPiEnvDownload(): Promise<PiEnvDownloadTarget> {
-  const nav = navigator as Navigator & { readonly userAgentData?: NavigatorUADataLike };
-  let rawPlatform = nav.userAgentData?.platform ?? "";
-  let rawArch = "";
-
-  try {
-    const hints = await nav.userAgentData?.getHighEntropyValues?.(["platform", "architecture"]);
-    if (hints?.platform) rawPlatform = hints.platform;
-    if (hints?.architecture) rawArch = hints.architecture;
-  } catch {
-    // Fall back to userAgent / platform strings below.
-  }
-
-  const ua = navigator.userAgent;
-  const fallbackPlatform = `${rawPlatform} ${navigator.platform ?? ""} ${ua}`.toLowerCase();
-  const archSource = `${rawArch} ${ua} ${navigator.platform ?? ""}`.toLowerCase();
-
-  let os: "android" | "darwin" | "linux" | "windows";
-  if (fallbackPlatform.includes("android")) {
-    os = "android";
-  } else if (fallbackPlatform.includes("win")) {
-    os = "windows";
-  } else if (fallbackPlatform.includes("mac") || fallbackPlatform.includes("darwin")) {
-    os = "darwin";
-  } else {
-    os = "linux";
-  }
-
-  let arch: "arm64" | "x64";
-  const normalizedArch = rawArch.toLowerCase();
-  if (normalizedArch === "arm" || normalizedArch === "arm64" || normalizedArch === "aarch64") {
-    arch = "arm64";
-  } else if (
-    normalizedArch === "x86" ||
-    normalizedArch === "x64" ||
-    normalizedArch === "x86_64" ||
-    normalizedArch === "amd64"
-  ) {
-    arch = "x64";
-  } else if (os === "android") {
-    arch = /x86_64|amd64|x64|x86/.test(archSource) ? "x64" : "arm64";
-  } else if (os === "darwin") {
-    arch = "arm64";
-  } else {
-    arch = /arm64|aarch64|\bwoa\b/.test(archSource) ? "arm64" : "x64";
-  }
-
-  const filename = os === "windows" ? "pi-env.exe" : "pi-env";
-  const osLabel =
-    os === "darwin"
-      ? "macOS"
-      : os === "windows"
-        ? "Windows"
-        : os === "android"
-          ? "Android"
-          : "Linux";
-  const archLabel = arch === "arm64" ? "ARM64" : "x64";
-
-  return {
-    href: `/downloads/pi-env/pi-env-${os}-${arch}/${filename}`,
-    filename,
-    label: `${osLabel} ${archLabel}`,
-  };
-}
-
 class WorkspaceHome extends HTMLElement {
   #controller?: AbortController;
   #oauthAbort: AbortController | undefined;
@@ -166,8 +87,8 @@ class WorkspaceHome extends HTMLElement {
   get #enrollEnvRegenerateBtn() {
     return this.querySelector<HTMLButtonElement>("[data-enroll-env-regenerate]");
   }
-  get #enrollEnvDownloadLink() {
-    return this.querySelector<HTMLAnchorElement>("[data-env-download-link]");
+  get #enrollEnvDownloads() {
+    return this.querySelector<HTMLDetailsElement>("[data-env-downloads]");
   }
   get #renameEnvDialog() {
     return this.querySelector<HTMLDialogElement>("[data-rename-env-dialog]");
@@ -474,6 +395,9 @@ class WorkspaceHome extends HTMLElement {
           this.#enrollRequestSeq += 1;
           this.#stopEnrollPolling();
           this.#enrollingTargetHostId = null;
+          if (this.#enrollEnvDownloads) {
+            this.#enrollEnvDownloads.open = false;
+          }
         }
       },
       { signal },
@@ -507,18 +431,7 @@ class WorkspaceHome extends HTMLElement {
     document.addEventListener("focusin", (event) => this.#onDocumentFocusIn(event), { signal });
     this.addEventListener("click", (event) => void this.#onClick(event), { signal });
 
-    void this.#applyDetectedEnvDownload(signal);
     void this.#load(signal);
-  }
-
-  async #applyDetectedEnvDownload(signal: AbortSignal) {
-    const link = this.#enrollEnvDownloadLink;
-    if (!link) return;
-    const target = await detectPiEnvDownload();
-    if (signal.aborted) return;
-    link.href = target.href;
-    link.download = target.filename;
-    link.title = `下载 pi-env（${target.label}）`;
   }
 
   #menuVisibleItems(group: HTMLElement): HTMLButtonElement[] {
