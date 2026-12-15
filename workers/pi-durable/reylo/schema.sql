@@ -154,10 +154,13 @@ create index "oauth_device_pending_flow_user_id_idx" on "oauth_device_pending_fl
 create index "project_credential_credential_id_idx" on "project_credential" ("credential_id");
 create index "user_mcp_server_user_id_idx" on "user_mcp_server" ("user_id");
 create index "mcp_oauth_pending_flow_user_id_idx" on "mcp_oauth_pending_flow" ("user_id");
+create index "mcp_oauth_pending_flow_mcp_server_id_idx" on "mcp_oauth_pending_flow" ("mcp_server_id");
+create index "mcp_oauth_pending_flow_expires_at_idx" on "mcp_oauth_pending_flow" ("expires_at");
 create index "project_mcp_grant_project_id_idx" on "project_mcp_grant" ("project_id");
 create index "project_mcp_grant_mcp_server_id_idx" on "project_mcp_grant" ("mcp_server_id");
 create index "user_env_host_user_id_idx" on "user_env_host" ("user_id");
 create unique index "user_env_host_refresh_token_hash_idx" on "user_env_host" ("refresh_token_hash");
 create index "env_enrollment_code_user_id_idx" on "env_enrollment_code" ("user_id");
+create index "env_enrollment_code_expires_at_idx" on "env_enrollment_code" ("expires_at");
 create index "project_env_grant_project_id_idx" on "project_env_grant" ("project_id");
 create index "project_env_grant_host_id_idx" on "project_env_grant" ("host_id");

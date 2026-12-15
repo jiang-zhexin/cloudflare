@@ -1,0 +1,24 @@
+# On a conflict, keep main's and run reylo migrate dev
+version: 1
+schema: a39bb5ac
+migrations:
+  - name: 20261130060617_init.sql
+    checksum: 1788cce4
+  - name: 20261201082739_user_credentials.sql
+    checksum: 9156c03e
+  - name: 20261202011645_oauth_credentials.sql
+    checksum: 54d1dbe7
+  - name: 20261202042017_openai_chatgpt_oauth.sql
+    checksum: e09a8c5c
+  - name: 20261202060551_remote_mcp_servers.sql
+    checksum: c8b012d2
+  - name: 20261203081317_refactor_mcp_pi_native.sql
+    checksum: f0d57537
+  - name: 20261206054658_env_hosts.sql
+    checksum: 1e797d36
+  - name: 20261208123113_credential_models_cache.sql
+    checksum: e7cbabbf
+  - name: 20261208131039_device_oauth.sql
+    checksum: 6dd73726
+  - name: 20261215032632_pending_flow_and_enrollment_indexes.sql
+    checksum: c2d4ed1b
