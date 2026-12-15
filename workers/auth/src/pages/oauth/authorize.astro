@@ -1,0 +1,439 @@
+---
+import Icon from "@/assets/icons/favicon.svg";
+import LockIcon from "@/assets/icons/lock.svg";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Layout from "@/layouts/Layout.astro";
+
+export const prerender = true;
+---
+
+<Layout title="授权确认 · Zhexin Cloud">
+  <SiteHeader />
+  <main class="consent-page">
+    <oauth-consent class="consent-stack">
+      <section class="consent-card" aria-labelledby="consent-title">
+        <Icon class="brand-mark" width={48} height={42} aria-hidden="true" />
+
+        <h1 class="card-title" id="consent-title" data-title>
+          正在验证授权请求
+        </h1>
+
+        <div class="state-loading" data-state="loading">
+          <p class="subtitle">请稍候，正在核对客户端身份与请求参数…</p>
+        </div>
+
+        <div class="state-error" data-state="error" hidden>
+          <p class="error-box" data-fatal-error role="alert"></p>
+          <p class="hint">请关闭此页面，并从客户端重新发起授权。</p>
+        </div>
+
+        <form class="consent-form" data-state="consent" data-consent-form hidden>
+          <header class="consent-heading">
+            <p class="subtitle">
+              <strong data-client-name></strong> 正在请求访问 <strong data-resource-name></strong>
+            </p>
+            <p class="client-origin" data-client-origin></p>
+          </header>
+
+          <dl class="meta-list">
+            <div class="meta-row">
+              <dt>目标服务</dt>
+              <dd data-resource-desc></dd>
+            </div>
+            <div class="meta-row">
+              <dt>回调地址</dt>
+              <dd>
+                <code data-redirect-host></code>
+              </dd>
+            </div>
+          </dl>
+
+          <div class="warning-banner" data-loopback-warning hidden>
+            <strong>本地应用提示：</strong>
+            授权凭证将发送至运行在你本机上的应用。
+          </div>
+
+          <fieldset class="scope-fieldset">
+            <legend>申请的权限</legend>
+            <div class="scope-list" data-scope-list></div>
+          </fieldset>
+
+          <div class="remember-row" data-remember-row hidden>
+            <input type="checkbox" id="remember-consent" name="remember" checked />
+            <label for="remember-consent">30 天内记住此浏览器对该应用的授权</label>
+          </div>
+
+          <p class="form-error" data-form-error role="alert" hidden></p>
+
+          <div class="actions">
+            <button class="button secondary" type="button" data-deny>
+              拒绝
+            </button>
+            <button class="button primary" type="submit" data-approve>
+              允许并继续
+            </button>
+          </div>
+        </form>
+
+        <noscript>
+          <p class="error-box" role="alert">
+            请启用 JavaScript 以完成授权确认。
+          </p>
+        </noscript>
+      </section>
+
+      <p class="consent-footer">
+        <LockIcon width={15} height={15} aria-hidden="true" />
+        <span>由 Zhexin Cloud Auth 提供 OAuth 授权验证</span>
+      </p>
+
+      <template data-scope-template>
+        <div class="scope-item">
+          <input type="checkbox" data-scope-input />
+          <label class="scope-label" data-scope-label>
+            <span class="scope-title">
+              <strong data-scope-name></strong>
+              <span class="scope-tag" data-scope-required hidden>
+                必需
+              </span>
+            </span>
+            <span class="scope-desc" data-scope-desc></span>
+          </label>
+        </div>
+      </template>
+    </oauth-consent>
+  </main>
+</Layout>
+
+<script src="./_authorize.client.ts"></script>
+
+<style>
+  .consent-page {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    min-block-size: calc(100dvh - var(--topbar-height));
+    padding-block: 1.5rem calc(1.5rem + var(--topbar-height));
+    background: radial-gradient(ellipse 26rem 20rem at center, var(--accent-soft), transparent);
+    font:
+      0.9375rem / 1.55 system-ui,
+      sans-serif;
+  }
+
+  .consent-stack {
+    inline-size: min(calc(100% - 2 * clamp(1rem, 3vw, 2rem)), 29rem);
+  }
+
+  .consent-card {
+    display: grid;
+    gap: 1.125rem;
+    padding: clamp(1.5rem, 5vw, 2.25rem);
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--surface);
+    box-shadow:
+      0 0.75rem 2rem oklch(0.15 0.012 65 / 0.1),
+      0 0.125rem 0.375rem oklch(0.15 0.012 65 / 0.07);
+    overflow-wrap: anywhere;
+  }
+
+  .brand-mark {
+    justify-self: center;
+    color: var(--accent-fg);
+  }
+
+  .state-loading,
+  .state-error {
+    display: grid;
+    gap: 0.625rem;
+    text-align: center;
+  }
+
+  .state-loading[hidden],
+  .state-error[hidden],
+  .consent-form[hidden],
+  .warning-banner[hidden],
+  .remember-row[hidden],
+  .form-error[hidden],
+  .scope-tag[hidden] {
+    display: none;
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 1.375rem;
+    font-weight: 650;
+    line-height: 1.3;
+    text-align: center;
+  }
+
+  .consent-form {
+    display: grid;
+    gap: 1.125rem;
+  }
+
+  .consent-heading {
+    display: grid;
+    justify-items: center;
+    gap: 0.45rem;
+    text-align: center;
+  }
+
+  .subtitle {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: 0.9375rem;
+  }
+
+  .subtitle strong {
+    color: var(--fg);
+  }
+
+  .client-origin {
+    margin: 0.125rem 0 0;
+    padding: 0.2rem 0.625rem;
+    border-radius: 999px;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  .client-origin[data-verified="true"] {
+    background: var(--success-bg);
+    color: var(--success-fg);
+    border: 1px solid var(--success-border);
+  }
+
+  .client-origin[data-verified="false"] {
+    background: var(--surface-subtle);
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+  }
+
+  .meta-list {
+    display: grid;
+    gap: 0.625rem;
+    margin: 0;
+    padding: 0.875rem 1rem;
+    border-radius: 0.55rem;
+    background: var(--surface-subtle);
+  }
+
+  .meta-row {
+    display: grid;
+    gap: 0.125rem;
+  }
+
+  .meta-row dt {
+    color: var(--fg-subtle);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  .meta-row dd {
+    margin: 0;
+    color: var(--fg);
+    font-size: 0.875rem;
+  }
+
+  .meta-row code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85em;
+  }
+
+  .warning-banner {
+    padding: 0.75rem 0.875rem;
+    border-radius: 0.55rem;
+    background: var(--warning-bg);
+    color: var(--warning-fg);
+    font-size: 0.84375rem;
+    line-height: 1.5;
+  }
+
+  .scope-fieldset {
+    display: grid;
+    gap: 0.625rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .scope-fieldset legend {
+    padding: 0;
+    margin-block-end: 0.25rem;
+    color: var(--fg-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  .scope-list {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .scope-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    padding: 0.7rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: var(--surface-input);
+  }
+
+  .scope-item input[type="checkbox"],
+  .remember-row input[type="checkbox"] {
+    flex: none;
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    margin-block: 0.15rem 0;
+    margin-inline: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .scope-item input[type="checkbox"]:disabled {
+    cursor: default;
+  }
+
+  .scope-item input[type="checkbox"]:focus-visible,
+  .remember-row input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .scope-label {
+    display: grid;
+    gap: 0.15rem;
+    flex: 1;
+    cursor: pointer;
+  }
+
+  .scope-title {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.875rem;
+    color: var(--fg);
+  }
+
+  .scope-tag {
+    padding: 0.05rem 0.4rem;
+    border-radius: 0.3rem;
+    background: var(--surface-subtle);
+    color: var(--fg-subtle);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
+  .scope-desc {
+    color: var(--fg-muted);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  .remember-row {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    color: var(--fg-muted);
+    font-size: 0.84375rem;
+  }
+
+  .remember-row label {
+    cursor: pointer;
+  }
+
+  .error-box,
+  .form-error {
+    margin: 0;
+    padding: 0.7rem 0.85rem;
+    border: 1px solid var(--danger-border);
+    border-radius: 0.5rem;
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+    font-size: 0.875rem;
+  }
+
+  .hint {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: 0.84375rem;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    margin-block-start: 0.25rem;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 2.75rem;
+    padding: 0.6rem 1rem;
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: max(0.9375rem, 1em);
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background-color var(--control-transition, 0s),
+      border-color var(--control-transition, 0s),
+      color var(--control-transition, 0s),
+      opacity var(--theme-transition, 0s);
+  }
+
+  .button.primary {
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--accent-on);
+  }
+
+  .button.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .button.secondary {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+  }
+
+  .button.secondary:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+
+  .button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .consent-footer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    margin: 1.375rem 0 0;
+    color: var(--fg-muted);
+    font-size: 0.8125rem;
+    text-align: center;
+  }
+
+  .consent-footer svg {
+    flex: none;
+  }
+
+  @media (max-width: 28rem) {
+    .actions {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

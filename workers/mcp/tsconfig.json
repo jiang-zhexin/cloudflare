@@ -1,4 +1,9 @@
 {
   "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": false,
+    "types": ["vite/client"]
+  },
+  "references": [{ "path": "../auth" }],
   "include": [".cloudflare/types", "*.config.ts", "src"]
 }

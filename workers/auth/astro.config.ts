@@ -3,6 +3,7 @@ import { defineConfig } from "astro/config";
 import reylo from "reylo/vite";
 
 export default defineConfig({
+  output: "server",
   adapter: cloudflare({ imageService: "passthrough", inspectorPort: 9230 }),
   session: false,
   vite: {

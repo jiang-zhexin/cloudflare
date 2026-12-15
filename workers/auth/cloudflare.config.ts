@@ -1,10 +1,11 @@
 import { bindings, defineConfig, defineWorker } from "cf/config";
 
-import * as entrypoint from "./src/workers" with { type: "cf-worker" };
+import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
 export const worker = defineWorker({
   name: "auth",
   compatibilityDate: "2026-12-01",
+  compatibilityFlags: ["global_fetch_strictly_public"],
   entrypoint: entrypoint,
   workersDev: false,
   observability: {
@@ -31,6 +32,11 @@ export default defineConfig({
         name: "auth",
         id: "637c0a66-ffbd-47c0-94c1-4b67333f798c",
       }),
+
+      OAUTH_CONSENT_SECRET: bindings.secret(),
+      OAUTH_KV: bindings.kv(),
+      BGM_CLIENT_ID: bindings.secret(),
+      BGM_CLIENT_SECRET: bindings.secret(),
     },
   },
 });

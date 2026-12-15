@@ -1,7 +1,10 @@
-import { handle } from "@astrojs/cloudflare/handler";
+import type { ValidatedAccessToken } from "@cloudflare/workers-oauth-provider";
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 import { auth } from "@/lib/auth.ts";
+import type { BgmAccessTokenProps } from "@/lib/oauth/bangumi.ts";
+import { authorizationServer } from "@/lib/oauth/server.ts";
+import { app } from "@/server/index";
 
 import getUserByEmail from "./sql/get_user_by_email.sql";
 import getUsersByIds from "./sql/get_users_by_ids.sql";
@@ -34,8 +37,13 @@ export class AuthService extends WorkerEntrypoint<Env> {
   }
 }
 
-const handler: ExportedHandler<Env> = {
-  fetch: handle,
-};
+export class OAuthService extends WorkerEntrypoint<Env> {
+  validateToken(
+    resource: string,
+    token: string,
+  ): Promise<ValidatedAccessToken<BgmAccessTokenProps> | null> {
+    return authorizationServer.validateToken(resource, token, this.env);
+  }
+}
 
-export default handler;
+export default app;

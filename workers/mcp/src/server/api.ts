@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { bearerAuth } from "hono/bearer-auth";
 import { methodNotAllowed } from "hono/method-not-allowed";
 
+import { bangumiResourceServer } from "./bangumi/resource.ts";
 import { createDeepSeekServer } from "./deepseek.ts";
 
 type AppEnv = {
@@ -14,17 +15,27 @@ type AppEnv = {
 
 export const api = new Hono<AppEnv>();
 
-api.use(methodNotAllowed({ app: api }));
-api.use(async (c, next) => {
+api.all("/.well-known/oauth-protected-resource/bangumi", (c) =>
+  bangumiResourceServer.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext),
+);
+api.all("/bangumi", (c) =>
+  bangumiResourceServer.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext),
+);
+api.all("/bangumi/*", (c) =>
+  bangumiResourceServer.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext),
+);
+
+const deepseek = new Hono<AppEnv>();
+deepseek.use(methodNotAllowed({ app: deepseek }));
+deepseek.use(async (c, next) => {
   const origin = c.req.header("Origin");
   if (origin !== undefined && origin !== "https://mcp.zhexin.org") {
     return c.body(null, 403);
   }
   await next();
 });
-
-api.post(
-  "/deepseek",
+deepseek.post(
+  "/",
   bearerAuth<AppEnv>({
     verifyToken: (token, c) => {
       c.set("bearerAuth", token);
@@ -45,3 +56,5 @@ api.post(
     }
   },
 );
+
+api.route("/deepseek", deepseek);
