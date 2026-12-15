@@ -1,0 +1,94 @@
+---
+import DefaultIcon from "@/assets/icons/favicon.svg";
+import ThemeSwitch from "@/components/ThemeSwitch.astro";
+
+interface Props {
+  icon?: typeof DefaultIcon;
+  title?: string;
+  href?: string;
+}
+
+const { icon: Icon = DefaultIcon, title = "zhexin", href = "/" } = Astro.props;
+---
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand" href={href} aria-label={`${title} MCP`}>
+      <Icon class="brand-mark" width={30} height={30} aria-hidden="true" />
+      <span class="brand-name">
+        <span>{title}</span>
+        <span class="brand-dot">·</span>
+        <span>mcp</span>
+      </span>
+    </a>
+    <div class="header-slot">
+      <slot />
+    </div>
+    <ThemeSwitch />
+  </div>
+</header>
+
+<style>
+  .site-header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 10;
+    background: var(--bg);
+  }
+
+  .header-inner {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    min-block-size: var(--topbar-height);
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-block-size: 44px;
+    font-size: 1.15rem;
+    font-weight: 700;
+    letter-spacing: -0.04em;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .brand:hover {
+    color: var(--fg);
+  }
+
+  .brand-mark {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    display: inline-flex;
+    align-items: baseline;
+  }
+
+  .brand-dot {
+    color: var(--accent-fg);
+    margin-inline: 3px;
+  }
+
+  .header-slot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  @media (max-width: 760px) {
+    .header-inner {
+      gap: 0.75rem;
+    }
+
+    .brand-name {
+      display: none;
+    }
+  }
+</style>

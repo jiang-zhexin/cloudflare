@@ -1,0 +1,764 @@
+---
+import BangumiIcon from "@/assets/icons/bangumi.svg";
+import McpConfigCard from "@/components/McpConfigCard.astro";
+import SiteFooter from "@/components/SiteFooter.astro";
+import SiteHeader from "@/components/SiteHeader.astro";
+import { MCP_ORIGIN } from "@/data/servers.ts";
+import Layout from "@/layouts/Layout.astro";
+
+export const prerender = true;
+
+const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
+---
+
+<Layout
+  title="Bangumi MCP · 让喜欢的作品，接上你的 AI"
+  description="把 Bangumi 番组计划接入你的 AI 助手。用自然语言发现作品、查询每日放送、管理收藏与观看进度。通过官方 OAuth 授权，使用远程 MCP 即可连接。"
+>
+  <SiteHeader icon={BangumiIcon} title="bangumi">
+    <nav class="main-nav" aria-label="页面导航">
+      <a href="#features">能做什么</a>
+      <a href="#connect">如何接入</a>
+      <a href="#faq">常见问题</a>
+    </nav>
+  </SiteHeader>
+
+  <main id="main">
+    <section class="container hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <div class="service-pill">
+          <span class="eyebrow" lang="en">
+            BANGUMI × MODEL CONTEXT PROTOCOL
+          </span>
+        </div>
+        <h1 id="hero-title">
+          让喜欢的作品，
+          <br />
+          接上你的 <em>AI。</em>
+        </h1>
+        <p class="hero-description">
+          找一部好番，记下追番进度，整理你的收藏。
+          <br class="desktop-break" />
+          把这些小事，交给懂你指令的 AI 助手。
+        </p>
+        <div class="hero-actions">
+          <a class="button primary" href="#connect">
+            连接 Bangumi
+          </a>
+        </div>
+        <ul class="benefits" aria-label="服务特点">
+          <li>
+            <span aria-hidden="true">✦</span> 官方 OAuth 授权
+          </li>
+          <li>
+            <span aria-hidden="true">✦</span> 无需本地部署
+          </li>
+          <li>
+            <span aria-hidden="true">✦</span> 开放，自由连接
+          </li>
+        </ul>
+      </div>
+
+      <div class="connection-preview">
+        <McpConfigCard
+          serverKey="bangumi"
+          endpoint={BANGUMI_ENDPOINT}
+          title="一个地址，连接你的番组计划。"
+          subtitle="添加到支持远程 MCP 与 OAuth 的客户端"
+          footnote="首次连接时，按客户端提示完成 Bangumi 授权"
+        />
+        <p class="preview-caption">
+          你的 AI 助手 <span aria-hidden="true">⟷</span> Bangumi MCP
+          <span aria-hidden="true">⟷</span> 番组计划
+        </p>
+      </div>
+    </section>
+
+    <div class="container compatibility">
+      <p>在熟悉的工具里，继续你的兴趣。</p>
+      <ul aria-label="客户端示例">
+        <li>Pi</li>
+        <li>DeepSeek Harness</li>
+        <li>OpenCode</li>
+        <li>Codex</li>
+        <li>Claude Code</li>
+        <li>更多 MCP 客户端</li>
+      </ul>
+    </div>
+
+    <section class="container section" id="features" aria-labelledby="features-title">
+      <div class="section-heading">
+        <p class="eyebrow" lang="en">
+          LESS CLICKING, MORE DISCOVERING
+        </p>
+        <h2 id="features-title">少一点切换，多一点喜欢。</h2>
+        <p>不止是查资料。让对话连上作品，也连上你自己的收藏。</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">
+            ⌕
+          </span>
+          <p class="small-label">01 / 发现作品</p>
+          <h3>下一部看什么？聊聊就知道。</h3>
+          <p>查询每日放送，搜索动画、书籍、游戏与音乐，了解评分、简介和条目详情。</p>
+          <blockquote>“今天有哪些动画放送？”</blockquote>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">
+            ↗
+          </span>
+          <p class="small-label">02 / 深入了解</p>
+          <h3>从一部作品，找到更多故事。</h3>
+          <p>查看章节、角色、声优和制作人员，顺着关联信息探索，也能浏览条目的编辑历史。</p>
+          <blockquote>“这部动画的配音演员还有哪些作品？”</blockquote>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">
+            ✓
+          </span>
+          <p class="small-label">03 / 记录喜欢</p>
+          <h3>看到哪了？一句话记下来。</h3>
+          <p>标记想看、在看和看过，打分、写短评、更新进度，还可以收藏人物、角色与管理目录。</p>
+          <blockquote>“把这部番标记为在看，进度更新到第 3 话。”</blockquote>
+        </article>
+      </div>
+      <p class="section-note">
+        以上为对话示例；实际结果取决于 Bangumi 数据与客户端的工具调用能力。
+      </p>
+    </section>
+
+    <section class="setup-section" id="connect" aria-labelledby="connect-title">
+      <div class="container setup-layout">
+        <div class="section-heading">
+          <p class="eyebrow" lang="en">
+            THREE SIMPLE STEPS
+          </p>
+          <h2 id="connect-title">
+            接上它，
+            <br />
+            然后开始聊天。
+          </h2>
+          <p>
+            无需下载额外的服务端，
+            <br />
+            也不用手动粘贴 Bangumi 访问令牌。
+          </p>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-number" aria-hidden="true">
+              01
+            </span>
+            <div>
+              <h3>添加远程 MCP 服务</h3>
+              <p>
+                在客户端的 MCP 设置中添加下方地址，或使用上方的 JSON
+                配置。不同客户端的配置格式可能不同。
+              </p>
+              <code class="endpoint">{BANGUMI_ENDPOINT}</code>
+            </div>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">
+              02
+            </span>
+            <div>
+              <h3>在 Bangumi 完成授权</h3>
+              <p>首次启用服务时，跟随客户端打开的授权页面，登录 Bangumi 并确认授权。</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">
+              03
+            </span>
+            <div>
+              <h3>回到助手，说说你想做什么</h3>
+              <p>
+                试着问一句「今天有哪些新番？」。涉及收藏、评分或进度修改时，建议开启工具调用确认。
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="container section faq-section" id="faq" aria-labelledby="faq-title">
+      <div class="section-heading">
+        <p class="eyebrow" lang="en">
+          A FEW THINGS TO KNOW
+        </p>
+        <h2 id="faq-title">你可能还想知道。</h2>
+        <p>关于连接、授权，以及你的数据。</p>
+      </div>
+      <div class="faq-list">
+        <details name="faq">
+          <summary>
+            需要什么样的 AI 客户端？<span class="disclosure-icon" aria-hidden="true"></span>
+          </summary>
+          <p>
+            需要支持远程 MCP URL 和 OAuth 授权流程的客户端，例如 Pi、DeepSeek Harness、OpenCode、
+            Codex、Claude Code。
+          </p>
+        </details>
+        <details name="faq">
+          <summary>
+            我的 Bangumi 密码会交给服务吗？<span class="disclosure-icon" aria-hidden="true"></span>
+          </summary>
+          <p>
+            不会。授权通过 Zhexin Auth 与 Bangumi 官方 OAuth
+            完成，本服务不接触你的账号密码。授权服务会保存 Bangumi 下发的访问令牌，令牌加密存储在
+            Cloudflare KV 中，并在过期后自动刷新。
+          </p>
+        </details>
+        <details name="faq">
+          <summary>
+            AI 会修改我的收藏吗？<span class="disclosure-icon" aria-hidden="true"></span>
+          </summary>
+          <p>
+            可以。收藏、打分、更新进度和编辑目录等写操作，都以你的身份执行，效果与你在 bgm.tv
+            上手动操作相同。
+          </p>
+        </details>
+        <details name="faq">
+          <summary>
+            如何撤销授权？<span class="disclosure-icon" aria-hidden="true"></span>
+          </summary>
+          <p>
+            你可以前往
+            <a
+              href="https://next.bgm.tv/demo/access-token"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Bangumi 的应用授权管理页面
+            </a>
+            移除授权，并在 AI 客户端中删除该 MCP 服务配置。
+          </p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <SiteFooter
+    brandLabel="bangumi·mcp"
+    brandHref="/docs/bangumi"
+    description="连接 AI 与番组计划，非 Bangumi 官方产品。"
+    links={[
+      { label: "Bangumi", href: "https://bgm.tv", external: true },
+      { label: "MCP 协议", href: "https://modelcontextprotocol.io", external: true },
+    ]}
+  />
+</Layout>
+
+<style>
+  .main-nav {
+    display: flex;
+    gap: 1.8rem;
+  }
+
+  .main-nav a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px;
+    font-size: 0.875rem;
+    color: var(--fg-muted);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.3em;
+  }
+
+  .main-nav a:hover {
+    color: var(--accent-fg);
+  }
+
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-block-end: 1.25rem;
+    font-size: 0.825rem;
+    color: var(--fg-muted);
+    text-decoration: none;
+  }
+
+  .back-link:hover {
+    color: var(--accent-fg);
+  }
+
+  .service-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-block-end: 1.1rem;
+  }
+
+  .service-pill :global(svg) {
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+
+  .eyebrow,
+  .small-label,
+  .step-number {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+
+  .eyebrow {
+    color: var(--accent-fg);
+    font-size: 0.7rem;
+    letter-spacing: 0.13em;
+    font-weight: 600;
+  }
+
+  .section-heading .eyebrow {
+    margin-block-end: 1rem;
+  }
+
+  .hero {
+    display: grid;
+    grid-template-columns: 1.08fr 1fr;
+    align-items: center;
+    gap: 4rem;
+    padding-block: 5.5rem 5rem;
+  }
+
+  .hero-copy,
+  .connection-preview {
+    min-inline-size: 0;
+  }
+
+  .hero h1 {
+    font-size: clamp(2.4rem, 4.25vw, 3.6rem);
+    line-height: 1.35;
+    font-weight: 750;
+  }
+
+  .hero h1 em {
+    color: var(--accent-fg);
+    font-style: normal;
+    box-shadow: inset 0 -0.25em var(--accent-soft);
+    padding-inline: 2px;
+  }
+
+  .hero-description {
+    margin-block-start: 1.5rem;
+    color: var(--fg-muted);
+    font-size: 1.05rem;
+    line-height: 1.9;
+  }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5rem;
+    margin-block: 1.85rem;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 48px;
+    padding-inline: 24px;
+    border-radius: 999px;
+    text-decoration: none;
+    font-size: 0.9rem;
+    font-weight: 650;
+  }
+
+  .primary {
+    background: var(--accent);
+    color: var(--accent-on);
+  }
+
+  .primary:hover {
+    background: var(--accent-hover);
+    color: var(--accent-on);
+  }
+
+  .text-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    box-sizing: border-box;
+    min-block-size: 44px;
+    padding-block: 10px;
+    color: var(--accent-fg);
+    font-size: 0.875rem;
+    text-decoration-thickness: 1px;
+    text-decoration-skip-ink: none;
+  }
+
+  .benefits {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    list-style: none;
+    padding: 0;
+    color: var(--fg-muted);
+    font-size: 0.78rem;
+  }
+
+  .benefits span {
+    color: var(--accent-fg);
+    margin-inline-end: 4px;
+  }
+
+  .preview-caption {
+    color: var(--fg-muted);
+    font-size: 0.75rem;
+    text-align: center;
+    margin-block-start: 1.1rem;
+  }
+
+  .preview-caption span {
+    color: var(--accent-fg);
+    margin-inline: 6px;
+  }
+
+  .compatibility {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    padding-block: 1.6rem;
+    border-block: 1px solid var(--border);
+  }
+
+  .compatibility p {
+    flex-shrink: 0;
+    color: var(--fg-muted);
+    font-size: 0.825rem;
+  }
+
+  .compatibility ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    padding: 0;
+    list-style: none;
+  }
+
+  .compatibility li {
+    font-weight: 650;
+    font-size: 1rem;
+    white-space: nowrap;
+  }
+
+  .section {
+    padding-block: 5.5rem;
+  }
+
+  .section-heading > p:not(.eyebrow) {
+    color: var(--fg-muted);
+    margin-block-start: 1rem;
+  }
+
+  .section-heading h2 {
+    font-size: clamp(1.8rem, 3.5vw, 2.6rem);
+  }
+
+  .feature-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+    margin-block-start: 2.25rem;
+  }
+
+  .feature-card {
+    display: flex;
+    flex-direction: column;
+    padding: 1.75rem 1.5rem;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+
+  .feature-icon {
+    color: var(--accent-fg);
+    font-size: 1.8rem;
+    line-height: 1;
+    margin-block-end: 1.5rem;
+  }
+
+  .small-label {
+    color: var(--fg-muted);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    margin-block-end: 0.75rem;
+  }
+
+  .feature-card h3 {
+    font-size: 1.05rem;
+  }
+
+  .feature-card > p:not(.small-label) {
+    color: var(--fg-muted);
+    font-size: 0.875rem;
+    margin-block: 0.85rem 1.5rem;
+    line-height: 1.9;
+  }
+
+  .feature-card blockquote {
+    margin-block-start: auto;
+    padding-block-start: 1.1rem;
+    border-block-start: 1px solid var(--border);
+    font-size: 0.825rem;
+    color: var(--accent-fg);
+  }
+
+  .section-note {
+    margin-block-start: 1.1rem;
+    color: var(--fg-muted);
+    font-size: 0.75rem;
+  }
+
+  .setup-section {
+    background: var(--surface-subtle);
+    border-block: 1px solid var(--border);
+    padding-block: 4.5rem;
+  }
+
+  .setup-layout,
+  .faq-section {
+    display: grid;
+    grid-template-columns: 0.85fr 1.15fr;
+    gap: 5rem;
+  }
+
+  .steps {
+    list-style: none;
+    padding: 0;
+  }
+
+  .steps li {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+
+  .steps li:not(:last-child) {
+    padding-block-end: 1.65rem;
+    margin-block-end: 1.65rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .step-number {
+    color: var(--accent-fg);
+    font-size: 0.85rem;
+    padding-block-start: 2px;
+  }
+
+  .steps h3 {
+    font-size: 1.05rem;
+  }
+
+  .steps p {
+    color: var(--fg-muted);
+    font-size: 0.875rem;
+    margin-block-start: 0.6rem;
+  }
+
+  .endpoint {
+    display: block;
+    overflow-wrap: anywhere;
+    margin-block-start: 0.9rem;
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    font-size: 0.825rem;
+    color: var(--accent-fg);
+  }
+
+  .faq-list {
+    border-block-start: 1px solid var(--border);
+  }
+
+  .faq-list details {
+    border-block-end: 1px solid var(--border);
+  }
+
+  .faq-list summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    padding-block: 1.25rem;
+    list-style: none;
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .faq-list summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .faq-list summary:hover {
+    color: var(--accent-fg);
+  }
+
+  .disclosure-icon {
+    flex-shrink: 0;
+    position: relative;
+    inline-size: 12px;
+    block-size: 12px;
+    color: var(--fg-muted);
+  }
+
+  .disclosure-icon::before,
+  .disclosure-icon::after {
+    content: "";
+    position: absolute;
+    background: currentColor;
+  }
+
+  .disclosure-icon::before {
+    inline-size: 12px;
+    block-size: 1px;
+    inset-block-start: 5px;
+    inset-inline-start: 0;
+  }
+
+  .disclosure-icon::after {
+    inline-size: 1px;
+    block-size: 12px;
+    inset-block-start: 0;
+    inset-inline-start: 5px;
+  }
+
+  .faq-list details[open] .disclosure-icon::after {
+    transform: scaleY(0);
+  }
+
+  .faq-list details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+
+  .faq-list details:not([open])::details-content {
+    block-size: 0;
+  }
+
+  .faq-list details p {
+    padding-block-end: 1.35rem;
+    padding-inline-end: 1.5rem;
+    font-size: 0.875rem;
+    color: var(--fg-muted);
+    line-height: 1.9;
+  }
+
+  .faq-list details a {
+    color: var(--accent-fg);
+  }
+
+  .faq-list details code {
+    font-size: 0.82rem;
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+    background: var(--surface-subtle);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .button {
+      transition:
+        background-color var(--theme-transition, 180ms ease-out),
+        color var(--theme-transition, 180ms ease-out),
+        transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+
+    @media (hover: hover) {
+      .button:hover {
+        transform: translateY(-1px);
+      }
+    }
+
+    .button:active {
+      transform: scale(0.98);
+    }
+
+    .disclosure-icon::after {
+      transition: transform 180ms ease;
+    }
+
+    .faq-list details::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 240ms;
+      transition-timing-function: ease;
+      transition-behavior: allow-discrete;
+    }
+  }
+
+  @media (max-width: 960px) {
+    .main-nav {
+      gap: 1.25rem;
+    }
+
+    .hero {
+      gap: 2rem;
+      padding-block: 4rem;
+    }
+
+    .compatibility {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+
+    .feature-grid {
+      gap: 0.85rem;
+    }
+
+    .setup-layout,
+    .faq-section {
+      gap: 2.5rem;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .main-nav {
+      gap: clamp(8px, 2.5vw, 16px);
+      white-space: nowrap;
+    }
+
+    .hero {
+      grid-template-columns: 1fr;
+      gap: 2.25rem;
+      padding-block: 2.75rem 3rem;
+    }
+
+    .hero-copy {
+      max-inline-size: 34rem;
+    }
+
+    .feature-grid,
+    .setup-layout,
+    .faq-section {
+      grid-template-columns: 1fr;
+    }
+
+    .feature-grid {
+      gap: 1rem;
+    }
+
+    .section {
+      padding-block: 3.5rem;
+    }
+
+    .setup-section {
+      padding-block: 3rem;
+    }
+
+    .setup-layout,
+    .faq-section {
+      gap: 1.75rem;
+    }
+
+    .desktop-break {
+      display: none;
+    }
+  }
+</style>

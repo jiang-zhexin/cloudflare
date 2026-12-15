@@ -1,0 +1,138 @@
+---
+interface Props {
+  serverKey: string;
+  endpoint: string;
+  title: string;
+  subtitle: string;
+  footnote: string;
+  tag?: string;
+  fileName?: string;
+  authProvider?: string;
+  headers?: Record<string, string>;
+}
+
+const {
+  serverKey,
+  endpoint,
+  title,
+  subtitle,
+  footnote,
+  tag = "REMOTE MCP",
+  fileName = "mcp.json",
+  authProvider,
+  headers,
+} = Astro.props;
+
+const headerEntries = headers ? Object.entries(headers) : [];
+---
+
+<div class="config-card">
+  <div class="card-heading">
+    <span class="file-name">{fileName}</span>
+    <span class="tag">{tag}</span>
+  </div>
+  <div class="config-intro">
+    <h2>{title}</h2>
+    <p>{subtitle}</p>
+  </div>
+  <pre
+    class="config-code"
+    tabindex="0"
+    aria-label="MCP JSON 配置，可选择并复制"
+  ><code>{`{\n  `}<span class="code-key">"mcpServers"</span>{`: {\n    `}<span class="code-key">{`"${serverKey}"`}</span>{`: {\n      `}<span class="code-key">"url"</span>{`: `}<span class="code-string">{`"${endpoint}"`}</span>{authProvider ? `,\n      ` : ""}{authProvider && (<><span class="code-key">"auth"</span>{`: { `}<span class="code-key">"provider"</span>{`: `}<span class="code-string">{`"${authProvider}"`}</span>{` }`}</>)}{headerEntries.length > 0 ? `,\n      ` : ""}{headerEntries.length > 0 && (<><span class="code-key">"headers"</span>{`: {\n`}{headerEntries.map(([k, v], i) => (<>{`        `}<span class="code-key">{`"${k}"`}</span>{`: `}<span class="code-string">{`"${v}"`}</span>{i < headerEntries.length - 1 ? ",\n" : "\n"}</>))}{`      }`}</>)}{`\n    }\n  }\n}`}</code></pre>
+  <div class="card-foot">
+    <span aria-hidden="true">✦</span>
+    <span>{footnote}</span>
+  </div>
+</div>
+
+<style>
+  .config-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--card-shadow);
+    overflow: hidden;
+  }
+
+  .card-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 16px 24px;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .file-name,
+  .tag {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+
+  .file-name {
+    font-size: 0.75rem;
+    color: var(--fg-muted);
+  }
+
+  .tag {
+    font-size: 0.625rem;
+    letter-spacing: 0.05em;
+    color: var(--accent-fg);
+    background: var(--accent-soft);
+    border-radius: 4px;
+    padding: 3px 7px;
+    font-weight: 600;
+  }
+
+  .config-intro {
+    padding: 24px 24px 20px;
+  }
+
+  .config-intro h2 {
+    font-size: 1.1rem;
+    letter-spacing: -0.02em;
+  }
+
+  .config-intro p {
+    font-size: 0.8rem;
+    color: var(--fg-muted);
+    margin-block-start: 6px;
+  }
+
+  .config-code {
+    margin-inline: 20px;
+    padding: 20px;
+    font-size: 0.78rem;
+    line-height: 1.85;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    overflow-x: auto;
+    tab-size: 2;
+  }
+
+  .config-code:focus-visible {
+    outline-offset: 2px;
+  }
+
+  .code-key {
+    color: var(--fg-muted);
+  }
+
+  .code-string {
+    color: var(--code-string);
+  }
+
+  .card-foot {
+    display: flex;
+    gap: 8px;
+    padding: 18px 24px;
+    color: var(--fg-muted);
+    font-size: 0.75rem;
+  }
+
+  .card-foot > span:first-child {
+    color: var(--accent-fg);
+  }
+</style>

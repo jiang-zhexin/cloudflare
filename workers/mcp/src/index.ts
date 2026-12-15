@@ -1,3 +1,3 @@
-import { api } from "./server/api.ts";
+import { app } from "@/server/index.ts";
 
-export default { fetch: api.fetch };
+export default app;

@@ -1,0 +1,424 @@
+---
+import BangumiIcon from "@/assets/icons/bangumi.svg";
+import DeepSeekIcon from "@/assets/icons/deepseek.svg";
+import SiteFooter from "@/components/SiteFooter.astro";
+import SiteHeader from "@/components/SiteHeader.astro";
+import { MCP_SERVERS } from "@/data/servers.ts";
+import Layout from "@/layouts/Layout.astro";
+
+export const prerender = true;
+---
+
+<Layout
+  title="Zhexin MCP · 远程 MCP 服务目录"
+  description="Zhexin Cloud 托管的远程 Model Context Protocol 服务集合。无需本地部署，将 Bangumi、DeepSeek Web 等能力直接接入你的 AI 助手。"
+>
+  <SiteHeader>
+    <nav class="main-nav" aria-label="主导航">
+      <a href="#servers">服务列表</a>
+      <a href="#usage">接入说明</a>
+    </nav>
+  </SiteHeader>
+
+  <main id="main">
+    <section class="container hero" aria-labelledby="home-title">
+      <p class="eyebrow" lang="en">
+        ZHEXIN CLOUD · MODEL CONTEXT PROTOCOL
+      </p>
+      <h1 id="home-title">
+        把常用服务，
+        <br />
+        通过 <em>远程 MCP</em> 接上 AI。
+      </h1>
+      <p class="hero-description">
+        在支持 Streamable HTTP 的客户端中添加服务端点，即可按需授权并开始调用。
+      </p>
+    </section>
+
+    <section class="container section" id="servers" aria-labelledby="servers-title">
+      <div class="section-heading">
+        <p class="eyebrow" lang="en">
+          AVAILABLE SERVERS
+        </p>
+        <h2 id="servers-title">已托管的 MCP 服务</h2>
+      </div>
+
+      <div class="server-grid">
+        {MCP_SERVERS.map((server) => (
+          <article class="server-card">
+            <div class="card-top">
+              <div class="server-identity">
+                {server.id === "bangumi" ? (
+                  <BangumiIcon class="server-icon" width={36} height={36} aria-hidden="true" />
+                ) : (
+                  <DeepSeekIcon class="server-icon" width={36} height={36} aria-hidden="true" />
+                )}
+                <div>
+                  <h3>{server.name}</h3>
+                  <p class="server-tagline">{server.tagline}</p>
+                </div>
+              </div>
+              <span class="auth-badge">{server.authLabel}</span>
+            </div>
+
+            <p class="server-description">{server.description}</p>
+
+            <ul class="highlight-list">
+              {server.highlights.map((item) => (
+                <li>
+                  <span aria-hidden="true">✦</span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+
+            <div class="endpoint-box">
+              <span class="endpoint-label">ENDPOINT</span>
+              <code>{server.endpoint}</code>
+            </div>
+
+            <div class="card-footer">
+              <p class="auth-note">{server.authDetail}</p>
+              {server.docsHref && (
+                <a class="doc-link" href={server.docsHref}>
+                  查看介绍与接入指南
+                </a>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+
+    <section class="usage-section" id="usage" aria-labelledby="usage-title">
+      <div class="container usage-layout">
+        <div class="section-heading">
+          <p class="eyebrow" lang="en">
+            HOW IT WORKS
+          </p>
+          <h2 id="usage-title">统一接入方式</h2>
+          <p>所有服务均采用标准 Streamable HTTP 传输协议，可直接配置到主流 MCP 客户端。</p>
+        </div>
+
+        <ol class="usage-steps">
+          <li>
+            <span class="step-number" aria-hidden="true">
+              01
+            </span>
+            <div>
+              <h3>选择服务端点</h3>
+              <p>从上方列表复制目标服务的 HTTPS 端点地址，填入客户端的远程 MCP 配置。</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">
+              02
+            </span>
+            <div>
+              <h3>按服务要求完成鉴权</h3>
+              <p>
+                支持 OAuth 的服务会在首次连接时引导至统一授权页完成登录；Bearer Token
+                服务则直接在请求头携带对应凭证。
+              </p>
+            </div>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">
+              03
+            </span>
+            <div>
+              <h3>在对话中直接调用</h3>
+              <p>
+                连接成功后，客户端会自动发现可用工具。涉及写入或修改个人数据的操作建议开启确认提示。
+              </p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <SiteFooter />
+</Layout>
+
+<style>
+  .main-nav {
+    display: flex;
+    gap: 1.8rem;
+  }
+
+  .main-nav a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px;
+    font-size: 0.875rem;
+    color: var(--fg-muted);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.3em;
+  }
+
+  .main-nav a:hover {
+    color: var(--accent-fg);
+  }
+
+  .eyebrow {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    color: var(--accent-fg);
+    font-size: 0.7rem;
+    letter-spacing: 0.13em;
+    margin-block-end: 1rem;
+    font-weight: 600;
+  }
+
+  .hero {
+    padding-block: clamp(4rem, 9vw, 6.5rem) clamp(3rem, 6vw, 4.5rem);
+  }
+
+  .hero h1 {
+    font-size: clamp(2.25rem, 4.4vw, 3.4rem);
+    font-weight: 750;
+    line-height: 1.3;
+    max-inline-size: 18ch;
+  }
+
+  .hero h1 em {
+    color: var(--accent-fg);
+    font-style: normal;
+    box-shadow: inset 0 -0.25em var(--accent-soft);
+    padding-inline: 2px;
+  }
+
+  .hero-description {
+    margin-block-start: 1.5rem;
+    max-inline-size: 40rem;
+    color: var(--fg-muted);
+    font-size: 1.05rem;
+    line-height: 1.85;
+  }
+
+  .section {
+    padding-block: 1rem 5.5rem;
+  }
+
+  .section-heading h2 {
+    font-size: clamp(1.6rem, 3vw, 2.25rem);
+  }
+
+  .section-heading > p:not(.eyebrow) {
+    color: var(--fg-muted);
+    margin-block-start: 1rem;
+  }
+
+  .server-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
+    margin-block-start: 2rem;
+  }
+
+  .server-card {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    padding: 1.75rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--card-shadow);
+  }
+
+  .card-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .server-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+    min-inline-size: 0;
+  }
+
+  .server-icon {
+    flex-shrink: 0;
+    inline-size: 36px;
+    block-size: 36px;
+    border-radius: 9px;
+  }
+
+  .server-identity h3 {
+    font-size: 1.15rem;
+    letter-spacing: -0.02em;
+  }
+
+  .server-tagline {
+    font-size: 0.825rem;
+    color: var(--fg-muted);
+    margin-block-start: 2px;
+  }
+
+  .auth-badge {
+    flex-shrink: 0;
+    font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--accent-fg);
+    background: var(--accent-soft);
+    padding: 4px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .server-description {
+    color: var(--fg-muted);
+    font-size: 0.9rem;
+    line-height: 1.85;
+  }
+
+  .highlight-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.15rem;
+    list-style: none;
+    padding: 0;
+    font-size: 0.8rem;
+    color: var(--fg-muted);
+  }
+
+  .highlight-list li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .highlight-list li > span:first-child {
+    color: var(--accent-fg);
+  }
+
+  .endpoint-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.85rem 1rem;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    background: var(--surface-subtle);
+  }
+
+  .endpoint-label {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.08em;
+    color: var(--fg-subtle);
+  }
+
+  .endpoint-box code {
+    font-size: 0.825rem;
+    color: var(--code-string);
+    overflow-wrap: anywhere;
+  }
+
+  .card-footer {
+    margin-block-start: auto;
+    padding-block-start: 1.1rem;
+    border-block-start: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .auth-note {
+    font-size: 0.8rem;
+    color: var(--fg-muted);
+  }
+
+  .doc-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    align-self: flex-start;
+    min-block-size: 40px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--accent-fg);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.28em;
+  }
+
+  .usage-section {
+    background: var(--surface-subtle);
+    border-block-start: 1px solid var(--border);
+    padding-block: 4.5rem;
+  }
+
+  .usage-layout {
+    display: grid;
+    grid-template-columns: 0.85fr 1.15fr;
+    gap: 4.5rem;
+  }
+
+  .usage-steps {
+    list-style: none;
+    padding: 0;
+  }
+
+  .usage-steps li {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+
+  .usage-steps li:not(:last-child) {
+    padding-block-end: 1.5rem;
+    margin-block-end: 1.5rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .step-number {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    color: var(--accent-fg);
+    font-size: 0.85rem;
+    padding-block-start: 2px;
+  }
+
+  .usage-steps h3 {
+    font-size: 1.02rem;
+  }
+
+  .usage-steps p {
+    color: var(--fg-muted);
+    font-size: 0.875rem;
+    margin-block-start: 0.5rem;
+  }
+
+  @media (max-width: 960px) {
+    .server-grid,
+    .usage-layout {
+      grid-template-columns: 1fr;
+    }
+
+    .usage-layout {
+      gap: 2.5rem;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .main-nav {
+      gap: 1rem;
+    }
+
+    .server-card {
+      padding: 1.35rem;
+    }
+
+    .card-top {
+      flex-direction: column;
+    }
+
+    .usage-section {
+      padding-block: 3.25rem;
+    }
+  }
+</style>

@@ -73,6 +73,9 @@ importers:
 
   workers/mcp:
     dependencies:
+      '@astrojs/cloudflare':
+        specifier: ^15.0.0
+        version: 15.0.0(@types/node@26.6.12)(astro@7.5.1(@types/node@26.6.12)(jiti@2.7.0)(workerd@1.20261127.1)(yaml@2.9.1))(jiti@2.7.0)(workerd@1.20261127.1)(yaml@2.9.1)
       '@cloudflare/workers-oauth-provider':
         specifier: ^1.4.2
         version: 1.4.2
@@ -82,6 +85,9 @@ importers:
       '@valibot/to-json-schema':
         specifier: ^1.8.1
         version: 1.8.1(valibot@1.6.0(typescript@7.1.1-rc))
+      astro:
+        specifier: ^7.5.1
+        version: 7.5.1(@types/node@26.6.12)(jiti@2.7.0)(workerd@1.20261127.1)(yaml@2.9.1)
       hono:
         specifier: ^5.0.3
         version: 5.0.3
@@ -92,18 +98,15 @@ importers:
         specifier: ^1.6.0
         version: 1.6.0(typescript@7.1.1-rc)
     devDependencies:
-      '@cloudflare/vite-plugin':
-        specifier: ^2.0.3
-        version: 2.0.3(@types/node@26.6.12)(vite@8.4.3(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.1))(workerd@1.20261127.1)
+      '@astrojs/ts-content-mapper':
+        specifier: ^0.2.1
+        version: 0.2.1
       cf:
         specifier: ^1.1.0
         version: 1.1.0(@types/node@26.6.12)
       openapi-typescript:
         specifier: ^7.13.0
         version: 7.13.0(typescript@7.1.1-rc)
-      vite:
-        specifier: ^8.4.3
-        version: 8.4.3(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.1)
 
   workers/pi-durable:
     dependencies:

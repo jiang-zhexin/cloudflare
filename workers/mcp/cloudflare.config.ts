@@ -9,6 +9,16 @@ export const worker = defineWorker({
   compatibilityFlags: ["fetch_redirect_error", "global_fetch_strictly_public"],
   entrypoint,
   workersDev: false,
+  observability: {
+    enabled: true,
+    redactQueryString: true,
+    traces: {
+      enabled: true,
+    },
+  },
+  assets: {
+    htmlHandling: "drop-trailing-slash",
+  },
 });
 
 export default defineConfig({

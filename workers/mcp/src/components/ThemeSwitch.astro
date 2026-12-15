@@ -1,0 +1,198 @@
+---
+import MoonIcon from "@/assets/icons/moon.svg";
+import SunIcon from "@/assets/icons/sun.svg";
+---
+
+<theme-switch>
+  <button type="button" class="theme-switch" title="切换亮色 / 暗色模式">
+    <span class="theme-label-dark visually-hidden">切换为暗色模式</span>
+    <span class="theme-label-light visually-hidden">切换为亮色模式</span>
+    <SunIcon class="theme-sun" width={16} height={16} aria-hidden="true" focusable="false" />
+    <MoonIcon class="theme-moon" width={16} height={16} aria-hidden="true" focusable="false" />
+  </button>
+</theme-switch>
+
+<script>
+  const STORAGE_KEY = "color-scheme";
+
+  function readStoredScheme(): "light" | "dark" | null {
+    try {
+      const value = localStorage.getItem(STORAGE_KEY);
+      return value === "light" || value === "dark" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStoredScheme(value: "light" | "dark" | null) {
+    try {
+      if (value === null) {
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        localStorage.setItem(STORAGE_KEY, value);
+      }
+    } catch {
+      // Ignore storage errors when site data is restricted.
+    }
+  }
+
+  function applyScheme(value: "light" | "dark" | null) {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (meta) {
+      meta.content = value ?? "light dark";
+    }
+  }
+
+  class ThemeSwitch extends HTMLElement {
+    #controller?: AbortController;
+    #darkQuery = globalThis.matchMedia("(prefers-color-scheme: dark)");
+
+    connectedCallback() {
+      this.#controller?.abort();
+      this.#controller = new AbortController();
+      const { signal } = this.#controller;
+
+      this.addEventListener("click", (event) => this.#onClick(event), { signal });
+      globalThis.addEventListener(
+        "storage",
+        (event) => {
+          if (event.key === STORAGE_KEY || event.key === null) {
+            applyScheme(readStoredScheme());
+          }
+        },
+        { signal },
+      );
+    }
+
+    disconnectedCallback() {
+      this.#controller?.abort();
+    }
+
+    #onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element) || !event.target.closest("button")) return;
+
+      const systemScheme: "light" | "dark" = this.#darkQuery.matches ? "dark" : "light";
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+      const currentOverride =
+        meta?.content === "light" || meta?.content === "dark" ? meta.content : null;
+      const renderedScheme = currentOverride ?? systemScheme;
+      const targetScheme: "light" | "dark" = renderedScheme === "dark" ? "light" : "dark";
+
+      const nextStored = targetScheme === systemScheme ? null : targetScheme;
+      writeStoredScheme(nextStored);
+      applyScheme(nextStored);
+    }
+  }
+
+  if (!customElements.get("theme-switch")) {
+    customElements.define("theme-switch", ThemeSwitch);
+  }
+</script>
+
+<style>
+  theme-switch:not([hidden]) {
+    display: contents;
+  }
+
+  .theme-switch {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    inline-size: 32px;
+    block-size: 32px;
+    box-sizing: border-box;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    color: var(--fg-muted);
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .theme-switch:hover {
+    color: var(--accent-fg);
+    background: var(--surface-subtle);
+  }
+
+  .theme-switch:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+
+  @media (pointer: coarse) {
+    .theme-switch {
+      position: relative;
+    }
+    .theme-switch::after {
+      content: "";
+      position: absolute;
+      inset: -7px;
+    }
+  }
+
+  .theme-switch svg {
+    grid-area: 1 / 1;
+    pointer-events: none;
+  }
+
+  /* Default (light): show sun icon and "switch to dark" label */
+  .theme-sun {
+    opacity: 1;
+    transform: rotate(0deg);
+  }
+  .theme-moon {
+    opacity: 0;
+    transform: rotate(-90deg);
+  }
+  .theme-label-light {
+    display: none;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not(:has(> head > meta[name="color-scheme"][content="light"]))) .theme-sun {
+      opacity: 0;
+      transform: rotate(90deg);
+    }
+    :global(:root:not(:has(> head > meta[name="color-scheme"][content="light"]))) .theme-moon {
+      opacity: 1;
+      transform: rotate(0deg);
+    }
+    :global(:root:not(:has(> head > meta[name="color-scheme"][content="light"])))
+      .theme-label-dark {
+      display: none;
+    }
+    :global(:root:not(:has(> head > meta[name="color-scheme"][content="light"])))
+      .theme-label-light {
+      display: inline;
+    }
+  }
+
+  :global(:root:has(> head > meta[name="color-scheme"][content="dark"])) .theme-sun {
+    opacity: 0;
+    transform: rotate(90deg);
+  }
+  :global(:root:has(> head > meta[name="color-scheme"][content="dark"])) .theme-moon {
+    opacity: 1;
+    transform: rotate(0deg);
+  }
+  :global(:root:has(> head > meta[name="color-scheme"][content="dark"])) .theme-label-dark {
+    display: none;
+  }
+  :global(:root:has(> head > meta[name="color-scheme"][content="dark"])) .theme-label-light {
+    display: inline;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .theme-switch {
+      transition:
+        background-color var(--theme-transition, 180ms ease-out),
+        border-color var(--theme-transition, 180ms ease-out),
+        color var(--theme-transition, 180ms ease-out);
+    }
+    .theme-switch svg {
+      transition:
+        opacity var(--theme-transition, 180ms ease-out),
+        transform var(--theme-transition, 180ms ease-out);
+    }
+  }
+</style>

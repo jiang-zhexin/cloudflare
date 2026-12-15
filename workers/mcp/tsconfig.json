@@ -1,9 +1,14 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "exactOptionalPropertyTypes": false,
-    "types": ["vite/client"]
+    "exactOptionalPropertyTypes": false
   },
   "references": [{ "path": "../auth" }],
-  "include": [".cloudflare/types", "*.config.ts", "src"]
+  "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src"],
+  "contentMappers": [
+    {
+      "package": "@astrojs/ts-content-mapper",
+      "extensions": [".astro"]
+    }
+  ]
 }
