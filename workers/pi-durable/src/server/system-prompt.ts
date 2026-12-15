@@ -102,8 +102,10 @@ function firstLineSnippet(description: string | undefined): string | undefined {
   return candidate.trim() || undefined;
 }
 
-export function buildPreamble(hasEnv: boolean): string {
-  return hasEnv
+export type PromptEnvKind = "none" | "sandbox" | "remote";
+
+export function buildPreamble(envKind: PromptEnvKind): string {
+  return envKind === "remote"
     ? "You are a coding assistant. Help users inspect files, run commands, and modify code."
     : "You are a concise, helpful assistant.";
 }
@@ -121,7 +123,7 @@ export function buildToolsSection(declaredTools: readonly ToolRegistration[]): s
 
 export function buildRulesSection(options: {
   readonly declaredTools: readonly ToolRegistration[];
-  readonly hasEnv: boolean;
+  readonly envKind: PromptEnvKind;
   readonly hasMcp: boolean;
 }): string {
   const rules: string[] = [];
@@ -169,7 +171,12 @@ export function buildRulesSection(options: {
     );
   }
   addRule("Be concise in your responses");
-  if (options.hasEnv) {
+  if (options.envKind === "sandbox") {
+    addRule(
+      "The workspace is a minimal 64 MiB sandbox intended for file management and simple shell commands; avoid installing software or running heavy runtimes/builds.",
+    );
+  }
+  if (options.envKind !== "none") {
     addRule("Show file paths clearly when working with files");
   }
 

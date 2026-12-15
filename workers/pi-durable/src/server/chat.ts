@@ -45,6 +45,7 @@ import {
   renderProjectContextSection,
   renderSkillsSection,
   type ConversationEnvContextStore,
+  type PromptEnvKind,
 } from "./system-prompt.ts";
 
 export interface ProjectAgentSettings {
@@ -81,8 +82,11 @@ export function createChatHarnessOptions(options: {
     return envDoc?.grantId;
   };
 
-  const hasBoundEnv = async (input: PromptInput, context: Context): Promise<boolean> =>
-    Boolean(await getBoundEnvGrantId(input, context));
+  const getBoundEnvKind = async (input: PromptInput, context: Context): Promise<PromptEnvKind> => {
+    const grantId = await getBoundEnvGrantId(input, context);
+    if (!grantId) return "none";
+    return isBuiltinSandboxEnvId(grantId) ? "sandbox" : "remote";
+  };
 
   const resolveLockedEnvContext = async (
     input: PromptInput,
@@ -138,7 +142,7 @@ export function createChatHarnessOptions(options: {
     sections: [
       section(
         "preamble",
-        async (input, context) => buildPreamble(await hasBoundEnv(input, context)),
+        async (input, context) => buildPreamble(await getBoundEnvKind(input, context)),
         {
           tag: false,
         },
@@ -147,13 +151,13 @@ export function createChatHarnessOptions(options: {
       section(
         "rules",
         async (input, context) => {
-          const hasEnv = await hasBoundEnv(input, context);
+          const envKind = await getBoundEnvKind(input, context);
           const hasMcp = input.agent.extensions.some((ext) =>
             ext.name.startsWith(MCP_EXTENSION_PREFIX),
           );
           return buildRulesSection({
             declaredTools: input.agent.tools,
-            hasEnv,
+            envKind,
             hasMcp,
           });
         },
