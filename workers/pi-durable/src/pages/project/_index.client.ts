@@ -1815,7 +1815,8 @@ class ProjectChat extends HTMLElement {
             });
             this.#markdownRenderers.set(item.key, renderer);
           }
-          renderer.update(item.text, { streaming: Boolean(item.streaming) });
+          const allowHtml = item.role !== "user" || item.scheduleReport !== undefined;
+          renderer.update(item.text, { streaming: Boolean(item.streaming), allowHtml });
         } else {
           const oldRenderer = this.#markdownRenderers.get(item.key);
           if (oldRenderer) {

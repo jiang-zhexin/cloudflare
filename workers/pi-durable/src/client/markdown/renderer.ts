@@ -36,6 +36,26 @@ mdParser.use({
   },
 });
 
+const mdPlainParser = new Marked({
+  gfm: true,
+  breaks: true,
+});
+mdPlainParser.use({
+  extensions: mathExtensions,
+  tokenizer: {
+    // Pure Markdown mode: disable bare-URL autolinks and raw HTML block/inline parsing.
+    url() {
+      return undefined;
+    },
+    html() {
+      return undefined;
+    },
+    tag() {
+      return undefined;
+    },
+  },
+});
+
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: "&",
   apos: "'",
@@ -192,7 +212,14 @@ function extractSummary(html: string): { summaryHtml: string; remainingMd: strin
   return { summaryHtml, remainingMd };
 }
 
-function renderInlineTokens(tokens: readonly Token[], container: Node): void {
+function collectBlockTokens(tokens: readonly Token[], allowHtml: boolean): RenderBlockToken[] {
+  if (!allowHtml) {
+    return tokens.filter((token) => token.type !== "space");
+  }
+  return groupBlockTokens(tokens);
+}
+
+function renderInlineTokens(tokens: readonly Token[], container: Node, allowHtml: boolean): void {
   const stack: Array<{ tag: string; node: HTMLElement }> = [];
   const currentParent = (): Node => stack[stack.length - 1]?.node ?? container;
 
@@ -211,7 +238,7 @@ function renderInlineTokens(tokens: readonly Token[], container: Node): void {
       case "text": {
         const textToken = token as Tokens.Text;
         if (textToken.tokens && textToken.tokens.length > 0) {
-          renderInlineTokens(textToken.tokens, currentParent());
+          renderInlineTokens(textToken.tokens, currentParent(), allowHtml);
         } else {
           currentParent().appendChild(document.createTextNode(decodeHtmlEntities(textToken.text)));
         }
@@ -225,21 +252,21 @@ function renderInlineTokens(tokens: readonly Token[], container: Node): void {
       case "strong": {
         const strong = token as Tokens.Strong;
         const el = document.createElement("strong");
-        renderInlineTokens(strong.tokens, el);
+        renderInlineTokens(strong.tokens, el, allowHtml);
         currentParent().appendChild(el);
         break;
       }
       case "em": {
         const em = token as Tokens.Em;
         const el = document.createElement("em");
-        renderInlineTokens(em.tokens, el);
+        renderInlineTokens(em.tokens, el, allowHtml);
         currentParent().appendChild(el);
         break;
       }
       case "del": {
         const del = token as Tokens.Del;
         const el = document.createElement("del");
-        renderInlineTokens(del.tokens, el);
+        renderInlineTokens(del.tokens, el, allowHtml);
         currentParent().appendChild(el);
         break;
       }
@@ -260,7 +287,7 @@ function renderInlineTokens(tokens: readonly Token[], container: Node): void {
         const safeHref = sanitizeHref(link.href);
         if (safeHref === null) {
           const fallback = document.createElement("span");
-          renderInlineTokens(link.tokens, fallback);
+          renderInlineTokens(link.tokens, fallback, allowHtml);
           currentParent().appendChild(fallback);
           break;
         }
@@ -271,7 +298,7 @@ function renderInlineTokens(tokens: readonly Token[], container: Node): void {
           a.target = "_blank";
           a.rel = "noopener noreferrer";
         }
-        renderInlineTokens(link.tokens, a);
+        renderInlineTokens(link.tokens, a, allowHtml);
         currentParent().appendChild(a);
         break;
       }
@@ -296,6 +323,10 @@ function renderInlineTokens(tokens: readonly Token[], container: Node): void {
       }
       case "html": {
         const htmlToken = token as Tokens.HTML | Tokens.Tag;
+        if (!allowHtml) {
+          currentParent().appendChild(document.createTextNode(htmlToken.raw));
+          break;
+        }
         const raw = htmlToken.raw.trim();
 
         const closingTag = parseClosingTagName(raw);
@@ -398,7 +429,11 @@ function createCodeBlockElement(
   return wrapper;
 }
 
-function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boolean): HTMLElement {
+function renderBlockToken(
+  token: RenderBlockToken,
+  isActiveStreamingBlock: boolean,
+  allowHtml: boolean,
+): HTMLElement {
   if (isMathToken(token)) {
     const wrapper = document.createElement("div");
     wrapper.className = "md-math-block";
@@ -428,7 +463,7 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
       const child = token.bodyTokens[idx];
       if (!child) continue;
       const childActive = isActiveStreamingBlock && idx === token.bodyTokens.length - 1;
-      body.appendChild(renderBlockToken(child, childActive));
+      body.appendChild(renderBlockToken(child, childActive, allowHtml));
     }
 
     details.appendChild(summary);
@@ -441,20 +476,20 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
       const heading = token as Tokens.Heading;
       const depth = Math.min(6, Math.max(1, heading.depth));
       const el = document.createElement(`h${depth}`);
-      renderInlineTokens(heading.tokens, el);
+      renderInlineTokens(heading.tokens, el, allowHtml);
       return el;
     }
     case "paragraph": {
       const para = token as Tokens.Paragraph;
       const p = document.createElement("p");
-      renderInlineTokens(para.tokens, p);
+      renderInlineTokens(para.tokens, p, allowHtml);
       return p;
     }
     case "text": {
       const textToken = token as Tokens.Text;
       const p = document.createElement("p");
       if (textToken.tokens && textToken.tokens.length > 0) {
-        renderInlineTokens(textToken.tokens, p);
+        renderInlineTokens(textToken.tokens, p, allowHtml);
       } else {
         p.textContent = decodeHtmlEntities(textToken.text);
       }
@@ -467,12 +502,12 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
     case "blockquote": {
       const quote = token as Tokens.Blockquote;
       const el = document.createElement("blockquote");
-      const children = groupBlockTokens(quote.tokens);
+      const children = collectBlockTokens(quote.tokens, allowHtml);
       for (let idx = 0; idx < children.length; idx += 1) {
         const child = children[idx];
         if (!child) continue;
         el.appendChild(
-          renderBlockToken(child, isActiveStreamingBlock && idx === children.length - 1),
+          renderBlockToken(child, isActiveStreamingBlock && idx === children.length - 1, allowHtml),
         );
       }
       return el;
@@ -508,12 +543,12 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
           li.appendChild(checkbox);
         }
 
-        const itemChildren = groupBlockTokens(item.tokens);
+        const itemChildren = collectBlockTokens(item.tokens, allowHtml);
         const itemActive = isActiveStreamingBlock && itemIdx === list.items.length - 1;
         if (!list.loose && itemChildren.length === 1 && itemChildren[0]?.type === "text") {
           const singleText = itemChildren[0] as Tokens.Text;
           if (singleText.tokens && singleText.tokens.length > 0) {
-            renderInlineTokens(singleText.tokens, li);
+            renderInlineTokens(singleText.tokens, li, allowHtml);
           } else {
             li.appendChild(document.createTextNode(decodeHtmlEntities(singleText.text)));
           }
@@ -525,14 +560,14 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
               const t = child as Tokens.Text;
               const span = document.createElement("span");
               if (t.tokens && t.tokens.length > 0) {
-                renderInlineTokens(t.tokens, span);
+                renderInlineTokens(t.tokens, span, allowHtml);
               } else {
                 span.textContent = decodeHtmlEntities(t.text);
               }
               li.appendChild(span);
             } else {
               li.appendChild(
-                renderBlockToken(child, itemActive && cIdx === itemChildren.length - 1),
+                renderBlockToken(child, itemActive && cIdx === itemChildren.length - 1, allowHtml),
               );
             }
           }
@@ -565,7 +600,7 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
         th.scope = "col";
         const align = tableToken.align[colIdx];
         if (align) th.style.textAlign = align;
-        renderInlineTokens(cell.tokens, th);
+        renderInlineTokens(cell.tokens, th, allowHtml);
         headRow.appendChild(th);
       }
       thead.appendChild(headRow);
@@ -581,7 +616,7 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
             const td = document.createElement("td");
             const align = tableToken.align[colIdx];
             if (align) td.style.textAlign = align;
-            renderInlineTokens(cell.tokens, td);
+            renderInlineTokens(cell.tokens, td, allowHtml);
             tr.appendChild(td);
           }
           tbody.appendChild(tr);
@@ -597,6 +632,11 @@ function renderBlockToken(token: RenderBlockToken, isActiveStreamingBlock: boole
     }
     case "html": {
       const htmlToken = token as Tokens.HTML;
+      if (!allowHtml) {
+        const p = document.createElement("p");
+        p.textContent = htmlToken.raw;
+        return p;
+      }
       const box = document.createElement("div");
       box.className = "md-safe-html";
       setSafeHtml(box, htmlToken.raw);
@@ -622,6 +662,7 @@ interface RenderedBlockEntry {
 
 export interface MarkdownRenderOptions {
   readonly streaming: boolean;
+  readonly allowHtml?: boolean;
 }
 
 /**
@@ -635,8 +676,10 @@ export class MarkdownStreamRenderer {
   #entries: RenderedBlockEntry[] = [];
   #lastText = "";
   #lastStreaming = false;
+  #lastAllowHtml = true;
   #pendingText: string | null = null;
   #pendingStreaming = false;
+  #pendingAllowHtml = true;
   #rafId: number | null = null;
 
   constructor(container: HTMLElement, onCommit?: () => void) {
@@ -646,22 +689,30 @@ export class MarkdownStreamRenderer {
 
   update(text: string, options: MarkdownRenderOptions): void {
     const { streaming } = options;
+    const allowHtml = options.allowHtml ?? true;
 
-    if (this.#rafId === null && text === this.#lastText && streaming === this.#lastStreaming) {
+    if (
+      this.#rafId === null &&
+      text === this.#lastText &&
+      streaming === this.#lastStreaming &&
+      allowHtml === this.#lastAllowHtml
+    ) {
       return;
     }
 
     if (streaming) {
       this.#pendingText = text;
       this.#pendingStreaming = true;
+      this.#pendingAllowHtml = allowHtml;
       if (this.#rafId === null) {
         this.#rafId = requestAnimationFrame(() => {
           this.#rafId = null;
           if (this.#pendingText !== null) {
             const nextText = this.#pendingText;
             const nextStreaming = this.#pendingStreaming;
+            const nextAllowHtml = this.#pendingAllowHtml;
             this.#pendingText = null;
-            this.#commit(nextText, nextStreaming);
+            this.#commit(nextText, nextStreaming, nextAllowHtml);
             this.#onCommit?.();
           }
         });
@@ -675,7 +726,7 @@ export class MarkdownStreamRenderer {
       this.#rafId = null;
     }
     this.#pendingText = null;
-    this.#commit(text, false);
+    this.#commit(text, false, allowHtml);
   }
 
   clear(): void {
@@ -686,6 +737,7 @@ export class MarkdownStreamRenderer {
     this.#pendingText = null;
     this.#lastText = "";
     this.#lastStreaming = false;
+    this.#lastAllowHtml = true;
     this.#entries = [];
     this.#container.replaceChildren();
   }
@@ -699,10 +751,12 @@ export class MarkdownStreamRenderer {
     this.#entries = [];
   }
 
-  #commit(text: string, streaming: boolean): void {
-    if (text === this.#lastText && streaming === this.#lastStreaming) return;
+  #commit(text: string, streaming: boolean, allowHtml: boolean): void {
+    const allowHtmlChanged = allowHtml !== this.#lastAllowHtml;
+    if (text === this.#lastText && streaming === this.#lastStreaming && !allowHtmlChanged) return;
     this.#lastText = text;
     this.#lastStreaming = streaming;
+    this.#lastAllowHtml = allowHtml;
 
     if (text.length === 0) {
       this.#entries = [];
@@ -710,8 +764,14 @@ export class MarkdownStreamRenderer {
       return;
     }
 
-    const rawTokens = mdParser.lexer(text);
-    const blocks = groupBlockTokens(rawTokens);
+    if (allowHtmlChanged) {
+      this.#entries = [];
+      this.#container.replaceChildren();
+    }
+
+    const parser = allowHtml ? mdParser : mdPlainParser;
+    const rawTokens = parser.lexer(text);
+    const blocks = collectBlockTokens(rawTokens, allowHtml);
 
     for (let i = 0; i < blocks.length; i += 1) {
       const block = blocks[i];
@@ -757,7 +817,7 @@ export class MarkdownStreamRenderer {
         }
       }
 
-      const nextNode = renderBlockToken(block, isActiveStreamingBlock);
+      const nextNode = renderBlockToken(block, isActiveStreamingBlock, allowHtml);
       const nextEntry: RenderedBlockEntry = {
         raw: block.raw,
         type: block.type,
