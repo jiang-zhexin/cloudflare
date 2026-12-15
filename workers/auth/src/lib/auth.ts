@@ -1,15 +1,19 @@
 import { betterAuth } from "better-auth";
 import { env, waitUntil } from "cloudflare:workers";
 
-import { authBaseOptions } from "./auth-options.ts";
 import { TRUSTED_ORIGINS } from "./origins.ts";
 
 export const auth = betterAuth({
-  ...authBaseOptions,
   database: env.DB,
   baseURL: env.BETTER_AUTH_URL,
   secret: env.BETTER_AUTH_SECRET,
   trustedOrigins: TRUSTED_ORIGINS,
+  session: {
+    cookieCache: {
+      enabled: true,
+      maxAge: 5 * 60,
+    },
+  },
   socialProviders: {
     github: {
       clientId: env.GITHUB_CLIENT_ID,
