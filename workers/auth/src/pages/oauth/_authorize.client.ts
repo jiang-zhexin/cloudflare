@@ -2,9 +2,9 @@ import { hc, type InferResponseType } from "hono/client";
 
 import type { ApiType } from "@/server/api.ts";
 
-const client = hc<ApiType>("/");
+const client = hc<ApiType>("/api");
 
-type InitResponse = InferResponseType<typeof client.api.oauth.consent.init.$post, 200>;
+type InitResponse = InferResponseType<typeof client.oauth.consent.init.$post, 200>;
 type ConsentData = Extract<InitResponse, { action: "consent" }>;
 
 class OAuthConsent extends HTMLElement {
@@ -95,7 +95,7 @@ class OAuthConsent extends HTMLElement {
     }
 
     try {
-      const response = await client.api.oauth.consent.init.$post(
+      const response = await client.oauth.consent.init.$post(
         { json: { search: location.search } },
         { init: { signal } },
       );
@@ -214,7 +214,7 @@ class OAuthConsent extends HTMLElement {
         : false;
 
     try {
-      const response = await client.api.oauth.consent.decision.$post({
+      const response = await client.oauth.consent.decision.$post({
         json: {
           handle: this.#handle,
           decision,

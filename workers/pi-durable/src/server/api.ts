@@ -2,7 +2,6 @@ import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { sValidator } from "@hono/standard-validator";
 import { Hono } from "hono";
 import { cache } from "hono/cache";
-import { logger } from "hono/logger";
 import { prettyJSON } from "hono/pretty-json";
 import { batch } from "reylo";
 import * as v from "valibot";
@@ -530,10 +529,9 @@ async function startCallbackOAuth(
   return { ...started, nonce: "", hostId: "" };
 }
 
-const baseApp = new Hono<AppEnv>().basePath("/api");
+const baseApp = new Hono<AppEnv>();
 
 if (import.meta.env.DEV) {
-  baseApp.use(logger());
   baseApp.use(prettyJSON({ force: true }));
 }
 

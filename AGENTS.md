@@ -31,15 +31,15 @@ workers/
 
 ### 1. 严格前后端分离
 
-- **前端全部静态预渲染**：使用 Astro（默认 `prerender = true`），所有页面编译为静态 HTML/CSS/JS。不在 `.astro` 的服务端 frontmatter 中查询数据库或读取运行时请求状态；动态实体页面统一采用查询参数路由（如 `/project?id=...`、`/project/settings?id=...`）。
-- **后端统一使用 Hono**：API 集中在 `src/server/api.ts`，通过 `src/pages/api/[...path].ts`（显式声明 `export const prerender = false`）转发到 Hono `api.fetch`。
-- **Worker 入口保持精简**：`src/index.ts`（或 `src/workers.ts`）仅导出默认 `fetch: handle` 及必要的 Durable Object / `WorkerEntrypoint` 类，不在入口文件中堆积路由逻辑。
+- **前端全部静态预渲染**：`astro.config.ts` 使用 `output: "server"`，所有 `.astro` 页面显式声明 `export const prerender = true`，编译为静态 HTML/CSS/JS。不在 `.astro` 的服务端 frontmatter 中查询数据库或读取运行时请求状态；动态实体页面统一采用查询参数路由（如 `/project?id=...`、`/project/settings?id=...`）。
+- **后端统一使用 Hono 在前、Astro 在后**：顶层入口应用位于 `src/server/index.ts`，通过 `app.route("/api", api)` 等挂载各业务 Hono 子路由，未匹配请回退给 Astro。
+- **Worker 入口保持精简**：`src/index.ts` 仅导出默认 Hono `app` 及必要的 Durable Object / `WorkerEntrypoint` 类，不在入口文件中堆积路由逻辑。
 - **输入校验**：API 请求体与参数统一使用 `valibot` 配合 `@hono/standard-validator`。
 
 ### 2. 端到端静态类型推导
 
 - **拒绝手写冗余 DTO**：类型一律从源头推导。
-- **Hono RPC**：服务端路由必须链式注册并显式标明 HTTP 状态码（如 `c.json(data, 200)`），导出 `type ApiType = typeof api`；前端通过 `hc<ApiType>("/")` 结合 `InferRequestType` / `InferResponseType` 封装调用。
+- **Hono RPC**：服务端路由必须链式注册并显式标明 HTTP 状态码（如 `c.json(data, 200)`），导出 `type ApiType = typeof api`；前端通过 `hc<ApiType>("/api")` 调用。
 - **跨 Worker RPC**：在 `cloudflare.config.ts` 使用 `bindings.worker` 绑定目标 Worker 的 `WorkerEntrypoint`，并在 `tsconfig.json` 配置 TypeScript Project References（`references`），直接复用目标 Worker 与 Better Auth 的返回类型。
 - **严格 TypeScript**：遵循根目录 `exactOptionalPropertyTypes: true` 与 `noUncheckedIndexedAccess: true`，构造含可选属性的对象时避免显式传入 `undefined`。
 

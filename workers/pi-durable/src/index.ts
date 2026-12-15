@@ -1,10 +1,6 @@
-import { handle } from "@astrojs/cloudflare/handler";
+import { app } from "@/server/index.ts";
 
 export { EnvRelay } from "./server/env-relay.ts";
 export { Session } from "./server/session.ts";
 
-const handler: ExportedHandler<Env> = {
-  fetch: handle,
-};
-
-export default handler;
+export default app;

@@ -16,5 +16,5 @@ if (import.meta.env.DEV) {
 }
 
 app.route("/", oauth);
-app.route("/", api);
+app.route("/api", api);
 app.notFound((c) => handle(c.req.raw, c.env, c.executionCtx as ExecutionContext));

@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { logger } from "hono/logger";
 
 import consumeEnvEnrollmentCode from "../sql/consume_env_enrollment_code.sql";
 import createUserEnvHost from "../sql/create_user_env_host.sql";
@@ -90,8 +89,6 @@ async function authenticateHost(
 }
 
 export const envGateway = new Hono<GatewayEnv>()
-  .basePath("/v1")
-  .use(logger())
   .use("*", async (c, next) => {
     await next();
     if (c.res.status !== 101 && !c.res.headers.has("Cache-Control")) {

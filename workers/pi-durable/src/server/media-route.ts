@@ -20,7 +20,6 @@ function normalizeMediaCacheKey(c: Context): string {
 }
 
 export const mediaApp = new Hono<MediaEnv>()
-  .basePath("/media")
   .get(
     "/:projectId/e/:entryId/:index/:file",
     cache({

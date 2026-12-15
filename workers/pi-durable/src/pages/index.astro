@@ -9,6 +9,8 @@ import Layout from "@/layouts/Layout.astro";
 import { listProviderSummaries } from "@/server/providers.ts";
 
 const providers = listProviderSummaries();
+
+export const prerender = true;
 ---
 
 <Layout title="工作台 · Zhexin Cloud">

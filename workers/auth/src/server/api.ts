@@ -38,7 +38,7 @@ function appendCookiesAndNoStore(c: Context<AppEnv>, headers: Headers): void {
   }
 }
 
-const app = new Hono<AppEnv>().basePath("/api");
+const app = new Hono<AppEnv>();
 
 if (import.meta.env.DEV) {
   app.use(prettyJSON({ force: true }));
