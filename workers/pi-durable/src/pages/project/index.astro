@@ -13,7 +13,6 @@ import PencilIcon from "@/assets/icons/pencil.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SendIcon from "@/assets/icons/send.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
-import SlidersIcon from "@/assets/icons/sliders.svg";
 import SquareIcon from "@/assets/icons/square.svg";
 import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
@@ -143,61 +142,54 @@ export const prerender = true;
       </div>
 
       <div
-        id="composer-options-popover"
-        class="composer-options-popover"
+        id="composer-thinking-popover"
+        class="composer-options-popover thinking-control"
         popover="auto"
-        data-composer-options-popover
+        data-thinking-control
       >
-        <section class="options-section thinking-control" data-thinking-control hidden>
-          <div class="env-popover-head">
-            <label class="env-popover-title" for="conversation-thinking-slider">
-              思考等级
-            </label>
-            <output class="thinking-value" for="conversation-thinking-slider" data-thinking-value>
-              off
-            </output>
-          </div>
-          <div class="thinking-slider-wrap" data-thinking-slider-wrap>
-            <input
-              id="conversation-thinking-slider"
-              type="range"
-              class="thinking-slider"
-              data-thinking-slider
-              min="0"
-              max="0"
-              step="1"
-              value="0"
-              aria-valuetext="思考等级：off"
-            />
-            <div class="thinking-ticks" data-thinking-ticks aria-hidden="true"></div>
-          </div>
-        </section>
+        <input
+          type="range"
+          class="thinking-slider"
+          data-thinking-slider
+          min="0"
+          max="0"
+          step="1"
+          value="0"
+          aria-label="思考等级"
+        />
+        <div class="thinking-ticks" data-thinking-ticks aria-hidden="true"></div>
+      </div>
 
-        <section class="options-section" data-options-env-section hidden>
-          <div class="env-popover-head">
-            <span class="env-popover-title" data-options-env-title>
-              执行环境
-            </span>
-            <span class="env-popover-hint" data-options-env-hint></span>
-          </div>
-          <div class="env-popover-options" data-options-env-list></div>
-          <div class="env-popover-cwd" data-options-env-cwd-wrap hidden>
-            <label class="env-popover-cwd-label" for="options-env-cwd-input">
-              工作目录
-            </label>
-            <input
-              id="options-env-cwd-input"
-              type="text"
-              class="env-popover-cwd-input"
-              data-options-env-cwd-input
-              placeholder="留空使用该环境默认目录"
-              maxlength="1024"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </div>
-          <div class="env-popover-readonly" data-options-env-readonly hidden></div>
-        </section>
+      <div
+        id="composer-env-popover"
+        class="composer-options-popover composer-env-popover"
+        popover="auto"
+        data-env-popover
+        aria-label="执行环境"
+      >
+        <div class="env-popover-head">
+          <span class="env-popover-title" data-options-env-title>
+            执行环境
+          </span>
+          <span class="env-popover-hint" data-options-env-hint></span>
+        </div>
+        <div class="env-popover-options" data-options-env-list></div>
+        <div class="env-popover-cwd" data-options-env-cwd-wrap hidden>
+          <label class="env-popover-cwd-label" for="options-env-cwd-input">
+            工作目录
+          </label>
+          <input
+            id="options-env-cwd-input"
+            type="text"
+            class="env-popover-cwd-input"
+            data-options-env-cwd-input
+            placeholder="留空使用该环境默认目录"
+            maxlength="1024"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <div class="env-popover-readonly" data-options-env-readonly hidden></div>
       </div>
 
       <div id="usage-popover" class="usage-popover" popover="auto" data-usage-popover>
@@ -496,20 +488,39 @@ export const prerender = true;
                 分叉为无环境新对话
               </button>
             </div>
-            <button
-              type="button"
-              class="env-context-bar"
-              popovertarget="composer-options-popover"
-              data-env-context-bar
-              hidden
-            >
-              <span class="env-context-main">
-                <span class="env-dot" data-env-context-dot aria-hidden="true"></span>
-                <span class="env-context-label" data-env-context-label></span>
+            <div class="composer-options">
+              <label class="composer-option model-select-wrap">
+                <span class="composer-model" data-composer-model aria-hidden="true">
+                  选择模型
+                </span>
+                <select class="model-select" data-model-select aria-label="模型" disabled></select>
+              </label>
+              <button
+                type="button"
+                class="composer-option composer-thinking"
+                popovertarget="composer-thinking-popover"
+                data-thinking-value
+                hidden
+              ></button>
+              <button
+                type="button"
+                class="composer-option env-context-main"
+                popovertarget="composer-env-popover"
+                data-env-trigger
+                aria-label="执行环境"
+              >
+                <span
+                  class="env-dot"
+                  data-env-context-dot
+                  data-status="none"
+                  aria-hidden="true"
+                ></span>
+                <span class="env-context-label" data-env-context-label>
+                  无环境
+                </span>
                 <span class="env-context-cwd" data-env-context-cwd hidden></span>
-              </span>
-              <span class="env-context-meta" data-env-context-meta></span>
-            </button>
+              </button>
+            </div>
             <div
               class="composer-attachments"
               data-composer-attachments
@@ -531,42 +542,20 @@ export const prerender = true;
               id="chat-input"
               name="content"
               rows="2"
-              placeholder="输入消息…（Enter发送，Shift+Enter换行）"
+              enterkeyhint="enter"
+              placeholder="输入消息…"
             ></textarea>
             <div class="composer-actions">
-              <div class="composer-controls">
-                <button
-                  type="button"
-                  class="composer-icon-btn"
-                  data-action="pick-images"
-                  data-attach-image-btn
-                  aria-label="添加图片"
-                  title="添加图片（支持粘贴或拖拽）"
-                >
-                  <ImageIcon width={16} height={16} aria-hidden="true" />
-                </button>
-                <label class="visually-hidden" for="conversation-model-select">
-                  当前会话模型
-                </label>
-                <select
-                  id="conversation-model-select"
-                  class="model-select"
-                  data-model-select
-                  disabled
-                ></select>
-
-                <button
-                  type="button"
-                  class="composer-options-btn"
-                  popovertarget="composer-options-popover"
-                  data-composer-options-btn
-                  aria-label="对话参数"
-                  title="对话参数"
-                  hidden
-                >
-                  <SlidersIcon width={15} height={15} aria-hidden="true" />
-                </button>
-              </div>
+              <button
+                type="button"
+                class="composer-icon-btn"
+                data-action="pick-images"
+                data-attach-image-btn
+                aria-label="添加图片"
+                title="添加图片（支持粘贴或拖拽）"
+              >
+                <ImageIcon width={16} height={16} aria-hidden="true" />
+              </button>
 
               <button
                 type="button"
@@ -764,42 +753,6 @@ export const prerender = true;
   .conn-pill[data-state="closed"] {
     background-image: linear-gradient(var(--danger-bg), var(--danger-bg));
     color: var(--danger-fg);
-  }
-
-  .model-select {
-    flex: 0 1 auto;
-    box-sizing: border-box;
-    min-inline-size: 0;
-    max-inline-size: 14rem;
-    min-block-size: var(--composer-control-h, 2rem);
-    padding: 0 0.55rem;
-    border: 1px solid transparent;
-    border-radius: 0.45rem;
-    background: var(--surface-subtle);
-    color: var(--fg);
-    font: inherit;
-    font-size: 0.8rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    cursor: pointer;
-    transition:
-      border-color var(--control-transition, 0s),
-      color var(--control-transition, 0s),
-      background-color var(--control-transition, 0s);
-  }
-  @media (hover: hover) {
-    .model-select:not(:disabled):hover {
-      border-color: var(--border);
-    }
-  }
-  .model-select:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-  .model-select:focus-visible {
-    border-color: var(--ring);
-    outline: 1px solid var(--ring);
-    outline-offset: 0;
   }
 
   .icon-btn {
@@ -1917,7 +1870,7 @@ export const prerender = true;
   }
   @media (pointer: coarse) {
     .composer-box {
-      --composer-control-h: 2.25rem;
+      --composer-control-h: 2.5rem;
     }
   }
   .composer-box:focus-within {
@@ -1953,16 +1906,6 @@ export const prerender = true;
   .composer-actions {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: nowrap;
-    gap: 0.5rem;
-    min-inline-size: 0;
-  }
-  .composer-controls {
-    flex: 1 1 0;
-    display: flex;
-    align-items: center;
-    flex-wrap: nowrap;
     gap: 0.5rem;
     min-inline-size: 0;
   }
@@ -1972,23 +1915,12 @@ export const prerender = true;
     align-items: center;
     gap: 0.45rem;
   }
-  .thinking-control[hidden] {
-    display: none;
-  }
-  .thinking-slider-wrap {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    inline-size: 100%;
+  .thinking-control {
     --slider-thumb-size: 0.95rem;
-  }
-  .thinking-slider-wrap[hidden] {
-    display: none;
   }
   .thinking-slider {
+    display: block;
     --slider-track-size: 0.3rem;
-    --slider-thumb-size: 0.95rem;
     --slider-track-radius: 999px;
     --slider-thumb-radius: 50%;
     --slider-track-color: var(--slider-track);
@@ -2014,8 +1946,7 @@ export const prerender = true;
     cursor: pointer;
   }
   @media (pointer: coarse) {
-    .thinking-slider-wrap,
-    .thinking-slider {
+    .thinking-control {
       --slider-thumb-size: 1.1rem;
     }
     .thinking-slider {
@@ -2137,19 +2068,7 @@ export const prerender = true;
   .thinking-ticks :global(.thinking-tick.is-current) {
     transform: scale(1.35);
   }
-  .thinking-value {
-    flex: none;
-    font-size: 0.78rem;
-    font-weight: 550;
-    color: var(--fg-muted);
-    font-variant-numeric: tabular-nums;
-    user-select: none;
-    transition: color var(--control-transition, 0s);
-  }
-  .thinking-control[data-thinking-active="true"] .thinking-value {
-    color: var(--accent-fg);
-    font-weight: 600;
-  }
+
   .composer-submit > button {
     flex: none;
     box-sizing: border-box;
@@ -2241,9 +2160,6 @@ export const prerender = true;
     }
     .composer {
       padding-block-end: max(0.75rem, env(safe-area-inset-bottom, 0px));
-    }
-    .composer-box textarea {
-      font-size: 1rem;
     }
   }
 
@@ -3148,6 +3064,7 @@ export const prerender = true;
   }
   .composer-icon-btn {
     flex: none;
+    margin-inline-end: auto;
     box-sizing: border-box;
     display: inline-grid;
     place-items: center;
@@ -3280,108 +3197,104 @@ export const prerender = true;
   .env-revoked-action:hover {
     border-color: var(--danger-fg);
   }
-  /* Compact options trigger & active-env context strip */
-  .composer-options-btn {
-    display: inline-grid;
-    flex: none;
-    box-sizing: border-box;
-    place-items: center;
-    min-inline-size: var(--composer-control-h, 2rem);
-    min-block-size: var(--composer-control-h, 2rem);
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: 0.45rem;
-    background: var(--surface-subtle);
-    color: var(--fg-muted);
-    cursor: pointer;
-    anchor-name: --composer-options-anchor;
-    transition:
-      background-color var(--control-transition, 0s),
-      color var(--control-transition, 0s),
-      border-color var(--control-transition, 0s);
-  }
-  .composer-options-btn[hidden] {
-    display: none;
-  }
-  @media (hover: hover) {
-    .composer-options-btn:hover:not(:disabled) {
-      color: var(--fg);
-      border-color: var(--border);
-    }
-  }
-  .composer-options-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .composer-options-btn:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
-
-  .env-context-bar {
+  .composer-options {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    inline-size: 100%;
-    box-sizing: border-box;
-    padding: 0.3rem 0.55rem;
-    border: 0;
-    border-radius: 0.45rem;
-    background: var(--surface-subtle);
-    color: var(--fg-muted);
-    font: inherit;
-    font-size: 0.76rem;
-    line-height: 1.3;
-    text-align: start;
-    cursor: pointer;
-    transition:
-      background-color var(--control-transition, 0s),
-      color var(--control-transition, 0s);
+    gap: 0.25rem;
   }
-  .env-context-bar[hidden] {
+  .composer-option {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    min-block-size: var(--composer-control-h);
+    padding: 0 0.45rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.78rem;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--control-transition, 0s);
+  }
+  .composer-option[hidden] {
     display: none;
   }
   @media (hover: hover) {
-    .env-context-bar:hover:not(:disabled) {
-      color: var(--fg);
+    .composer-option:hover:not(:disabled, :has(:disabled)) {
+      background: var(--surface-subtle);
     }
   }
-  .env-context-bar:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 1px;
+  .composer-option:active:not(:disabled, :has(:disabled)) {
+    background: var(--surface-subtle);
+  }
+  .composer-option:disabled,
+  .model-select-wrap:has(:disabled) {
+    opacity: 0.6;
+    cursor: default;
+  }
+  .composer-option:focus-visible,
+  .model-select-wrap:has(:focus-visible) {
+    outline: none;
+    background: var(--surface-subtle);
+  }
+  .model-select-wrap {
+    position: relative;
+  }
+  .composer-model {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The selected name sizes the label; the native select handles all interaction. */
+  .model-select {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    opacity: 0;
+    font: inherit;
+    cursor: inherit;
+  }
+  .composer-thinking {
+    anchor-name: --composer-thinking-anchor;
+    flex: none;
+    position: relative;
+    text-transform: capitalize;
+    color: var(--fg-muted);
+  }
+  .composer-thinking::before {
+    content: "·";
+    position: absolute;
+    inset-inline-start: -0.125rem;
+    translate: -50% 0;
+    color: var(--fg-subtle);
   }
   .env-context-main {
-    display: inline-flex;
-    align-items: center;
+    anchor-name: --composer-env-anchor;
+    flex: none;
+    margin-inline-start: auto;
+    max-inline-size: 46%;
     gap: 0.38rem;
-    min-inline-size: 0;
-    flex: 1 1 0;
-  }
-  .env-context-label {
-    flex: 0 1 auto;
-    color: var(--fg);
-    font-weight: 550;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .env-context-cwd {
-    flex: 1 1 0;
-    min-inline-size: 0;
-    color: var(--fg-subtle);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.72rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-size: 0.76rem;
   }
   .env-context-cwd[hidden] {
     display: none;
   }
-  .env-context-meta {
-    flex: none;
+  .env-context-label,
+  .env-context-cwd {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .env-context-label {
+    font-weight: 550;
+  }
+  .env-context-cwd {
+    max-inline-size: 60%;
     color: var(--fg-subtle);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.72rem;
   }
 
@@ -3426,9 +3339,13 @@ export const prerender = true;
     box-shadow: 0 0.75rem 2rem oklch(0.15 0.01 65 / 0.16);
     font-size: 0.84rem;
   }
+  .composer-options-popover.thinking-control {
+    max-inline-size: 14rem;
+    padding: 0.4rem 0.75rem;
+  }
   @supports (position-area: block-start) {
     .composer-options-popover {
-      position-anchor: --composer-options-anchor;
+      position-anchor: --composer-thinking-anchor;
       inset: auto;
       margin: 0;
       margin-block-end: 0.45rem;
@@ -3437,6 +3354,10 @@ export const prerender = true;
         flip-inline,
         flip-block,
         flip-block flip-inline;
+    }
+    .composer-env-popover {
+      position-anchor: --composer-env-anchor;
+      position-area: block-start span-inline-start;
     }
     @media (max-width: 38rem) {
       .composer-options-popover {
@@ -3456,14 +3377,7 @@ export const prerender = true;
       margin-inline: auto;
     }
   }
-  .options-section[hidden] {
-    display: none;
-  }
-  .options-section:not([hidden]) ~ .options-section:not([hidden]) {
-    margin-block-start: 0.7rem;
-    padding-block-start: 0.7rem;
-    border-block-start: 1px solid var(--border);
-  }
+
   .env-popover-head {
     display: flex;
     align-items: baseline;
@@ -3591,6 +3505,8 @@ export const prerender = true;
     display: inline-flex;
     flex: none;
     align-items: center;
+    justify-content: center;
+    min-inline-size: var(--composer-control-h);
     gap: 0.35rem;
     box-sizing: border-box;
     min-block-size: var(--composer-control-h, 2rem);
@@ -3872,7 +3788,22 @@ export const prerender = true;
     color: var(--fg);
   }
 
-  @container composer (inline-size < 34rem) {
+  @media (max-width: 48rem), (pointer: coarse) {
+    .composer-box textarea {
+      font-size: max(1rem, 16px);
+    }
+  }
+  @media (pointer: coarse) {
+    .model-select,
+    .env-popover-cwd-input {
+      font-size: max(1rem, 16px);
+    }
+    .env-popover-cwd-input::placeholder {
+      font-size: 0.78rem;
+    }
+  }
+
+  @container composer (inline-size < 40rem) {
     .usage-trigger-detail {
       display: none;
     }
@@ -3880,9 +3811,8 @@ export const prerender = true;
 
   @container composer (inline-size < 32rem) {
     .composer-actions,
-    .composer-controls,
     .composer-submit {
-      gap: 0.4rem;
+      gap: 0.25rem;
     }
     .composer-btn-label {
       display: none;
@@ -3891,17 +3821,17 @@ export const prerender = true;
       padding: 0;
     }
   }
-
-  @container composer (inline-size < 23rem) {
-    .composer-actions:has(.follow-up-btn:not([hidden])) {
-      flex-wrap: wrap;
-
-      .composer-controls {
-        flex-basis: 100%;
-      }
-      .composer-submit {
-        margin-inline-start: auto;
-      }
+  @container composer (inline-size < 20rem) {
+    .env-context-cwd {
+      display: none;
+    }
+  }
+  @container composer (inline-size < 16.25rem) {
+    .composer-actions {
+      --composer-control-h: 2rem;
+    }
+    .usage-trigger-pct {
+      display: none;
     }
   }
 </style>

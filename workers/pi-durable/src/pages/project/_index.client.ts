@@ -265,6 +265,7 @@ class ProjectChat extends HTMLElement {
   #cachedCanCompactModel = false;
   #compactRequestPending = false;
   #wideTreeQuery: MediaQueryList | null = null;
+  readonly #coarsePointerQuery = window.matchMedia("(pointer: coarse)");
 
   get #pageError() {
     return document.querySelector<HTMLElement>("[data-page-error]");
@@ -281,9 +282,6 @@ class ProjectChat extends HTMLElement {
   get #thinkingControl() {
     return this.querySelector<HTMLElement>("[data-thinking-control]");
   }
-  get #thinkingSliderWrap() {
-    return this.querySelector<HTMLElement>("[data-thinking-slider-wrap]");
-  }
   get #thinkingSlider() {
     return this.querySelector<HTMLInputElement>("[data-thinking-slider]");
   }
@@ -291,7 +289,7 @@ class ProjectChat extends HTMLElement {
     return this.querySelector<HTMLElement>("[data-thinking-ticks]");
   }
   get #thinkingValue() {
-    return this.querySelector<HTMLOutputElement>("[data-thinking-value]");
+    return this.querySelector<HTMLButtonElement>("[data-thinking-value]");
   }
   get #settingsLink() {
     return document.querySelector<HTMLAnchorElement>("[data-settings-link]");
@@ -387,26 +385,11 @@ class ProjectChat extends HTMLElement {
   get #envRevokedBar() {
     return this.querySelector<HTMLElement>("[data-env-revoked-bar]");
   }
-  get #envContextBar() {
-    return this.querySelector<HTMLButtonElement>("[data-env-context-bar]");
+  get #envTrigger() {
+    return this.querySelector<HTMLButtonElement>("[data-env-trigger]");
   }
-  get #envContextDot() {
-    return this.querySelector<HTMLElement>("[data-env-context-dot]");
-  }
-  get #envContextLabel() {
-    return this.querySelector<HTMLElement>("[data-env-context-label]");
-  }
-  get #envContextCwd() {
-    return this.querySelector<HTMLElement>("[data-env-context-cwd]");
-  }
-  get #envContextMeta() {
-    return this.querySelector<HTMLElement>("[data-env-context-meta]");
-  }
-  get #composerOptionsBtn() {
-    return this.querySelector<HTMLButtonElement>("[data-composer-options-btn]");
-  }
-  get #composerOptionsPopover() {
-    return this.querySelector<HTMLElement>("[data-composer-options-popover]");
+  get #envPopover() {
+    return this.querySelector<HTMLElement>("[data-env-popover]");
   }
   get #usageTrigger() {
     return this.querySelector<HTMLButtonElement>("[data-usage-trigger]");
@@ -455,9 +438,6 @@ class ProjectChat extends HTMLElement {
   }
   get #usageModelList() {
     return this.querySelector<HTMLElement>("[data-usage-model-list]");
-  }
-  get #optionsEnvSection() {
-    return this.querySelector<HTMLElement>("[data-options-env-section]");
   }
   get #optionsEnvTitle() {
     return this.querySelector<HTMLElement>("[data-options-env-title]");
@@ -694,11 +674,11 @@ class ProjectChat extends HTMLElement {
     window.addEventListener("pointerup", releaseSliderDrag, { signal });
     window.addEventListener("pointercancel", releaseSliderDrag, { signal });
     this.#thinkingSlider?.addEventListener("blur", releaseSliderDrag, { signal });
-    this.#composerOptionsPopover?.addEventListener(
-      "toggle",
+    this.#envPopover?.addEventListener(
+      "beforetoggle",
       (event) => {
         if ((event as ToggleEvent).newState === "open") {
-          this.#renderComposerOptionsEnv();
+          this.#renderEnvPopover();
         }
       },
       { signal },
@@ -713,15 +693,17 @@ class ProjectChat extends HTMLElement {
       { signal },
     );
     this.#optionsEnvCwdInput?.addEventListener("change", () => this.#onEnvCwdCommit(), { signal });
-    const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
-    const syncInputPlaceholder = () => {
-      if (!this.#chatInput) return;
-      this.#chatInput.placeholder = coarsePointerQuery.matches
-        ? "输入消息…"
-        : "输入消息…（Enter发送，Shift+Enter换行）";
+    const syncInputMode = () => {
+      const input = this.#chatInput;
+      if (input) {
+        input.placeholder = this.#coarsePointerQuery.matches
+          ? "输入消息…"
+          : "输入消息…（Enter发送，Shift+Enter换行）";
+      }
+      this.#syncSendMode();
     };
-    syncInputPlaceholder();
-    coarsePointerQuery.addEventListener("change", syncInputPlaceholder, { signal });
+    syncInputMode();
+    this.#coarsePointerQuery.addEventListener("change", syncInputMode, { signal });
     this.#composerForm?.addEventListener("submit", (event) => this.#onSubmit(event), { signal });
     this.#imageInput?.addEventListener(
       "change",
@@ -1152,7 +1134,6 @@ class ProjectChat extends HTMLElement {
       empty.value = "";
       empty.textContent = boundProviders.size === 0 ? "暂无可用模型" : "未启用任何模型";
       select.replaceChildren(empty);
-      select.disabled = true;
       return;
     }
 
@@ -1170,7 +1151,6 @@ class ProjectChat extends HTMLElement {
     }
 
     select.replaceChildren(...groups);
-    select.disabled = false;
   }
 
   #resolveFallbackModel(): ModelRef | undefined {
@@ -1180,6 +1160,7 @@ class ProjectChat extends HTMLElement {
   #syncModelSelectSelection(
     activeModel: { readonly provider: string; readonly modelId: string } | undefined,
     isDisabledByScope: boolean,
+    disabled: boolean,
   ) {
     const select = this.#modelSelect;
     if (!select) return;
@@ -1195,10 +1176,7 @@ class ProjectChat extends HTMLElement {
     if (hasRegularOption) {
       staleOpt?.remove();
       select.value = encoded;
-      return;
-    }
-
-    if (activeModel !== undefined && isDisabledByScope) {
+    } else if (activeModel !== undefined && isDisabledByScope) {
       const catalogEntry = findCatalogModel(
         this.#providers,
         activeModel.provider,
@@ -1214,11 +1192,16 @@ class ProjectChat extends HTMLElement {
         select.insertBefore(opt, select.firstChild);
       }
       select.value = encoded;
-      return;
+    } else {
+      staleOpt?.remove();
+      select.value = "";
     }
 
-    staleOpt?.remove();
-    select.value = "";
+    select.disabled = disabled;
+    const name = select.selectedOptions[0]?.label ?? activeModel?.modelId ?? "选择模型";
+    const label = this.querySelector("[data-composer-model]");
+    if (label && label.textContent !== name) label.textContent = name;
+    select.title = name;
   }
 
   #setRuntimeBanner(message: string | null) {
@@ -1361,18 +1344,14 @@ class ProjectChat extends HTMLElement {
     this.#updateSettingsLinks(effectiveConversationId, setupHash);
     this.#updateDocumentTitle(state.conversations, effectiveConversationId);
     this.#renderConversations(state.conversations, effectiveConversationId);
-    this.#syncModelSelectSelection(activeModel, activeModelDisabled);
+    this.#syncModelSelectSelection(
+      activeModel,
+      activeModelDisabled,
+      isLoadingConversation || availableProviders.length === 0,
+    );
     const thinkingDisabled = isLoadingConversation || needsModel || activeModelDisabled;
     this.#syncThinkingSlider(supportedThinkingLevels, clampedThinkingLevel, thinkingDisabled);
     this.#syncEnvControl(state, effectiveConversationId, isLoadingConversation);
-    this.#syncComposerOptionsControl(
-      state,
-      effectiveConversationId,
-      isLoadingConversation,
-      supportedThinkingLevels,
-      clampedThinkingLevel,
-      thinkingDisabled,
-    );
     const canCompactModel =
       !needsKey &&
       !needsModel &&
@@ -2076,61 +2055,31 @@ class ProjectChat extends HTMLElement {
     disabled: boolean,
   ) {
     const control = this.#thinkingControl;
-    const sliderWrap = this.#thinkingSliderWrap;
     const slider = this.#thinkingSlider;
+    const trigger = this.#thinkingValue;
+    if (!control || !slider || !trigger) return;
+
+    trigger.hidden = levels.length === 0 || (levels.length === 1 && levels[0] === "off");
+    trigger.disabled = disabled || levels.length <= 1;
+    slider.disabled = trigger.disabled;
+    if (trigger.disabled && control.matches(":popover-open")) control.hidePopover();
+    if (trigger.hidden) return;
+
+    slider.max = String(levels.length - 1);
+    slider.value = String(Math.max(0, levels.indexOf(activeLevel)));
     const ticks = this.#thinkingTicks;
-    const output = this.#thinkingValue;
-    if (!control || !slider || !output) return;
-
-    if (levels.length === 0 || (levels.length === 1 && levels[0] === "off")) {
-      control.hidden = true;
-      return;
+    const ticksKey = levels.join(",");
+    if (ticks && this.#renderedTicksKey !== ticksKey) {
+      this.#renderedTicksKey = ticksKey;
+      const dots = levels.map((lvl) => {
+        const dot = document.createElement("span");
+        dot.className = "thinking-tick";
+        dot.dataset.level = lvl;
+        return dot;
+      });
+      ticks.replaceChildren(...dots);
     }
-
-    control.hidden = false;
-    const singleFixedLevel = levels.length === 1;
-    if (sliderWrap) sliderWrap.hidden = singleFixedLevel;
-
-    const activeIndex = Math.max(0, levels.indexOf(activeLevel));
-    const maxIndex = Math.max(0, levels.length - 1);
-
-    if (!singleFixedLevel) {
-      slider.min = "0";
-      slider.max = String(maxIndex);
-      slider.step = "1";
-      slider.value = String(activeIndex);
-      slider.disabled = disabled;
-      this.#applySliderVisualVars(slider, 0, maxIndex, activeIndex);
-    }
-
-    if (output.textContent !== activeLevel) {
-      output.textContent = activeLevel;
-    }
-    control.dataset.thinkingLevel = activeLevel;
-    control.dataset.thinkingActive = activeLevel === "off" ? "false" : "true";
-    slider.setAttribute("aria-valuetext", `思考等级：${activeLevel}`);
-
-    if (ticks && !singleFixedLevel) {
-      const ticksKey = levels.join(",");
-      if (this.#renderedTicksKey !== ticksKey) {
-        this.#renderedTicksKey = ticksKey;
-        const dots = levels.map((lvl) => {
-          const dot = document.createElement("span");
-          dot.className = "thinking-tick";
-          dot.dataset.level = lvl;
-          return dot;
-        });
-        ticks.replaceChildren(...dots);
-      }
-      const tickChildren = ticks.children;
-      for (let i = 0; i < tickChildren.length; i += 1) {
-        const dot = tickChildren[i];
-        if (!(dot instanceof HTMLElement)) continue;
-        const filled = activeLevel !== "off" && i <= activeIndex;
-        dot.classList.toggle("is-filled", filled);
-        dot.classList.toggle("is-current", i === activeIndex);
-      }
-    }
+    this.#renderThinkingLevel(slider, activeLevel);
   }
 
   #applySliderVisualVars(slider: HTMLInputElement, min: number, max: number, value: number) {
@@ -2141,24 +2090,26 @@ class ProjectChat extends HTMLElement {
 
   #onThinkingInput() {
     const slider = this.#thinkingSlider;
-    const control = this.#thinkingControl;
-    const output = this.#thinkingValue;
-    const ticks = this.#thinkingTicks;
-    if (!slider || !control || !output) return;
-
-    const levels = this.#activeThinkingLevels;
-    if (levels.length <= 1) return;
-
-    const index = Math.min(levels.length - 1, Math.max(0, Number(slider.value) || 0));
-    const level = levels[index] ?? "off";
+    if (!slider || slider.disabled) return;
+    const level = this.#activeThinkingLevels[slider.valueAsNumber];
+    if (level === undefined) return;
     this.#previewThinkingLevel = level;
+    this.#renderThinkingLevel(slider, level);
+  }
 
-    this.#applySliderVisualVars(slider, 0, levels.length - 1, index);
-    output.textContent = level;
-    control.dataset.thinkingLevel = level;
+  #renderThinkingLevel(slider: HTMLInputElement, level: ThinkingLevel) {
+    const trigger = this.#thinkingValue;
+    const control = this.#thinkingControl;
+    if (!trigger || !control) return;
+    if (trigger.textContent !== level) trigger.textContent = level;
+    trigger.title = `思考等级：${level}`;
+    trigger.ariaLabel = trigger.title;
+    const index = slider.valueAsNumber;
+    this.#applySliderVisualVars(slider, 0, Number(slider.max), index);
     control.dataset.thinkingActive = level === "off" ? "false" : "true";
-    slider.setAttribute("aria-valuetext", `思考等级：${level}`);
+    slider.setAttribute("aria-valuetext", level);
 
+    const ticks = this.#thinkingTicks;
     if (ticks) {
       const tickChildren = ticks.children;
       for (let i = 0; i < tickChildren.length; i += 1) {
@@ -2479,7 +2430,8 @@ class ProjectChat extends HTMLElement {
     const label = send.querySelector(".composer-btn-label");
     if (label) label.textContent = steering ? "引导" : "发送";
     send.ariaLabel = steering ? "引导当前任务" : "发送消息";
-    send.title = steering ? "本轮回复和工具调用结束后引导下一轮（Enter）" : "发送消息（Enter）";
+    const action = steering ? "本轮回复和工具调用结束后引导下一轮" : "发送消息";
+    send.title = this.#coarsePointerQuery.matches ? action : `${action}（Enter）`;
   }
 
   #syncComposerImageState(isLoadingConversation = false) {
@@ -2639,6 +2591,7 @@ class ProjectChat extends HTMLElement {
     if (event.key === "Enter" && !event.shiftKey) {
       // Safari may fire compositionend before the confirming Enter (keyCode 229).
       if (event.isComposing || event.keyCode === 229) return;
+      if (this.#coarsePointerQuery.matches && !event.altKey) return;
       event.preventDefault();
       this.#composerForm?.requestSubmit(event.altKey ? this.#followUpBtn : this.#sendBtn);
     }
@@ -3406,98 +3359,45 @@ class ProjectChat extends HTMLElement {
   ) {
     const info = this.#getConversationEnvStatus(state, effectiveConversationId);
     this.#activeEnvRevoked = info.revoked && effectiveConversationId !== null;
+    if (this.#envRevokedBar) this.#envRevokedBar.hidden = !this.#activeEnvRevoked;
 
-    if (this.#envRevokedBar) {
-      this.#envRevokedBar.hidden = !this.#activeEnvRevoked;
-    }
-
-    const contextBar = this.#envContextBar;
-    if (contextBar) {
-      const showContextBar = info.grant !== undefined && !info.revoked;
-      contextBar.hidden = !showContextBar;
-      contextBar.disabled = isLoadingConversation;
-      if (showContextBar && info.grant) {
-        if (this.#envContextDot) {
-          this.#envContextDot.dataset.status = info.grant.online ? "online" : "offline";
-        }
-        if (this.#envContextLabel) {
-          this.#envContextLabel.textContent = info.grant.alias;
-        }
-        if (this.#envContextCwd) {
-          this.#envContextCwd.hidden = info.cwd.length === 0;
-          this.#envContextCwd.textContent = info.cwd;
-        }
-        if (this.#envContextMeta) {
-          this.#envContextMeta.textContent = info.locked ? "已锁定" : "切换";
-        }
-        const cwdSuffix = info.cwd ? ` · ${info.cwd}` : "";
-        contextBar.title = `${info.grant.alias}（${info.grant.online ? "在线" : "离线"}）${cwdSuffix}${info.locked ? " · 已锁定" : ""}`;
-      }
-    }
-  }
-
-  #syncComposerOptionsControl(
-    state: SessionSnapshotState,
-    effectiveConversationId: number | null,
-    isLoadingConversation: boolean,
-    thinkingLevels: readonly ThinkingLevel[],
-    activeThinkingLevel: ThinkingLevel,
-    thinkingDisabled: boolean,
-  ) {
-    const btn = this.#composerOptionsBtn;
+    const btn = this.#envTrigger;
     if (!btn) return;
-
-    const envInfo = this.#getConversationEnvStatus(state, effectiveConversationId);
-    const hasThinking =
-      thinkingLevels.length > 0 && !(thinkingLevels.length === 1 && thinkingLevels[0] === "off");
-    const hasEnv = envInfo.grants.length > 0 || envInfo.grantId !== null;
-    const shouldShow = hasThinking || hasEnv;
-
-    btn.hidden = !shouldShow;
-    btn.disabled = isLoadingConversation || (!hasEnv && thinkingDisabled);
-
-    if (!shouldShow) {
-      if (this.#composerOptionsPopover?.matches(":popover-open")) {
-        this.#composerOptionsPopover.hidePopover();
-      }
-      return;
+    btn.disabled = isLoadingConversation;
+    const name = info.grant?.alias ?? (info.revoked ? "环境已撤销" : "无环境");
+    const dot = btn.querySelector<HTMLElement>("[data-env-context-dot]");
+    if (dot) {
+      if (info.grant) dot.dataset.status = info.grant.online ? "online" : "offline";
+      else dot.dataset.status = info.revoked ? "revoked" : "none";
     }
-
-    const summaryParts: string[] = [];
-    if (hasThinking) {
-      summaryParts.push(`思考：${activeThinkingLevel}`);
+    const label = btn.querySelector("[data-env-context-label]");
+    if (label && label.textContent !== name) label.textContent = name;
+    const cwd = btn.querySelector<HTMLElement>("[data-env-context-cwd]");
+    if (cwd) {
+      cwd.hidden = !info.grant || !info.cwd;
+      if (cwd.textContent !== info.cwd) cwd.textContent = info.cwd;
     }
-    if (hasEnv) {
-      if (envInfo.revoked) {
-        summaryParts.push("环境已撤销");
-      } else if (envInfo.grant) {
-        summaryParts.push(`环境：${envInfo.grant.alias}`);
-      } else {
-        summaryParts.push("无环境");
-      }
+    const parts = [`执行环境：${name}`];
+    if (info.grant) {
+      parts.push(info.grant.online ? "在线" : "离线");
+      if (info.cwd) parts.push(info.cwd);
     }
-    const labelText =
-      summaryParts.length > 0 ? `对话参数（${summaryParts.join(" · ")}）` : "对话参数";
-    btn.setAttribute("aria-label", labelText);
-    btn.title = labelText;
+    if (info.locked) parts.push("已锁定");
+    btn.title = parts.join(" · ");
+    btn.ariaLabel = btn.title;
 
-    if (this.#composerOptionsPopover?.matches(":popover-open")) {
-      this.#renderComposerOptionsEnv();
+    const popover = this.#envPopover;
+    if (popover?.matches(":popover-open")) {
+      if (isLoadingConversation) popover.hidePopover();
+      else this.#renderEnvPopover();
     }
   }
 
-  #renderComposerOptionsEnv() {
+  #renderEnvPopover() {
     if (!this.#session) return;
     const state = this.#session.state;
     const effectiveConversationId = state.pendingConversationId ?? state.activeConversationId;
     const info = this.#getConversationEnvStatus(state, effectiveConversationId);
-    const hasEnv = info.grants.length > 0 || info.grantId !== null;
-
-    const envSection = this.#optionsEnvSection;
-    if (envSection) {
-      envSection.hidden = !hasEnv;
-    }
-    if (!hasEnv) return;
 
     const titleEl = this.#optionsEnvTitle;
     const hintEl = this.#optionsEnvHint;
@@ -3646,9 +3546,6 @@ class ProjectChat extends HTMLElement {
       this.#draftEnvGrantId = grantId;
       this.#draftEnvCwd = undefined;
       this.#renderSession();
-      if (this.#composerOptionsPopover?.matches(":popover-open")) {
-        this.#renderComposerOptionsEnv();
-      }
       return;
     }
     this.#session.setConversationEnv(grantId, null);
