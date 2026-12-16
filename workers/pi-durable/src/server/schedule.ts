@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
-import type { AssistantMessage, ToolCall } from "@earendil-works/pi-ai";
+import type { ToolCall } from "@earendil-works/pi-ai";
 import {
   type CodemodeDeclaredTool,
   type CodemodeHostCall,
@@ -10,25 +10,17 @@ import {
   toCodemodeIdentifier,
 } from "@earendil-works/pi-codemode/portable";
 import {
-  AgentDoc,
   defineDoc,
   defineEntry,
   defineExtension,
   defineSignal,
   defineTask,
   defineTool,
-  GenerationTask,
-  hook,
-  hookTask,
-  LiveDoc,
   NestedCallDoc,
-  SubmissionSettled,
   ToolTask,
   type Agent,
-  type AgentState,
   type ConversationHandle,
   type ConversationId,
-  type EntryId,
   type Extension,
   type JsonObject,
   type NestedToolExecutionResult,
@@ -53,12 +45,8 @@ import {
 import { withToolPrompt } from "./system-prompt.ts";
 
 export const SCHEDULE_TOOL_NAME = "schedule";
-export const WORKFLOW_TOOL_NAME = "workflow";
 export const SCHEDULE_TASK_NAME = "app.schedule.runner";
-export const SCHEDULE_ANCHOR_TASK_NAME = "app.schedule.anchor";
 export const SCHEDULE_RUNTIME_EXTENSION_NAME = "app:schedule-runtime";
-export const SCHEDULE_WORKFLOW_EXTENSION_NAME = "app:schedule-workflow";
-export const SCHEDULE_BUILTIN_EXTENSION_NAME = "builtin:schedule";
 
 export const MIN_SCHEDULE_INTERVAL_MS = 60 * 60_000;
 export const MAX_ACTIVE_SCHEDULES_PER_CONVERSATION = 10;
@@ -70,17 +58,17 @@ const MAX_SCRIPT_CHARS = 32_000;
 const MAX_PROMPT_CHARS = 16_000;
 const MAX_WAKE_DATA_CHARS = 12_000;
 const MAX_REPORT_CHARS = 16_000;
-const ANCHOR_WAIT_DELAY_MS = 500;
 const CODEMODE_INTERNAL_PREFIX = "pi.codemode.";
 
 export type ScheduleStatus = "active" | "paused" | "tripped" | "completed";
 export type ScheduleMode = "once" | "interval";
+export type ScheduleDelivery = "wake" | "notify";
 export type ScheduleExposure = "direct" | "codemode";
 
 export type ScheduleLogEntry = {
   at: number;
   durationMs: number;
-  outcome: "wake" | "sleep" | "stop" | "error";
+  outcome: "wake" | "notify" | "sleep" | "stop" | "error";
   summary?: string;
   runSeq?: number;
 };
@@ -88,18 +76,16 @@ export type ScheduleLogEntry = {
 export type ScheduleRecord = {
   id: string;
   name: string;
-  prompt: string;
+  prompt?: string;
+  delivery?: ScheduleDelivery;
   mode: ScheduleMode;
   intervalMs?: number;
   pauseOnTrigger: boolean;
   script?: string;
   store: Record<string, JsonValue>;
   status: ScheduleStatus;
-  running?: boolean;
   taskId?: TaskId;
   wakeKey?: string;
-  anchorEntryId?: EntryId;
-  branchConversationId?: ConversationId;
   createdAt: number;
   updatedAt: number;
   nextRunAt?: number;
@@ -119,28 +105,13 @@ export type ScheduleDocState = {
   schedules: Record<string, ScheduleRecord>;
 };
 
-export type ScheduleExecutionState = {
-  ownerConversationId?: ConversationId;
-  scheduleId?: string;
-  scheduleName?: string;
-  currentRunSeq?: number;
-  reportedRunSeq?: number;
-};
-
-export interface ScheduleBranchCreatedInfo {
-  readonly branchConversationId: ConversationId;
-  readonly ownerConversationId: ConversationId;
-  readonly scheduleId: string;
-  readonly scheduleName: string;
-}
-
 export const ScheduleReportEntry = defineEntry<ScheduleReportEntryData>(SCHEDULE_REPORT_ENTRY_KIND);
 export const ScheduleTriggerEntry = defineEntry<ScheduleTriggerEntryData>(
   SCHEDULE_TRIGGER_ENTRY_KIND,
 );
 
 /**
- * Parent-conversation durable schedule registry.
+ * Conversation durable schedule registry.
  * `fork: "initial"` ensures forked conversations do not inherit active background alarms.
  */
 export const ScheduleDoc = defineDoc<ScheduleDocState>({
@@ -153,20 +124,6 @@ export const ScheduleDoc = defineDoc<ScheduleDocState>({
   checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 32,
 });
 
-/**
- * Child-branch execution link back to the owning conversation & schedule.
- * `fork: "initial"` ensures manual forks of a workflow branch do not impersonate the live worker.
- */
-export const ScheduleExecutionDoc = defineDoc<ScheduleExecutionState>({
-  kind: "app.schedule-execution",
-  version: 1,
-  scope: "conversation",
-  history: "latest",
-  fork: "initial",
-  initial: () => ({}),
-  checkpointWhen: () => true,
-});
-
 const ScheduleControlSignal = defineSignal({
   name: "app.schedule.control",
   version: 1,
@@ -175,18 +132,6 @@ const ScheduleControlSignal = defineSignal({
     at: int(),
   }),
 });
-
-type ScheduleAnchorInput = {
-  anchorEntryId: EntryId;
-};
-
-type ScheduleAnchorCheckpoint = {
-  phase: "commit";
-};
-
-type ScheduleAnchorResult = {
-  anchored: number;
-};
 
 type ScheduleRunnerInput = {
   scheduleId: string;
@@ -201,22 +146,6 @@ type ScheduleRunnerCheckpoint =
       phase: "run";
       seq: number;
       runSeq: number;
-    }
-  | {
-      phase: "dispatch";
-      seq: number;
-      runSeq: number;
-      triggeredAt: number;
-      wakeMessage?: string;
-      wakeData?: JsonValue;
-    }
-  | {
-      phase: "await_run";
-      seq: number;
-      runSeq: number;
-      branchConversationId: ConversationId;
-      submissionId: SubmissionId;
-      notifyKey: string;
     };
 
 type ScheduleRunnerResult = {
@@ -225,6 +154,10 @@ type ScheduleRunnerResult = {
 
 function callersForExposure(exposure: ScheduleExposure): readonly ("model" | "tools")[] {
   return exposure === "direct" ? ["model", "tools"] : ["tools"];
+}
+
+function resolveDelivery(value: ScheduleDelivery | undefined): ScheduleDelivery {
+  return value === "notify" ? "notify" : "wake";
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -339,7 +272,6 @@ function collectWatchdogTools(agent: Agent): {
     if (
       tool.name === CODEMODE_TOOL_NAME ||
       tool.name === SCHEDULE_TOOL_NAME ||
-      tool.name === WORKFLOW_TOOL_NAME ||
       tool.name.startsWith(CODEMODE_INTERNAL_PREFIX)
     ) {
       continue;
@@ -355,39 +287,6 @@ function collectWatchdogTools(agent: Agent): {
   return { declared, byName };
 }
 
-function patchChildAgentExtensions(agentDoc: AgentState): void {
-  const current = agentDoc.extensions;
-  if (current === undefined) {
-    agentDoc.extensions = {
-      add: [SCHEDULE_WORKFLOW_EXTENSION_NAME],
-      remove: [SCHEDULE_BUILTIN_EXTENSION_NAME],
-    };
-    return;
-  }
-  if (Array.isArray(current)) {
-    const next = current.filter((name) => name !== SCHEDULE_BUILTIN_EXTENSION_NAME);
-    if (!next.includes(SCHEDULE_WORKFLOW_EXTENSION_NAME)) {
-      next.push(SCHEDULE_WORKFLOW_EXTENSION_NAME);
-    }
-    agentDoc.extensions = next;
-    return;
-  }
-  const nextAdd = (current.add ?? []).filter((name) => name !== SCHEDULE_BUILTIN_EXTENSION_NAME);
-  if (!nextAdd.includes(SCHEDULE_WORKFLOW_EXTENSION_NAME)) {
-    nextAdd.push(SCHEDULE_WORKFLOW_EXTENSION_NAME);
-  }
-  const nextRemove = (current.remove ?? []).filter(
-    (name) => name !== SCHEDULE_WORKFLOW_EXTENSION_NAME,
-  );
-  if (!nextRemove.includes(SCHEDULE_BUILTIN_EXTENSION_NAME)) {
-    nextRemove.push(SCHEDULE_BUILTIN_EXTENSION_NAME);
-  }
-  agentDoc.extensions = {
-    add: nextAdd,
-    remove: nextRemove,
-  };
-}
-
 type WatchdogDecision =
   | {
       readonly kind: "sleep";
@@ -395,11 +294,14 @@ type WatchdogDecision =
       readonly nextDelayMs?: number;
     }
   | {
-      readonly kind: "wake";
+      readonly kind: "fire";
+      readonly delivery?: ScheduleDelivery;
       readonly message?: string;
       readonly data?: JsonValue;
+      readonly level?: ScheduleReportLevel;
       readonly nextDelayMs?: number;
       readonly pause?: boolean;
+      readonly stop?: boolean;
     }
   | {
       readonly kind: "stop";
@@ -419,63 +321,115 @@ interface WatchdogExecutionOutcome {
   readonly durationMs: number;
 }
 
+function parseDeliveryHint(value: unknown): ScheduleDelivery | undefined {
+  if (value === "wake") return "wake";
+  if (value === "notify" || value === "context" || value === "report") return "notify";
+  return undefined;
+}
+
 function parseWatchdogDecision(value: unknown): WatchdogDecision {
   if (value === undefined || value === null || value === false) {
     return { kind: "sleep" };
   }
   if (value === true) {
-    return { kind: "wake" };
+    return { kind: "fire" };
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
-    return trimmed.length === 0 ? { kind: "sleep" } : { kind: "wake", message: trimmed };
+    return trimmed.length === 0 ? { kind: "sleep" } : { kind: "fire", message: trimmed };
   }
   if (typeof value === "object" && !Array.isArray(value)) {
     const objVal = value as Record<string, unknown>;
-    if (objVal.stop === true) {
-      const reason =
-        typeof objVal.reason === "string" && objVal.reason.trim().length > 0
-          ? objVal.reason.trim()
-          : undefined;
-      return { kind: "stop", ...(reason === undefined ? {} : { reason }) };
-    }
-
     const rawNextDelay = objVal.nextDelayMs;
     const nextDelayMs =
       typeof rawNextDelay === "number" && Number.isFinite(rawNextDelay) && rawNextDelay > 0
         ? Math.max(MIN_SCHEDULE_INTERVAL_MS, Math.floor(rawNextDelay))
         : undefined;
-
-    const wake = Boolean(objVal.wake);
-    if (!wake) {
-      const summary =
-        typeof objVal.summary === "string" && objVal.summary.trim().length > 0
-          ? objVal.summary.trim()
-          : typeof objVal.reason === "string" && objVal.reason.trim().length > 0
-            ? objVal.reason.trim()
-            : undefined;
-      return {
-        kind: "sleep",
-        ...(summary === undefined ? {} : { summary }),
-        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
-      };
-    }
-
-    const message =
+    const pause = objVal.pause === true ? true : undefined;
+    const stop = objVal.stop === true ? true : undefined;
+    const level: ScheduleReportLevel | undefined =
+      objVal.level === "error" ? "error" : objVal.level === "info" ? "info" : undefined;
+    const data = objVal.data === undefined ? undefined : toJsonValueSafe(objVal.data);
+    const baseMessage =
       typeof objVal.message === "string" && objVal.message.trim().length > 0
         ? objVal.message.trim()
         : undefined;
-    const data = objVal.data === undefined ? undefined : toJsonValueSafe(objVal.data);
-    const pause = objVal.pause === true ? true : undefined;
+
+    const notifyRaw = objVal.notify !== undefined ? objVal.notify : objVal.report;
+    const notifyText =
+      typeof notifyRaw === "string" && notifyRaw.trim().length > 0 ? notifyRaw.trim() : undefined;
+    if (notifyText !== undefined || notifyRaw === true) {
+      const message = notifyText ?? baseMessage;
+      return {
+        kind: "fire",
+        delivery: "notify",
+        ...(message === undefined ? {} : { message }),
+        ...(data === undefined ? {} : { data }),
+        ...(level === undefined ? {} : { level }),
+        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
+        ...(pause === undefined ? {} : { pause }),
+        ...(stop === undefined ? {} : { stop }),
+      };
+    }
+
+    const wakeText =
+      typeof objVal.wake === "string" && objVal.wake.trim().length > 0
+        ? objVal.wake.trim()
+        : undefined;
+    if (wakeText !== undefined || objVal.wake === true) {
+      const message = wakeText ?? baseMessage;
+      return {
+        kind: "fire",
+        delivery: "wake",
+        ...(message === undefined ? {} : { message }),
+        ...(data === undefined ? {} : { data }),
+        ...(level === undefined ? {} : { level }),
+        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
+        ...(pause === undefined ? {} : { pause }),
+        ...(stop === undefined ? {} : { stop }),
+      };
+    }
+
+    const deliveryHint = parseDeliveryHint(objVal.delivery);
+    if (
+      objVal.trigger === true ||
+      (deliveryHint !== undefined && objVal.trigger !== false && objVal.wake !== false)
+    ) {
+      return {
+        kind: "fire",
+        ...(deliveryHint === undefined ? {} : { delivery: deliveryHint }),
+        ...(baseMessage === undefined ? {} : { message: baseMessage }),
+        ...(data === undefined ? {} : { data }),
+        ...(level === undefined ? {} : { level }),
+        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
+        ...(pause === undefined ? {} : { pause }),
+        ...(stop === undefined ? {} : { stop }),
+      };
+    }
+
+    if (stop === true) {
+      const reason =
+        typeof objVal.reason === "string" && objVal.reason.trim().length > 0
+          ? objVal.reason.trim()
+          : typeof objVal.summary === "string" && objVal.summary.trim().length > 0
+            ? objVal.summary.trim()
+            : undefined;
+      return { kind: "stop", ...(reason === undefined ? {} : { reason }) };
+    }
+
+    const summary =
+      typeof objVal.summary === "string" && objVal.summary.trim().length > 0
+        ? objVal.summary.trim()
+        : typeof objVal.reason === "string" && objVal.reason.trim().length > 0
+          ? objVal.reason.trim()
+          : undefined;
     return {
-      kind: "wake",
-      ...(message === undefined ? {} : { message }),
-      ...(data === undefined ? {} : { data }),
+      kind: "sleep",
+      ...(summary === undefined ? {} : { summary }),
       ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
-      ...(pause === undefined ? {} : { pause }),
     };
   }
-  return { kind: "wake", data: toJsonValueSafe(value) };
+  return { kind: "fire", data: toJsonValueSafe(value) };
 }
 
 function summarizeWatchdogOutput(result: CodemodeResult): string | undefined {
@@ -491,6 +445,7 @@ interface WatchdogScheduleInfo {
   readonly id: string;
   readonly name: string;
   readonly mode: ScheduleMode;
+  readonly delivery: ScheduleDelivery;
   readonly intervalMs?: number;
   readonly checkCount: number;
   readonly triggerCount: number;
@@ -622,7 +577,7 @@ async function runWatchdogScript(options: {
       setEntries[k] = toJsonValueSafe(v);
     }
 
-    // Also allow returning `{ state: { ... } }` as a convenience shorthand for persisting keys.
+    // Allow returning `{ state: { ... } }` as a convenience shorthand for persisting keys.
     if (
       typeof result.value === "object" &&
       result.value !== null &&
@@ -734,12 +689,17 @@ function formatTriggerPrompt(options: {
   readonly data?: JsonValue;
 }): string {
   const lines: string[] = [
-    `[Scheduled Run #${options.runSeq} · ${options.record.name}]`,
-    "",
-    options.record.prompt,
+    `[Scheduled Trigger #${options.runSeq} · ${options.record.name} (id: ${options.record.id})]`,
   ];
-  if (options.message !== undefined && options.message.length > 0) {
-    lines.push("", `Watchdog message:\n${options.message}`);
+  const prompt = options.record.prompt?.trim();
+  const hasPrompt = prompt !== undefined && prompt.length > 0;
+  const hasMessage = options.message !== undefined && options.message.length > 0;
+
+  if (hasPrompt) {
+    lines.push("", prompt);
+  }
+  if (hasMessage) {
+    lines.push("", hasPrompt ? `Watchdog message:\n${options.message}` : options.message);
   }
   if (options.data !== undefined) {
     const serialized = JSON.stringify(options.data, null, 2);
@@ -750,10 +710,38 @@ function formatTriggerPrompt(options: {
       );
     }
   }
+  if (!hasPrompt && !hasMessage && options.data === undefined) {
+    lines.push("", "Scheduled watchdog triggered.");
+  }
   return lines.join("\n");
 }
 
-function formatReportModelText(options: {
+function formatNotificationText(options: {
+  readonly record: ScheduleRecord;
+  readonly message?: string;
+  readonly data?: JsonValue;
+}): string {
+  const parts: string[] = [];
+  const primary =
+    options.message !== undefined && options.message.length > 0
+      ? options.message
+      : options.record.prompt?.trim();
+  if (primary !== undefined && primary.length > 0) {
+    parts.push(primary);
+  }
+  if (options.data !== undefined) {
+    const serialized = JSON.stringify(options.data, null, 2);
+    if (serialized !== undefined) {
+      parts.push(`\`\`\`json\n${truncateText(serialized, MAX_WAKE_DATA_CHARS)}\n\`\`\``);
+    }
+  }
+  if (parts.length === 0) {
+    return options.record.name;
+  }
+  return parts.join("\n\n");
+}
+
+function formatNotificationModelText(options: {
   readonly scheduleId: string;
   readonly scheduleName: string;
   readonly level: ScheduleReportLevel;
@@ -762,18 +750,17 @@ function formatReportModelText(options: {
 }): string {
   const statusAttr = options.level === "error" ? ' status="error"' : "";
   const iso = new Date(options.at).toISOString();
-  return `<background_task_report task=${JSON.stringify(options.scheduleName)} id=${JSON.stringify(options.scheduleId)} time=${JSON.stringify(iso)}${statusAttr}>\n${options.message}\n</background_task_report>`;
+  return `<scheduled_notification task=${JSON.stringify(options.scheduleName)} id=${JSON.stringify(options.scheduleId)} time=${JSON.stringify(iso)}${statusAttr}>\n${options.message}\n</scheduled_notification>`;
 }
 
-async function admitScheduleReport(
-  parentConv: ConversationHandle,
+async function admitScheduleNotification(
+  conv: ConversationHandle,
   tx: Tx,
   options: {
     readonly scheduleId: string;
     readonly scheduleName: string;
     readonly level: ScheduleReportLevel;
     readonly message: string;
-    readonly branchConversationId?: ConversationId;
     readonly runSeq?: number;
     readonly at: number;
     readonly requestId: string;
@@ -785,21 +772,17 @@ async function admitScheduleReport(
     scheduleName: options.scheduleName,
     level: options.level,
     message: trimmed,
-    ...(options.branchConversationId === undefined
-      ? {}
-      : { branchConversationId: Number(options.branchConversationId) }),
     ...(options.runSeq === undefined ? {} : { runSeq: options.runSeq }),
     at: options.at,
   };
-  const modelText = formatReportModelText({
+  const modelText = formatNotificationModelText({
     scheduleId: options.scheduleId,
     scheduleName: options.scheduleName,
     level: options.level,
     message: trimmed,
     at: options.at,
   });
-
-  return parentConv.admit(tx, {
+  return conv.admit(tx, {
     type: "write",
     requestId: options.requestId,
     entry: {
@@ -816,57 +799,60 @@ async function admitScheduleReport(
   });
 }
 
-function extractAssistantText(message: AssistantMessage): string | undefined {
-  const text = message.content
-    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-    .join("\n")
-    .trim();
-  return text.length > 0 ? text : undefined;
-}
-
-function createScheduleAnchorTask() {
-  return defineTask<ScheduleAnchorInput, ScheduleAnchorCheckpoint, ScheduleAnchorResult, object>({
-    name: SCHEDULE_ANCHOR_TASK_NAME,
-    version: 1,
-    initial: () => ({ phase: "commit" }),
-    phases: {
-      commit: async (task, runtime, context) => {
-        await runtime.commit(async (tx) => {
-          const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-          let anchored = 0;
-          for (const rec of Object.values(doc.schedules)) {
-            if (rec.anchorEntryId === undefined) {
-              rec.anchorEntryId = task.input.anchorEntryId;
-              anchored += 1;
-            }
-          }
-          return {
-            status: "terminal",
-            outcome: { status: "completed", result: { anchored } },
-          };
-        }, context);
-      },
-    },
-    abort: async (_task, runtime, context) => {
-      await runtime.commit(
-        () => ({
-          status: "terminal",
-          outcome: { status: "completed", result: { anchored: 0 } },
-        }),
-        context,
-      );
+async function admitScheduleWake(
+  conv: ConversationHandle,
+  tx: Tx,
+  options: {
+    readonly record: ScheduleRecord;
+    readonly runSeq: number;
+    readonly message?: string;
+    readonly data?: JsonValue;
+    readonly at: number;
+    readonly requestId: string;
+  },
+): Promise<SubmissionId> {
+  const wakeText = formatTriggerPrompt({
+    record: options.record,
+    runSeq: options.runSeq,
+    ...(options.message === undefined ? {} : { message: options.message }),
+    ...(options.data === undefined ? {} : { data: options.data }),
+  });
+  const triggerData: ScheduleTriggerEntryData = {
+    scheduleId: options.record.id,
+    scheduleName: options.record.name,
+    runSeq: options.runSeq,
+    at: options.at,
+  };
+  return conv.admit(tx, {
+    type: "input",
+    content: [{ type: "text", text: wakeText }],
+    whenBusy: "followUp",
+    requestId: options.requestId,
+    entry: {
+      kind: SCHEDULE_TRIGGER_ENTRY_KIND,
+      data: copyJson(triggerData as unknown as JsonObject, { omitUndefinedProperties: true }),
     },
   });
 }
 
-function createScheduleRunnerTask(
-  sandbox: CodemodeSandboxBase,
-  onBranchCreated?: (info: ScheduleBranchCreatedInfo) => void,
-) {
+function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
   return defineTask<ScheduleRunnerInput, ScheduleRunnerCheckpoint, ScheduleRunnerResult, object>({
     name: SCHEDULE_TASK_NAME,
-    version: 2,
+    version: 3,
     initial: () => ({ phase: "sleep", seq: 0 }),
+    migrate: (input, checkpoint) => {
+      const rawInput = (typeof input === "object" && input !== null ? input : {}) as {
+        scheduleId?: unknown;
+      };
+      const rawCp = (typeof checkpoint === "object" && checkpoint !== null ? checkpoint : {}) as {
+        seq?: unknown;
+      };
+      const seq = typeof rawCp.seq === "number" && Number.isFinite(rawCp.seq) ? rawCp.seq : 0;
+      return {
+        input: { scheduleId: typeof rawInput.scheduleId === "string" ? rawInput.scheduleId : "" },
+        checkpoint: { phase: "sleep", seq },
+      };
+    },
     phases: {
       sleep: async (
         task: RunningTask<
@@ -890,12 +876,6 @@ function createScheduleRunnerTask(
         }
 
         if (signalAction === "stop") {
-          const snapshot = await runtime.snapshot(ScheduleDoc, runtime.conversationId, context);
-          const branchId = snapshot?.schedules[scheduleId]?.branchConversationId;
-          if (branchId !== undefined) {
-            const branchConv = await runtime.conversation(branchId, context);
-            await branchConv?.abort(context).catch(() => undefined);
-          }
           await runtime.commit(async (tx) => {
             const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
             const rec = doc.schedules[scheduleId];
@@ -927,7 +907,6 @@ function createScheduleRunnerTask(
             };
           }
           rec.taskId = runtime.taskId;
-          delete rec.running;
 
           const now = runtime.now();
           if (rec.status === "completed") {
@@ -964,7 +943,6 @@ function createScheduleRunnerTask(
           const dueAt = rec.nextRunAt ?? now;
           if (signalAction === "run_now" || dueAt <= now) {
             delete rec.wakeKey;
-            // The branch and its submission IDs outlive individual runner tasks.
             const runSeq = (rec.lastRunSeq ?? rec.checkCount) + 1;
             rec.lastRunSeq = runSeq;
             return {
@@ -1039,6 +1017,7 @@ function createScheduleRunnerTask(
                 id: recSnapshot.id,
                 name: recSnapshot.name,
                 mode: recSnapshot.mode,
+                delivery: resolveDelivery(recSnapshot.delivery),
                 ...(recSnapshot.intervalMs === undefined
                   ? {}
                   : { intervalMs: recSnapshot.intervalMs }),
@@ -1081,7 +1060,7 @@ function createScheduleRunnerTask(
           }
         }
 
-        const parentConv = await runtime.conversation(runtime.conversationId, context);
+        const conv = await runtime.conversation(runtime.conversationId, context);
 
         await runtime.commit(async (tx) => {
           const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
@@ -1122,8 +1101,8 @@ function createScheduleRunnerTask(
               if (shouldTrip) {
                 rec.status = "tripped";
                 delete rec.nextRunAt;
-                if (parentConv !== undefined) {
-                  await admitScheduleReport(parentConv, tx, {
+                if (conv !== undefined) {
+                  await admitScheduleNotification(conv, tx, {
                     scheduleId: rec.id,
                     scheduleName: rec.name,
                     level: "error",
@@ -1132,9 +1111,6 @@ function createScheduleRunnerTask(
                       "",
                       `错误信息：${errorText}`,
                     ].join("\n"),
-                    ...(rec.branchConversationId === undefined
-                      ? {}
-                      : { branchConversationId: rec.branchConversationId }),
                     runSeq,
                     at: finishedAt,
                     requestId: `schedule-err:${scheduleId}:${runSeq}`,
@@ -1219,389 +1195,90 @@ function createScheduleRunnerTask(
             }
           }
 
-          // Wake AI in isolated background branch (transition to dispatch phase).
-          const wakeDecision =
-            watchdogOutcome?.decision?.kind === "wake" ? watchdogOutcome.decision : undefined;
-          rec.running = true;
+          // Fire: either insert passive notification into context or wake the LLM in this conversation.
+          const fireDecision =
+            watchdogOutcome?.decision?.kind === "fire" ? watchdogOutcome.decision : undefined;
+          const delivery: ScheduleDelivery =
+            fireDecision?.delivery ?? resolveDelivery(rec.delivery);
+
           rec.triggerCount += 1;
           rec.lastTriggerAt = finishedAt;
-          const logSummary = wakeDecision?.message ?? watchdogOutcome?.outputPreview;
+          const logSummary = fireDecision?.message ?? watchdogOutcome?.outputPreview ?? rec.prompt;
           appendLog(rec, {
             at: finishedAt,
             durationMs: watchdogOutcome?.durationMs ?? 0,
-            outcome: "wake",
+            outcome: delivery === "notify" ? "notify" : "wake",
             ...(logSummary === undefined
               ? {}
               : { summary: truncateText(logSummary, MAX_LOG_SUMMARY_CHARS) }),
             runSeq,
           });
 
+          if (conv !== undefined) {
+            if (delivery === "notify") {
+              const message = formatNotificationText({
+                record: rec,
+                ...(fireDecision?.message === undefined ? {} : { message: fireDecision.message }),
+                ...(fireDecision?.data === undefined ? {} : { data: fireDecision.data }),
+              });
+              await admitScheduleNotification(conv, tx, {
+                scheduleId: rec.id,
+                scheduleName: rec.name,
+                level: fireDecision?.level ?? "info",
+                message,
+                runSeq,
+                at: finishedAt,
+                requestId: `schedule-notify:${scheduleId}:${runSeq}`,
+              });
+            } else {
+              await admitScheduleWake(conv, tx, {
+                record: rec,
+                runSeq,
+                ...(fireDecision?.message === undefined ? {} : { message: fireDecision.message }),
+                ...(fireDecision?.data === undefined ? {} : { data: fireDecision.data }),
+                at: finishedAt,
+                requestId: `schedule-wake:${scheduleId}:${runSeq}`,
+              });
+            }
+          }
+
           const reachedMaxTriggers =
             rec.maxTriggers !== undefined && rec.triggerCount >= rec.maxTriggers;
-          if (rec.mode === "once" || reachedMaxTriggers) {
+          if (rec.mode === "once" || reachedMaxTriggers || fireDecision?.stop === true) {
             rec.status = "completed";
             delete rec.nextRunAt;
-          } else if (rec.pauseOnTrigger || wakeDecision?.pause === true) {
+            delete rec.wakeKey;
+            delete rec.taskId;
+            return {
+              status: "terminal",
+              outcome: { status: "completed", result: { reason: "completed" } },
+            };
+          }
+
+          if (rec.pauseOnTrigger || fireDecision?.pause === true) {
             rec.status = "paused";
             delete rec.nextRunAt;
           } else {
             const nextDelay = Math.max(
               MIN_SCHEDULE_INTERVAL_MS,
-              wakeDecision?.nextDelayMs ?? rec.intervalMs ?? MIN_SCHEDULE_INTERVAL_MS,
+              fireDecision?.nextDelayMs ?? rec.intervalMs ?? MIN_SCHEDULE_INTERVAL_MS,
             );
             rec.nextRunAt = finishedAt + nextDelay;
           }
 
           return {
             status: "running",
-            checkpoint: {
-              phase: "dispatch",
-              seq: seq + 1,
-              runSeq,
-              triggeredAt: finishedAt,
-              ...(wakeDecision?.message === undefined ? {} : { wakeMessage: wakeDecision.message }),
-              ...(wakeDecision?.data === undefined ? {} : { wakeData: wakeDecision.data }),
-            },
-          };
-        }, context);
-      },
-
-      dispatch: async (
-        task: RunningTask<
-          ScheduleRunnerInput,
-          Extract<ScheduleRunnerCheckpoint, { phase: "dispatch" }>,
-          ScheduleRunnerResult
-        >,
-        runtime,
-        context,
-      ) => {
-        const { scheduleId } = task.input;
-        const { seq, runSeq, triggeredAt, wakeMessage, wakeData } = task.state.checkpoint;
-
-        let snapshot = await runtime.snapshot(ScheduleDoc, runtime.conversationId, context);
-        let recSnapshot = snapshot?.schedules[scheduleId];
-        if (recSnapshot === undefined) {
-          await runtime.commit(
-            () => ({
-              status: "terminal",
-              outcome: { status: "completed", result: { reason: "deleted" } },
-            }),
-            context,
-          );
-          return;
-        }
-
-        // Step 1: Lazily fork the dedicated persistent branch conversation on first AI wake.
-        if (recSnapshot.branchConversationId === undefined) {
-          let createdBranchInfo: ScheduleBranchCreatedInfo | undefined;
-          let waitForAnchor = false;
-
-          await runtime.commit(async (tx) => {
-            const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-            const rec = doc.schedules[scheduleId];
-            if (rec === undefined) {
-              return {
-                status: "terminal",
-                outcome: { status: "completed", result: { reason: "deleted" } },
-              };
-            }
-            if (rec.branchConversationId !== undefined) {
-              return undefined;
-            }
-
-            let anchor = rec.anchorEntryId;
-            if (anchor === undefined) {
-              const live = await tx.doc(LiveDoc, runtime.conversationId);
-              if (live.run !== undefined) {
-                waitForAnchor = true;
-                return {
-                  status: "sleeping",
-                  checkpoint: task.state.checkpoint,
-                  until: runtime.now() + ANCHOR_WAIT_DELAY_MS,
-                };
-              }
-              anchor = await tx.latestEntryId(runtime.conversationId);
-              if (anchor !== undefined) {
-                rec.anchorEntryId = anchor;
-              }
-            }
-
-            const forked =
-              anchor !== undefined
-                ? await tx.forkConversation(runtime.conversationId, anchor, {
-                    ownership: { kind: "ownerless" },
-                  })
-                : await tx.createConversation({
-                    ownership: { kind: "ownerless" },
-                  });
-
-            const agentDoc = await tx.doc(AgentDoc, forked.id);
-            patchChildAgentExtensions(agentDoc);
-
-            const execDoc = await tx.doc(ScheduleExecutionDoc, forked.id);
-            execDoc.ownerConversationId = runtime.conversationId;
-            execDoc.scheduleId = rec.id;
-            execDoc.scheduleName = rec.name;
-            execDoc.currentRunSeq = runSeq;
-
-            rec.branchConversationId = forked.id;
-            createdBranchInfo = {
-              branchConversationId: forked.id,
-              ownerConversationId: runtime.conversationId,
-              scheduleId: rec.id,
-              scheduleName: rec.name,
-            };
-            return undefined;
-          }, context);
-
-          if (waitForAnchor) return;
-          if (createdBranchInfo !== undefined) {
-            onBranchCreated?.(createdBranchInfo);
-          }
-
-          snapshot = await runtime.snapshot(ScheduleDoc, runtime.conversationId, context);
-          recSnapshot = snapshot?.schedules[scheduleId];
-          if (recSnapshot === undefined) return;
-        }
-
-        const branchConversationId = recSnapshot.branchConversationId;
-        if (branchConversationId === undefined) {
-          await runtime.commit(
-            () => ({
-              status: "running",
-              checkpoint: { phase: "sleep", seq: seq + 1 },
-            }),
-            context,
-          );
-          return;
-        }
-
-        // Step 2: Admit the trigger input into the child branch conversation (separate commit to avoid ReadAfterWrite).
-        const branchConv = await runtime.conversation(branchConversationId, context);
-        if (branchConv === undefined) {
-          await runtime.commit(
-            () => ({
-              status: "running",
-              checkpoint: { phase: "sleep", seq: seq + 1 },
-            }),
-            context,
-          );
-          return;
-        }
-
-        await runtime.commit(async (tx) => {
-          const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-          const rec = doc.schedules[scheduleId];
-          if (rec === undefined) {
-            return {
-              status: "terminal",
-              outcome: { status: "completed", result: { reason: "deleted" } },
-            };
-          }
-
-          const notifyKey = `sub-${runSeq}`;
-          const wakeKey = `w-${seq + 1}`;
-          const wakeText = formatTriggerPrompt({
-            record: rec,
-            runSeq,
-            ...(wakeMessage === undefined ? {} : { message: wakeMessage }),
-            ...(wakeData === undefined ? {} : { data: wakeData }),
-          });
-          const triggerData: ScheduleTriggerEntryData = {
-            scheduleId: rec.id,
-            scheduleName: rec.name,
-            runSeq,
-            at: triggeredAt,
-          };
-
-          const submissionId = await branchConv.admit(tx, {
-            type: "input",
-            content: [{ type: "text", text: wakeText }],
-            whenBusy: "followUp",
-            requestId: `schedule-wake:${scheduleId}:${runSeq}`,
-            notify: { taskId: runtime.taskId, key: notifyKey },
-            entry: {
-              kind: SCHEDULE_TRIGGER_ENTRY_KIND,
-              data: copyJson(triggerData as unknown as JsonObject, {
-                omitUndefinedProperties: true,
-              }),
-            },
-          });
-
-          rec.wakeKey = wakeKey;
-          const execDoc = await tx.doc(ScheduleExecutionDoc, branchConversationId);
-          execDoc.ownerConversationId = runtime.conversationId;
-          execDoc.scheduleId = rec.id;
-          execDoc.scheduleName = rec.name;
-          execDoc.currentRunSeq = runSeq;
-
-          return {
-            status: "sleeping",
-            checkpoint: {
-              phase: "await_run",
-              seq: seq + 1,
-              runSeq,
-              branchConversationId,
-              submissionId,
-              notifyKey,
-            },
-            signals: [SubmissionSettled.key(notifyKey), ScheduleControlSignal.key(wakeKey)],
-          };
-        }, context);
-      },
-
-      await_run: async (
-        task: RunningTask<
-          ScheduleRunnerInput,
-          Extract<ScheduleRunnerCheckpoint, { phase: "await_run" }>,
-          ScheduleRunnerResult
-        >,
-        runtime,
-        context,
-      ) => {
-        const { scheduleId } = task.input;
-        const { seq, runSeq, branchConversationId, submissionId, notifyKey } =
-          task.state.checkpoint;
-        const wake = task.state.wake;
-
-        const settledSignal = await runtime.readSignal(SubmissionSettled, notifyKey, context);
-        if (settledSignal?.kind === "value") {
-          const settled = settledSignal.value;
-          const parentConv = await runtime.conversation(runtime.conversationId, context);
-
-          await runtime.commit(async (tx) => {
-            const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-            const rec = doc.schedules[scheduleId];
-            const execDoc = await tx.doc(ScheduleExecutionDoc, branchConversationId);
-            const answerEntry =
-              settled.status === "done" && settled.type === "input"
-                ? await tx.entry(settled.answer)
-                : undefined;
-
-            if (rec !== undefined && parentConv !== undefined) {
-              const now = runtime.now();
-              if (settled.status === "unanswered") {
-                if (settled.reason !== "aborted") {
-                  const detail =
-                    "detail" in settled && typeof settled.detail === "string" && settled.detail
-                      ? `\n\n详情：${settled.detail}`
-                      : "";
-                  await admitScheduleReport(parentConv, tx, {
-                    scheduleId: rec.id,
-                    scheduleName: rec.name,
-                    level: "error",
-                    message: `后台任务未能完成本次执行（${settled.reason}）。${detail}`,
-                    branchConversationId,
-                    runSeq,
-                    at: now,
-                    requestId: `schedule-run-err:${scheduleId}:${runSeq}`,
-                  });
-                }
-              } else if (settled.status === "done" && answerEntry?.kind === "pi.assistant") {
-                const firstModel = answerEntry.model?.[0];
-                if (firstModel?.role === "assistant") {
-                  const isError =
-                    firstModel.stopReason === "error" || Boolean(firstModel.errorMessage);
-                  if (isError) {
-                    const errMsg = firstModel.errorMessage?.trim() || "模型调用返回错误";
-                    await admitScheduleReport(parentConv, tx, {
-                      scheduleId: rec.id,
-                      scheduleName: rec.name,
-                      level: "error",
-                      message: `后台任务执行失败：${errMsg}`,
-                      branchConversationId,
-                      runSeq,
-                      at: now,
-                      requestId: `schedule-run-err:${scheduleId}:${runSeq}`,
-                    });
-                  } else if (rec.mode === "once" && execDoc.reportedRunSeq !== runSeq) {
-                    const fallbackText = extractAssistantText(firstModel);
-                    if (fallbackText !== undefined) {
-                      await admitScheduleReport(parentConv, tx, {
-                        scheduleId: rec.id,
-                        scheduleName: rec.name,
-                        level: "info",
-                        message: fallbackText,
-                        branchConversationId,
-                        runSeq,
-                        at: now,
-                        requestId: `schedule-once-fallback:${scheduleId}:${runSeq}`,
-                      });
-                      execDoc.reportedRunSeq = runSeq;
-                    }
-                  }
-                }
-              }
-            }
-
-            if (rec !== undefined) {
-              delete rec.running;
-              delete rec.wakeKey;
-            }
-            return {
-              status: "running",
-              checkpoint: { phase: "sleep", seq: seq + 1 },
-            };
-          }, context);
-          return;
-        }
-
-        if (wake?.reason === "signal" && wake.signal === ScheduleControlSignal.name) {
-          const control = await runtime.readSignal(ScheduleControlSignal, wake.key, context);
-          if (control?.kind === "value" && control.value.action === "stop") {
-            const branchConv = await runtime.conversation(branchConversationId, context);
-            await branchConv?.abort(context).catch(() => undefined);
-            await runtime.commit(async (tx) => {
-              const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-              const rec = doc.schedules[scheduleId];
-              if (rec !== undefined && rec.taskId === runtime.taskId) {
-                delete rec.wakeKey;
-                delete rec.taskId;
-              }
-              return {
-                status: "terminal",
-                outcome: { status: "completed", result: { reason: "stopped" } },
-              };
-            }, context);
-            return;
-          }
-        }
-
-        // Control signal woke us (e.g. update/pause) while the submission is still running; keep waiting.
-        await runtime.commit(async (tx) => {
-          const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-          const rec = doc.schedules[scheduleId];
-          const nextSeq = seq + 1;
-          const wakeKey = `w-${nextSeq}`;
-          if (rec !== undefined) rec.wakeKey = wakeKey;
-          return {
-            status: "sleeping",
-            checkpoint: {
-              phase: "await_run",
-              seq: nextSeq,
-              runSeq,
-              branchConversationId,
-              submissionId,
-              notifyKey,
-            },
-            signals: [SubmissionSettled.key(notifyKey), ScheduleControlSignal.key(wakeKey)],
+            checkpoint: { phase: "sleep", seq: seq + 1 },
           };
         }, context);
       },
     },
     abort: async (task, runtime, context) => {
       const { scheduleId } = task.input;
-      const snapshot = await runtime.snapshot(ScheduleDoc, runtime.conversationId, context);
-      const branchId = snapshot?.schedules[scheduleId]?.branchConversationId;
-      if (branchId !== undefined) {
-        const branchConv = await runtime.conversation(branchId, context);
-        await branchConv?.abort(context).catch(() => undefined);
-      }
       await runtime.commit(async (tx) => {
         const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
         const rec = doc.schedules[scheduleId];
         if (rec !== undefined && rec.taskId === runtime.taskId) {
-          delete rec.running;
           delete rec.wakeKey;
           delete rec.taskId;
         }
@@ -1616,35 +1293,14 @@ function createScheduleRunnerTask(
 
 type ScheduleRunnerTaskType = ReturnType<typeof createScheduleRunnerTask>;
 
-export function createScheduleRuntimeExtension(
-  sandbox: CodemodeSandboxBase,
-  options?: {
-    readonly onBranchCreated?: (info: ScheduleBranchCreatedInfo) => void;
-  },
-): {
+export function createScheduleRuntimeExtension(sandbox: CodemodeSandboxBase): {
   readonly extension: Extension;
   readonly runnerTask: ScheduleRunnerTaskType;
 } {
-  const runnerTask = createScheduleRunnerTask(sandbox, options?.onBranchCreated);
-  const anchorTask = createScheduleAnchorTask();
+  const runnerTask = createScheduleRunnerTask(sandbox);
   const extension = defineExtension({
     name: SCHEDULE_RUNTIME_EXTENSION_NAME,
-    tasks: [runnerTask, anchorTask],
-    hooks: [
-      hook(GenerationTask, {
-        afterRun: async (run, api, context) => {
-          const doc = await api.snapshot(ScheduleDoc, api.conversationId, context);
-          if (doc === undefined) return undefined;
-          const hasPendingAnchor = Object.values(doc.schedules).some(
-            (rec) => rec.anchorEntryId === undefined,
-          );
-          if (!hasPendingAnchor) return undefined;
-          return {
-            tasks: [hookTask(anchorTask, { anchorEntryId: run.last })],
-          };
-        },
-      }),
-    ],
+    tasks: [runnerTask],
   });
   return { extension, runnerTask };
 }
@@ -1652,29 +1308,29 @@ export function createScheduleRuntimeExtension(
 const scheduleParameters = obj(
   {
     action: oneOf(
-      ["create", "list", "update", "pause", "resume", "delete", "run_now", "send", "test"] as const,
+      ["create", "list", "update", "pause", "resume", "delete", "run_now", "test"] as const,
       {
         description:
-          "Operation to perform: create a schedule, list schedules, update/pause/resume/delete one, trigger run_now, send a message to an existing branch, or test a watchdog script.",
+          "Operation to perform: create a schedule, list schedules, update/pause/resume/delete one, trigger run_now, or test a watchdog script.",
       },
     ),
     id: opt(
       str({
         description:
-          "Schedule ID (required for update, pause, resume, delete, run_now, send; optional for test).",
-      }),
-    ),
-    message: opt(
-      str({
-        description:
-          "One-off instruction for send. Steers a busy branch or starts a turn if idle, without changing the schedule or prompt.",
+          "Schedule ID (required for update, pause, resume, delete, run_now; optional for test).",
       }),
     ),
     name: opt(str({ description: "Short human-readable name for the schedule." })),
     prompt: opt(
       str({
         description:
-          "Instructions delivered to the schedule's isolated background branch when triggered (required for create).",
+          "Message or instructions delivered to this conversation when triggered. Required when no watchdog `script` is provided; optional when `script` generates the message dynamically. Pass '' on update to clear it (when a script is set).",
+      }),
+    ),
+    delivery: opt(
+      oneOf(["wake", "notify"] as const, {
+        description:
+          "Default delivery mode when triggered: 'wake' (default) submits the trigger to this conversation and wakes the LLM to reason and reply; 'notify' inserts the message directly into the conversation timeline and future context without waking the LLM.",
       }),
     ),
     mode: opt(
@@ -1702,13 +1358,13 @@ const scheduleParameters = obj(
     pauseOnTrigger: opt(
       bool({
         description:
-          "If true, automatically pause the schedule after waking AI so it decides when to resume or update (default: false).",
+          "If true, automatically pause the schedule after triggering so it waits for an explicit resume (default: false).",
       }),
     ),
     script: opt(
       str({
         description:
-          "Optional QuickJS watchdog script (same async body syntax as codemode: `await tools.<name>(args)`, `load(key)`, `store(key, val)`, `getScheduleInfo()`). Runs cheaply before waking the background branch. Return false/null/undefined or `{ wake: false, nextDelayMs?, summary? }` to keep sleeping; return true, a non-empty string, or `{ wake: true, message?, data?, nextDelayMs?, pause? }` to wake the background agent; return `{ stop: true, reason? }` to finish. Pass '' on update to remove script.",
+          "Optional QuickJS watchdog script (same async body syntax as codemode: `await tools.<name>(args)`, `load(key)`, `store(key, val)`, `getScheduleInfo()`). Runs cheaply on each tick before delivering anything. Return false/null/undefined or `{ summary?, nextDelayMs? }` to keep sleeping; return `{ notify: '...', level?, nextDelayMs?, pause?, stop? }` to insert a passive notification into this conversation without waking the LLM; return `{ wake: true, message?, data?, nextDelayMs?, pause?, stop? }` to wake the LLM in this conversation; return `true`, a non-empty string, or `{ trigger: true, delivery?, message?, data?, nextDelayMs?, pause?, stop? }` to fire using the schedule's default `delivery`; return `{ stop: true, reason? }` to complete silently. Pass '' on update to remove script.",
       }),
     ),
     store: opt(
@@ -1726,7 +1382,7 @@ const scheduleParameters = obj(
     maxTriggers: opt(
       int({
         description:
-          "Optional maximum number of AI wake-ups before auto-completing (omit for unlimited).",
+          "Optional maximum number of triggers before auto-completing (omit for unlimited).",
       }),
     ),
     expiresAt: opt(
@@ -1756,18 +1412,15 @@ function formatScheduleSummary(record: ScheduleRecord): JsonObject {
     {
       id: record.id,
       name: record.name,
-      status: record.running && record.status === "completed" ? "finishing" : record.status,
-      running: record.running ?? false,
+      status: record.status,
       mode: record.mode,
-      prompt: record.prompt,
+      delivery: resolveDelivery(record.delivery),
+      ...(record.prompt === undefined ? {} : { prompt: record.prompt }),
       ...(record.intervalMs === undefined ? {} : { intervalMs: record.intervalMs }),
       pauseOnTrigger: record.pauseOnTrigger,
       hasScript: record.script !== undefined && record.script.length > 0,
       ...(record.script === undefined ? {} : { script: record.script }),
       store: record.store,
-      ...(record.branchConversationId === undefined
-        ? {}
-        : { branchConversationId: Number(record.branchConversationId) }),
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       ...(record.nextRunAt === undefined
@@ -1821,44 +1474,6 @@ async function runToolVerifyScript(
   });
 }
 
-async function resumeSchedule(
-  api: ToolExecutionApi,
-  context: Context,
-  runnerTask: ScheduleRunnerTaskType,
-  ownerConversationId: ConversationId,
-  scheduleId: string,
-  args: { runAt?: string | number; delayMs?: number },
-) {
-  const now = api.now();
-  const parsedRunAt = parseTimestamp(args.runAt, "runAt");
-  const summary = await api.commit(async (tx) => {
-    const doc = await tx.doc(ScheduleDoc, ownerConversationId);
-    const rec = doc.schedules[scheduleId];
-    if (rec === undefined) throw new Error(`Schedule "${scheduleId}" not found.`);
-    rec.status = "active";
-    rec.consecutiveErrors = 0;
-    delete rec.lastError;
-    rec.updatedAt = now;
-    if (parsedRunAt !== undefined) {
-      rec.nextRunAt = Math.max(now + 1_000, parsedRunAt);
-    } else if (args.delayMs !== undefined) {
-      const minDelay = rec.mode === "interval" ? MIN_SCHEDULE_INTERVAL_MS : 1_000;
-      if (args.delayMs < minDelay) {
-        throw new Error(`delayMs must be at least ${minDelay}ms.`);
-      }
-      rec.nextRunAt = now + Math.floor(args.delayMs);
-    } else {
-      rec.nextRunAt = now + (rec.intervalMs ?? MIN_SCHEDULE_INTERVAL_MS);
-    }
-    await ensureRunnerTask(tx, runnerTask, rec, "refresh", now, ownerConversationId);
-    return formatScheduleSummary(rec);
-  }, context);
-  return {
-    output: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }],
-    structuredOutput: { ok: true, action: "resume", schedule: summary },
-  };
-}
-
 async function ensureRunnerTask(
   tx: Tx,
   runnerTask: ScheduleRunnerTaskType,
@@ -1907,12 +1522,12 @@ export function createScheduleTool(options: {
     defineTool({
       name: SCHEDULE_TOOL_NAME,
       description:
-        "Manage durable background scheduled workflows for this conversation. " +
+        "Manage durable scheduled triggers and watchdog scripts for this conversation. " +
         "Supports one-shot alarms and recurring intervals (minimum 1 hour), with an optional QuickJS watchdog script " +
         "(using the same `await tools.<name>(args)`, `load(key)`, `store(key, val)`, plus `getScheduleInfo()` API as codemode) " +
-        "that checks conditions cheaply without waking the LLM unless needed. " +
-        "Each schedule runs in its own isolated persistent branch forked from this conversation at the end of the turn, " +
-        "and reports notable updates back into this conversation without interrupting or triggering a new reply here.",
+        "that checks conditions cheaply before delivering anything. " +
+        "On trigger, delivers directly into this conversation either as a passive notification inserted into the timeline/context (`delivery: 'notify'`, no LLM call) " +
+        "or by waking the LLM here to reason and reply (`delivery: 'wake'`).",
       parameters: scheduleParameters,
       structuredOutputSchema: scheduleStructuredOutputSchema,
       callers: callersForExposure(options.exposure),
@@ -1973,6 +1588,7 @@ export function createScheduleTool(options: {
                   id: existing?.id ?? "test",
                   name: args.name?.trim() || existing?.name || "test",
                   mode: existing?.mode ?? args.mode ?? "interval",
+                  delivery: args.delivery ?? resolveDelivery(existing?.delivery),
                   ...(existing?.intervalMs !== undefined
                     ? { intervalMs: existing.intervalMs }
                     : args.intervalMs !== undefined
@@ -2006,17 +1622,32 @@ export function createScheduleTool(options: {
             }
 
             case "create": {
-              const prompt = args.prompt?.trim() ?? "";
-              if (prompt.length === 0) {
-                return toolError("create", "`prompt` is required when creating a schedule.");
-              }
-              if (prompt.length > MAX_PROMPT_CHARS) {
+              const rawPrompt = args.prompt?.trim();
+              const prompt = rawPrompt && rawPrompt.length > 0 ? rawPrompt : undefined;
+              if (prompt !== undefined && prompt.length > MAX_PROMPT_CHARS) {
                 return toolError(
                   "create",
                   `prompt exceeds max length (${MAX_PROMPT_CHARS} chars).`,
                 );
               }
 
+              const rawScript = args.script?.trim();
+              const script = rawScript && rawScript.length > 0 ? rawScript : undefined;
+              if (script !== undefined && script.length > MAX_SCRIPT_CHARS) {
+                return toolError(
+                  "create",
+                  `Watchdog script exceeds max length (${MAX_SCRIPT_CHARS} chars).`,
+                );
+              }
+
+              if (prompt === undefined && script === undefined) {
+                return toolError(
+                  "create",
+                  "Provide `prompt` (for timed triggers/reminders) or `script` (for watchdog checks).",
+                );
+              }
+
+              const delivery: ScheduleDelivery = args.delivery ?? "wake";
               const mode: ScheduleMode =
                 args.mode ?? (args.intervalMs !== undefined ? "interval" : "once");
               const intervalMs =
@@ -2057,16 +1688,8 @@ export function createScheduleTool(options: {
                 );
               }
 
-              const rawScript = args.script?.trim();
-              const script = rawScript && rawScript.length > 0 ? rawScript : undefined;
-              if (script !== undefined && script.length > MAX_SCRIPT_CHARS) {
-                return toolError(
-                  "create",
-                  `Watchdog script exceeds max length (${MAX_SCRIPT_CHARS} chars).`,
-                );
-              }
               const store = normalizeStoreObject(args.store);
-              const name = args.name?.trim() || truncateText(prompt, 60);
+              const name = args.name?.trim() || (prompt ? truncateText(prompt, 60) : "定时任务");
               const scheduleId = crypto.randomUUID().slice(0, 8);
 
               const existingDoc = await api.snapshot(ScheduleDoc, api.conversationId, context);
@@ -2091,6 +1714,7 @@ export function createScheduleTool(options: {
                     id: scheduleId,
                     name,
                     mode,
+                    delivery,
                     ...(intervalMs === undefined ? {} : { intervalMs }),
                     checkCount: 0,
                     triggerCount: 0,
@@ -2125,7 +1749,8 @@ export function createScheduleTool(options: {
                 const record: ScheduleRecord = {
                   id: scheduleId,
                   name,
-                  prompt,
+                  ...(prompt === undefined ? {} : { prompt }),
+                  delivery,
                   mode,
                   ...(intervalMs === undefined ? {} : { intervalMs }),
                   pauseOnTrigger: args.pauseOnTrigger === true,
@@ -2173,14 +1798,37 @@ export function createScheduleTool(options: {
               }
 
               const nextMode: ScheduleMode = args.mode ?? existing.mode;
-              const nextPrompt = args.prompt !== undefined ? args.prompt.trim() : existing.prompt;
-              if (nextPrompt.length === 0) {
-                return toolError("update", "`prompt` cannot be empty.");
+              const nextDelivery: ScheduleDelivery =
+                args.delivery ?? resolveDelivery(existing.delivery);
+
+              let nextPrompt = existing.prompt;
+              if (args.prompt !== undefined) {
+                const trimmed = args.prompt.trim();
+                nextPrompt = trimmed.length === 0 ? undefined : trimmed;
+                if (nextPrompt !== undefined && nextPrompt.length > MAX_PROMPT_CHARS) {
+                  return toolError(
+                    "update",
+                    `prompt exceeds max length (${MAX_PROMPT_CHARS} chars).`,
+                  );
+                }
               }
-              if (nextPrompt.length > MAX_PROMPT_CHARS) {
+
+              let nextScript = existing.script;
+              if (args.script !== undefined) {
+                const trimmed = args.script.trim();
+                nextScript = trimmed.length === 0 ? undefined : trimmed;
+                if (nextScript !== undefined && nextScript.length > MAX_SCRIPT_CHARS) {
+                  return toolError(
+                    "update",
+                    `Watchdog script exceeds max length (${MAX_SCRIPT_CHARS} chars).`,
+                  );
+                }
+              }
+
+              if (nextPrompt === undefined && nextScript === undefined) {
                 return toolError(
                   "update",
-                  `prompt exceeds max length (${MAX_PROMPT_CHARS} chars).`,
+                  "A schedule must have at least one of `prompt` or `script`.",
                 );
               }
 
@@ -2195,18 +1843,6 @@ export function createScheduleTool(options: {
                   return toolError(
                     "update",
                     `intervalMs must be at least ${MIN_SCHEDULE_INTERVAL_MS}ms for interval schedules.`,
-                  );
-                }
-              }
-
-              let nextScript = existing.script;
-              if (args.script !== undefined) {
-                const trimmed = args.script.trim();
-                nextScript = trimmed.length === 0 ? undefined : trimmed;
-                if (nextScript !== undefined && nextScript.length > MAX_SCRIPT_CHARS) {
-                  return toolError(
-                    "update",
-                    `Watchdog script exceeds max length (${MAX_SCRIPT_CHARS} chars).`,
                   );
                 }
               }
@@ -2246,6 +1882,7 @@ export function createScheduleTool(options: {
                     id: existing.id,
                     name: args.name?.trim() || existing.name,
                     mode: nextMode,
+                    delivery: nextDelivery,
                     ...(nextIntervalMs === undefined ? {} : { intervalMs: nextIntervalMs }),
                     checkCount: existing.checkCount,
                     triggerCount: existing.triggerCount,
@@ -2291,12 +1928,10 @@ export function createScheduleTool(options: {
 
                 if (args.name !== undefined && args.name.trim().length > 0) {
                   rec.name = args.name.trim();
-                  if (rec.branchConversationId !== undefined) {
-                    const execDoc = await tx.doc(ScheduleExecutionDoc, rec.branchConversationId);
-                    execDoc.scheduleName = rec.name;
-                  }
                 }
-                rec.prompt = nextPrompt;
+                if (nextPrompt === undefined) delete rec.prompt;
+                else rec.prompt = nextPrompt;
+                rec.delivery = nextDelivery;
                 rec.mode = nextMode;
                 if (nextIntervalMs === undefined) delete rec.intervalMs;
                 else rec.intervalMs = nextIntervalMs;
@@ -2320,7 +1955,9 @@ export function createScheduleTool(options: {
                 }
                 if (
                   rec.status === "tripped" &&
-                  (args.script !== undefined || args.prompt !== undefined)
+                  (args.script !== undefined ||
+                    args.prompt !== undefined ||
+                    args.delivery !== undefined)
                 ) {
                   rec.status = "active";
                   rec.consecutiveErrors = 0;
@@ -2373,47 +2010,33 @@ export function createScheduleTool(options: {
 
             case "resume": {
               if (!args.id) return toolError("resume", "`id` is required for resume.");
-              return await resumeSchedule(
-                api,
-                context,
-                options.runnerTask,
-                api.conversationId,
-                args.id,
-                args,
-              );
-            }
-
-            case "send": {
-              const { id } = args;
-              const message = args.message?.trim();
-              if (!id || !message)
-                return toolError("send", "`id` and `message` are required for send.");
-
-              const doc = await api.snapshot(ScheduleDoc, api.conversationId, context);
-              const rec = doc?.schedules[id];
-              if (!rec) return toolError("send", `Schedule "${id}" not found.`);
-              const branchId = rec.branchConversationId;
-              if (branchId === undefined)
-                return toolError("send", "The schedule has not created a branch yet.");
-              const branch = await api.conversation(branchId, context);
-              if (!branch)
-                return toolError("send", "The background branch is no longer available.");
-
-              await api.commit(async (tx) => {
-                const current = await tx.doc(ScheduleDoc, api.conversationId);
-                if (current.schedules[id]?.branchConversationId !== branchId) {
-                  throw new Error("The schedule branch changed before delivery.");
+              const scheduleId = args.id;
+              const parsedRunAt = parseTimestamp(args.runAt, "runAt");
+              const summary = await api.commit(async (tx) => {
+                const doc = await tx.doc(ScheduleDoc, api.conversationId);
+                const rec = doc.schedules[scheduleId];
+                if (rec === undefined) throw new Error(`Schedule "${scheduleId}" not found.`);
+                rec.status = "active";
+                rec.consecutiveErrors = 0;
+                delete rec.lastError;
+                rec.updatedAt = now;
+                if (parsedRunAt !== undefined) {
+                  rec.nextRunAt = Math.max(now + 1_000, parsedRunAt);
+                } else if (args.delayMs !== undefined) {
+                  const minDelay = rec.mode === "interval" ? MIN_SCHEDULE_INTERVAL_MS : 1_000;
+                  if (args.delayMs < minDelay) {
+                    throw new Error(`delayMs must be at least ${minDelay}ms.`);
+                  }
+                  rec.nextRunAt = now + Math.floor(args.delayMs);
+                } else {
+                  rec.nextRunAt = now + (rec.intervalMs ?? MIN_SCHEDULE_INTERVAL_MS);
                 }
-                await branch.admit(tx, {
-                  type: "input",
-                  content: [{ type: "text", text: message }],
-                  whenBusy: "steer",
-                  requestId: `schedule-send:${api.conversationId}:${api.callId}`,
-                });
+                await ensureRunnerTask(tx, options.runnerTask, rec, "refresh", now);
+                return formatScheduleSummary(rec);
               }, context);
               return {
-                output: [{ type: "text", text: "Message submitted to the background branch." }],
-                structuredOutput: { ok: true, action: "send" },
+                output: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
+                structuredOutput: { ok: true, action: "resume", schedule: summary },
               };
             }
 
@@ -2441,12 +2064,6 @@ export function createScheduleTool(options: {
             case "delete": {
               if (!args.id) return toolError("delete", "`id` is required for delete.");
               const scheduleId = args.id;
-              const snapshot = await api.snapshot(ScheduleDoc, api.conversationId, context);
-              const branchId = snapshot?.schedules[scheduleId]?.branchConversationId;
-              if (branchId !== undefined) {
-                const branchConv = await api.conversation(branchId, context);
-                await branchConv?.abort(context).catch(() => undefined);
-              }
               await api.commit(async (tx) => {
                 const doc = await tx.doc(ScheduleDoc, api.conversationId);
                 const rec = doc.schedules[scheduleId];
@@ -2471,452 +2088,12 @@ export function createScheduleTool(options: {
     }),
     {
       snippet:
-        "Create, inspect, test, pause, resume, or delete durable background scheduled workflows for this conversation",
+        "Create, inspect, test, pause, resume, or delete scheduled triggers and watchdog scripts for this conversation",
       guidelines: [
+        "Use `delivery: 'notify'` (or return `{ notify: '...' }` from a watchdog script) for reminders and deterministic status updates that do not need LLM reasoning; use `delivery: 'wake'` (or `{ wake: true, ... }`) only when the LLM needs to reason, call tools, or reply.",
         "Use `nextDelayMs` in watchdog scripts to adapt check frequency to known event timing when appropriate.",
-        "Messages wrapped in <background_task_report ...> are status updates delivered by background scheduled tasks into the timeline for context, not new user instructions.",
+        "Messages wrapped in <scheduled_notification ...> (or <background_task_report ...>) are passive context notifications inserted by schedules, not new user instructions.",
       ],
     },
   );
-}
-
-// --- Child-branch `workflow` tool ---
-
-const workflowParameters = obj(
-  {
-    action: oneOf(["status", "report", "complete", "pause", "resume", "update"] as const, {
-      description:
-        "Operation to perform on the current background workflow: `status` inspects schedule config and watchdog store; `report` delivers a concise status update or result to the user's main conversation without triggering a reply there; `complete` finishes the schedule once its goal is met (with an optional final `message`); `pause` suspends future triggers (with an optional `message`); `resume` restarts scheduling using `runAt`, `delayMs`, or the normal interval; `update` modifies prompt, timing, watchdog script, or store.",
-    }),
-    message: opt(
-      str({
-        description:
-          "Markdown update or result to deliver to the user's main conversation (required for `report`; optional for `complete` and `pause`).",
-      }),
-    ),
-    level: opt(
-      oneOf(["info", "error"] as const, {
-        description: "Report severity level for `report` (default: 'info').",
-      }),
-    ),
-    prompt: opt(str({ description: "Updated wake-up prompt (for `update`)." })),
-    delayMs: opt(
-      int({
-        description:
-          "Delay in ms from now until the next scheduled run (for `update` or `resume`).",
-      }),
-    ),
-    runAt: opt(
-      union([int(), str()], {
-        description:
-          "Absolute timestamp (Unix ms or ISO-8601) for the next run (for `update` or `resume`).",
-      }),
-    ),
-    intervalMs: opt(
-      int({
-        description: `Updated repeat interval in ms (minimum ${MIN_SCHEDULE_INTERVAL_MS}, for \`update\`).`,
-      }),
-    ),
-    pauseOnTrigger: opt(
-      bool({ description: "Whether to auto-pause after future triggers (for `update`)." }),
-    ),
-    script: opt(
-      str({
-        description:
-          "Updated QuickJS watchdog script (pass '' to remove the script, for `update`).",
-      }),
-    ),
-    store: opt(
-      map(unknown(), {
-        description: "Replacement persistent JSON object for the watchdog store (for `update`).",
-      }),
-    ),
-    maxTriggers: opt(int({ description: "Updated maximum trigger count (for `update`)." })),
-    expiresAt: opt(
-      union([int(), str()], {
-        description: "Updated expiration timestamp (Unix ms or ISO-8601, for `update`).",
-      }),
-    ),
-  },
-  { open: true },
-);
-
-const workflowStructuredOutputSchema = obj(
-  {
-    ok: bool(),
-    action: str(),
-    schedule: opt(unknown()),
-    currentRunSeq: opt(int()),
-    reportedInCurrentRun: opt(bool()),
-    message: opt(str()),
-  },
-  { open: true },
-);
-
-export function createWorkflowTool(options: {
-  readonly sandbox: CodemodeSandboxBase;
-  readonly runnerTask: ScheduleRunnerTaskType;
-}) {
-  return withToolPrompt(
-    defineTool({
-      name: WORKFLOW_TOOL_NAME,
-      description:
-        "Manage this background workflow and communicate with the user's main conversation. " +
-        "This conversation is an isolated execution branch: the user's main conversation does not see your tool calls or intermediate work here. " +
-        "Call `report` only when there is meaningful progress, a deliverable result, or an actionable error worth surfacing to the main conversation (stay silent on routine checks with nothing notable). " +
-        "Call `complete` (optionally with a final `message`) once the task goal is achieved, `pause` to suspend future runs, `resume` to restart paused triggers, `update` to adjust schedule timing/store/script, or `status` to inspect the current schedule.",
-      parameters: workflowParameters,
-      structuredOutputSchema: workflowStructuredOutputSchema,
-      callers: ["model", "tools"],
-      replay: "unsafe",
-      execute: async (args, api, context) => {
-        const now = api.now();
-        const execSnapshot = await api.snapshot(ScheduleExecutionDoc, api.conversationId, context);
-        const ownerConversationId = execSnapshot?.ownerConversationId;
-        const scheduleId = execSnapshot?.scheduleId;
-        if (ownerConversationId === undefined || scheduleId === undefined) {
-          return toolError(args.action, "This conversation is not linked to a scheduled workflow.");
-        }
-
-        try {
-          switch (args.action) {
-            case "status": {
-              const parentDoc = await api.snapshot(ScheduleDoc, ownerConversationId, context);
-              const rec = parentDoc?.schedules[scheduleId];
-              if (rec === undefined) {
-                return toolError("status", `Schedule "${scheduleId}" no longer exists.`);
-              }
-              const summary = formatScheduleSummary(rec);
-              const currentRunSeq = execSnapshot?.currentRunSeq;
-              const reportedInCurrentRun =
-                currentRunSeq !== undefined && execSnapshot?.reportedRunSeq === currentRunSeq;
-              const payload = {
-                schedule: summary,
-                ...(currentRunSeq === undefined ? {} : { currentRunSeq }),
-                reportedInCurrentRun,
-              };
-              return {
-                output: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-                structuredOutput: {
-                  ok: true,
-                  action: "status",
-                  ...payload,
-                },
-              };
-            }
-
-            case "report": {
-              const message = args.message?.trim() ?? "";
-              if (message.length === 0) {
-                return toolError("report", "`message` is required for report.");
-              }
-              const level: ScheduleReportLevel = args.level ?? "info";
-              const parentConv = await api.conversation(ownerConversationId, context);
-              if (parentConv === undefined) {
-                return toolError("report", "Owning conversation is no longer available.");
-              }
-
-              await api.commit(async (tx) => {
-                const parentDoc = await tx.doc(ScheduleDoc, ownerConversationId);
-                const rec = parentDoc.schedules[scheduleId];
-                const execDoc = await tx.doc(ScheduleExecutionDoc, api.conversationId);
-                const scheduleName = rec?.name ?? execDoc.scheduleName ?? "后台任务";
-                const runSeq = execDoc.currentRunSeq;
-
-                await admitScheduleReport(parentConv, tx, {
-                  scheduleId,
-                  scheduleName,
-                  level,
-                  message,
-                  branchConversationId: api.conversationId,
-                  ...(runSeq === undefined ? {} : { runSeq }),
-                  at: now,
-                  requestId: `workflow-report:${api.conversationId}:${api.callId}`,
-                });
-
-                if (runSeq !== undefined) {
-                  execDoc.reportedRunSeq = runSeq;
-                }
-              }, context);
-
-              return {
-                output: [{ type: "text", text: "Report delivered to the main conversation." }],
-                structuredOutput: {
-                  ok: true,
-                  action: "report",
-                  reportedInCurrentRun: true,
-                  message: "Report delivered to the main conversation.",
-                },
-              };
-            }
-
-            case "complete": {
-              const message = args.message?.trim();
-              const parentConv =
-                message && message.length > 0
-                  ? await api.conversation(ownerConversationId, context)
-                  : undefined;
-
-              const summary = await api.commit(async (tx) => {
-                const parentDoc = await tx.doc(ScheduleDoc, ownerConversationId);
-                const rec = parentDoc.schedules[scheduleId];
-                if (rec === undefined) {
-                  throw new Error(`Schedule "${scheduleId}" no longer exists.`);
-                }
-                const execDoc = await tx.doc(ScheduleExecutionDoc, api.conversationId);
-                const runSeq = execDoc.currentRunSeq;
-
-                if (message && message.length > 0 && parentConv !== undefined) {
-                  await admitScheduleReport(parentConv, tx, {
-                    scheduleId: rec.id,
-                    scheduleName: rec.name,
-                    level: "info",
-                    message,
-                    branchConversationId: api.conversationId,
-                    ...(runSeq === undefined ? {} : { runSeq }),
-                    at: now,
-                    requestId: `workflow-complete:${api.conversationId}:${api.callId}`,
-                  });
-                  if (runSeq !== undefined) {
-                    execDoc.reportedRunSeq = runSeq;
-                  }
-                }
-
-                rec.status = "completed";
-                rec.updatedAt = now;
-                delete rec.nextRunAt;
-                if (rec.taskId !== undefined && rec.wakeKey !== undefined) {
-                  await tx.signal(rec.taskId, ScheduleControlSignal, rec.wakeKey, {
-                    action: "refresh",
-                    at: now,
-                  });
-                }
-                return formatScheduleSummary(rec);
-              }, context);
-
-              return {
-                output: [
-                  {
-                    type: "text",
-                    text:
-                      message && message.length > 0
-                        ? `Schedule "${scheduleId}" will not trigger again. Final report delivered.`
-                        : `Schedule "${scheduleId}" will not trigger again.`,
-                  },
-                ],
-                structuredOutput: {
-                  ok: true,
-                  action: "complete",
-                  schedule: summary,
-                  ...(message && message.length > 0 ? { reportedInCurrentRun: true } : {}),
-                },
-              };
-            }
-
-            case "pause": {
-              const message = args.message?.trim();
-              const parentConv =
-                message && message.length > 0
-                  ? await api.conversation(ownerConversationId, context)
-                  : undefined;
-
-              const summary = await api.commit(async (tx) => {
-                const parentDoc = await tx.doc(ScheduleDoc, ownerConversationId);
-                const rec = parentDoc.schedules[scheduleId];
-                if (rec === undefined) {
-                  throw new Error(`Schedule "${scheduleId}" no longer exists.`);
-                }
-                const execDoc = await tx.doc(ScheduleExecutionDoc, api.conversationId);
-                const runSeq = execDoc.currentRunSeq;
-
-                if (message && message.length > 0 && parentConv !== undefined) {
-                  await admitScheduleReport(parentConv, tx, {
-                    scheduleId: rec.id,
-                    scheduleName: rec.name,
-                    level: "info",
-                    message,
-                    branchConversationId: api.conversationId,
-                    ...(runSeq === undefined ? {} : { runSeq }),
-                    at: now,
-                    requestId: `workflow-pause:${api.conversationId}:${api.callId}`,
-                  });
-                  if (runSeq !== undefined) {
-                    execDoc.reportedRunSeq = runSeq;
-                  }
-                }
-
-                rec.status = "paused";
-                rec.updatedAt = now;
-                delete rec.nextRunAt;
-                if (rec.taskId !== undefined && rec.wakeKey !== undefined) {
-                  await tx.signal(rec.taskId, ScheduleControlSignal, rec.wakeKey, {
-                    action: "refresh",
-                    at: now,
-                  });
-                }
-                return formatScheduleSummary(rec);
-              }, context);
-
-              return {
-                output: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
-                structuredOutput: {
-                  ok: true,
-                  action: "pause",
-                  schedule: summary,
-                },
-              };
-            }
-
-            case "resume":
-              return await resumeSchedule(
-                api,
-                context,
-                options.runnerTask,
-                ownerConversationId,
-                scheduleId,
-                args,
-              );
-
-            case "update": {
-              const parentSnapshot = await api.snapshot(ScheduleDoc, ownerConversationId, context);
-              const existing = parentSnapshot?.schedules[scheduleId];
-              if (existing === undefined) {
-                return toolError("update", `Schedule "${scheduleId}" no longer exists.`);
-              }
-
-              const nextPrompt = args.prompt !== undefined ? args.prompt.trim() : existing.prompt;
-              if (nextPrompt.length === 0) {
-                return toolError("update", "`prompt` cannot be empty.");
-              }
-              if (nextPrompt.length > MAX_PROMPT_CHARS) {
-                return toolError(
-                  "update",
-                  `prompt exceeds max length (${MAX_PROMPT_CHARS} chars).`,
-                );
-              }
-
-              const nextIntervalMs =
-                args.intervalMs !== undefined ? Math.floor(args.intervalMs) : existing.intervalMs;
-              if (
-                existing.mode === "interval" &&
-                (nextIntervalMs === undefined || nextIntervalMs < MIN_SCHEDULE_INTERVAL_MS)
-              ) {
-                return toolError(
-                  "update",
-                  `intervalMs must be at least ${MIN_SCHEDULE_INTERVAL_MS}ms.`,
-                );
-              }
-
-              let nextScript = existing.script;
-              if (args.script !== undefined) {
-                const trimmed = args.script.trim();
-                nextScript = trimmed.length === 0 ? undefined : trimmed;
-                if (nextScript !== undefined && nextScript.length > MAX_SCRIPT_CHARS) {
-                  return toolError(
-                    "update",
-                    `Watchdog script exceeds max length (${MAX_SCRIPT_CHARS} chars).`,
-                  );
-                }
-              }
-
-              const nextStore =
-                args.store !== undefined ? normalizeStoreObject(args.store) : existing.store;
-              const parsedRunAt = parseTimestamp(args.runAt, "runAt");
-              const parsedExpiresAt =
-                args.expiresAt !== undefined
-                  ? parseTimestamp(args.expiresAt, "expiresAt")
-                  : existing.expiresAt;
-              if (args.maxTriggers !== undefined && args.maxTriggers < 1) {
-                return toolError("update", "`maxTriggers` must be >= 1.");
-              }
-
-              let computedNextRunAt = existing.nextRunAt;
-              if (parsedRunAt !== undefined) {
-                computedNextRunAt = Math.max(now + 1_000, parsedRunAt);
-              } else if (args.delayMs !== undefined) {
-                const minDelay = existing.mode === "interval" ? MIN_SCHEDULE_INTERVAL_MS : 1_000;
-                if (args.delayMs < minDelay) {
-                  return toolError("update", `delayMs must be at least ${minDelay}ms.`);
-                }
-                computedNextRunAt = now + Math.floor(args.delayMs);
-              } else if (args.intervalMs !== undefined && nextIntervalMs !== undefined) {
-                computedNextRunAt = now + nextIntervalMs;
-              }
-
-              const summary = await api.commit(async (tx) => {
-                const parentDoc = await tx.doc(ScheduleDoc, ownerConversationId);
-                const rec = parentDoc.schedules[scheduleId];
-                if (rec === undefined) {
-                  throw new Error(`Schedule "${scheduleId}" no longer exists.`);
-                }
-                rec.prompt = nextPrompt;
-                if (nextIntervalMs === undefined) delete rec.intervalMs;
-                else rec.intervalMs = nextIntervalMs;
-                if (args.pauseOnTrigger !== undefined) {
-                  rec.pauseOnTrigger = args.pauseOnTrigger;
-                }
-                if (nextScript === undefined) delete rec.script;
-                else rec.script = nextScript;
-                if (args.store !== undefined) {
-                  rec.store = nextStore;
-                }
-                if (args.expiresAt !== undefined) {
-                  if (parsedExpiresAt === undefined) delete rec.expiresAt;
-                  else rec.expiresAt = parsedExpiresAt;
-                }
-                if (args.maxTriggers !== undefined) {
-                  rec.maxTriggers = args.maxTriggers;
-                }
-                if (computedNextRunAt !== undefined) {
-                  rec.nextRunAt = computedNextRunAt;
-                }
-                rec.updatedAt = now;
-
-                if (rec.status === "active") {
-                  await ensureRunnerTask(
-                    tx,
-                    options.runnerTask,
-                    rec,
-                    "refresh",
-                    now,
-                    ownerConversationId,
-                  );
-                }
-                return formatScheduleSummary(rec);
-              }, context);
-
-              return {
-                output: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
-                structuredOutput: {
-                  ok: true,
-                  action: "update",
-                  schedule: summary,
-                },
-              };
-            }
-          }
-        } catch (error) {
-          return toolError(args.action, error instanceof Error ? error.message : String(error));
-        }
-      },
-    }),
-    {
-      snippet:
-        "Report results to the user's main conversation or manage this background workflow's lifecycle (`status`, `report`, `complete`, `pause`, `resume`, `update`)",
-      guidelines: [
-        "Use `workflow(action='report')` only when there is meaningful progress, a deliverable result, or an error the user should see in the main conversation; stay silent on routine checks with no notable findings.",
-        "Call `workflow(action='complete')` (optionally with a final `message`) once the scheduled workflow's objective is fulfilled.",
-      ],
-    },
-  );
-}
-
-export function createScheduleWorkflowExtension(options: {
-  readonly sandbox: CodemodeSandboxBase;
-  readonly runnerTask: ScheduleRunnerTaskType;
-}): Extension {
-  return defineExtension({
-    name: SCHEDULE_WORKFLOW_EXTENSION_NAME,
-    tools: [createWorkflowTool(options)],
-  });
 }

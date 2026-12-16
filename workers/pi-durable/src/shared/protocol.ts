@@ -277,7 +277,6 @@ export type ScheduleReportEntryData = {
   readonly scheduleName: string;
   readonly level: ScheduleReportLevel;
   readonly message: string;
-  readonly branchConversationId?: number;
   readonly runSeq?: number;
   readonly at: number;
 };
@@ -289,12 +288,6 @@ export type ScheduleTriggerEntryData = {
   readonly at: number;
 };
 
-export interface ScheduleConversationRef {
-  readonly id: string;
-  readonly name: string;
-  readonly ownerConversationId: number;
-}
-
 export interface ConversationSummary {
   readonly id: number;
   readonly title?: string;
@@ -303,7 +296,6 @@ export interface ConversationSummary {
   readonly standalone?: boolean;
   readonly envGrantId?: string;
   readonly envCwd?: string;
-  readonly schedule?: ScheduleConversationRef;
 }
 
 export interface ConversationTreeNode {
@@ -330,7 +322,6 @@ export interface ConversationTreeBranch {
   readonly viewers: readonly string[];
   readonly ownEntryCount: number;
   readonly nodes: readonly ConversationTreeNode[];
-  readonly schedule?: ScheduleConversationRef;
 }
 
 export interface ConversationTreeSnapshot {

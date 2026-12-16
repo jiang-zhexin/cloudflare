@@ -24,7 +24,7 @@ export const BUILTIN_TOOLS_CATALOG = [
   {
     id: "schedule",
     name: "schedule",
-    description: "后台定时任务",
+    description: "定时唤醒与条件监控",
     defaultEnabled: true,
     defaultExposure: "direct",
   },

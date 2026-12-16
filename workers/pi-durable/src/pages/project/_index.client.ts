@@ -1337,7 +1337,7 @@ class ProjectChat extends HTMLElement {
 
     if (effectiveConversationId !== null) {
       const activeSummary = state.conversations.find((c) => c.id === effectiveConversationId);
-      if (activeSummary !== undefined && activeSummary.schedule === undefined) {
+      if (activeSummary !== undefined) {
         this.#lastVisitedBranchByRoot.set(activeSummary.rootId, activeSummary.id);
       }
     } else if (this.#treeOpen) {
@@ -1684,7 +1684,6 @@ class ProjectChat extends HTMLElement {
         item.compaction ? "[data-compaction-meta]" : "[data-msg-meta]",
       );
       const tagEl = li.querySelector<HTMLElement>("[data-msg-tag]");
-      const scheduleLinkBtn = li.querySelector<HTMLButtonElement>("[data-msg-schedule-link]");
       const actionsEl = li.querySelector<HTMLElement>("[data-msg-actions]");
       const editBranchBtn = li.querySelector<HTMLButtonElement>("[data-msg-edit-branch]");
       const forkAfterBtn = li.querySelector<HTMLButtonElement>("[data-msg-fork-after]");
@@ -1774,20 +1773,6 @@ class ProjectChat extends HTMLElement {
               : "";
         tagEl.textContent = tagText;
         tagEl.hidden = tagText.length === 0;
-      }
-      if (scheduleLinkBtn) {
-        const branchId = item.scheduleReport?.branchConversationId;
-        if (branchId !== undefined) {
-          scheduleLinkBtn.hidden = false;
-          scheduleLinkBtn.dataset.conversationId = String(branchId);
-          scheduleLinkBtn.setAttribute(
-            "aria-label",
-            `查看「${item.scheduleReport?.scheduleName ?? item.speaker}」的执行记录`,
-          );
-        } else {
-          scheduleLinkBtn.hidden = true;
-          delete scheduleLinkBtn.dataset.conversationId;
-        }
       }
       if (thinkingEl) {
         this.#renderThinking(item.key, thinkingEl, item.thinking, Boolean(item.streaming));
@@ -2946,13 +2931,6 @@ class ProjectChat extends HTMLElement {
         if (Number.isSafeInteger(id) && id > 0) {
           this.#openConversation(id);
           this.#setSidebarOpen(false);
-        }
-        break;
-      }
-      case "open-schedule-branch": {
-        const id = Number(actionEl.dataset.conversationId);
-        if (Number.isSafeInteger(id) && id > 0) {
-          this.#openConversation(id);
         }
         break;
       }

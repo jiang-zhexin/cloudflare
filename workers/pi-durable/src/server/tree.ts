@@ -323,12 +323,14 @@ export function summarizeEntriesToTreeNodes(
     if (entry.kind === SCHEDULE_TRIGGER_ENTRY_KIND && isUserMessage(first)) {
       const data = entry.data as Partial<ScheduleTriggerEntryData> | undefined;
       const { rawText } = extractUserContentSummary(first.content);
-      const runLabel = typeof data?.runSeq === "number" ? `第 ${data.runSeq} 次执行` : "定时触发";
+      const cleaned = rawText.replace(/^\[Scheduled (?:Run|Trigger) #\d+[^\]]*\]\n+/, "").trim();
+      const runLabel =
+        typeof data?.runSeq === "number" ? `定时唤醒 · 第 ${data.runSeq} 次` : "定时唤醒";
       const speaker =
         typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
           ? `${data.scheduleName.trim()} · ${runLabel}`
           : runLabel;
-      const preview = extractSingleLinePreview(rawText) || runLabel;
+      const preview = extractSingleLinePreview(cleaned || rawText) || runLabel;
       const node: MutableTurnNode = {
         id: `turn-${entry.id}`,
         entryId: entry.id,
@@ -351,10 +353,10 @@ export function summarizeEntriesToTreeNodes(
       const speaker =
         typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
           ? data.scheduleName.trim()
-          : "后台任务";
+          : "定时任务";
       const message = typeof data?.message === "string" ? data.message : "";
       const prefix = data?.level === "error" ? "[错误] " : "";
-      const preview = `${prefix}${extractSingleLinePreview(message) || "任务汇报"}`;
+      const preview = `${prefix}${extractSingleLinePreview(message) || "定时通知"}`;
       nodes.push({
         id: `turn-${entry.id}`,
         entryId: entry.id,

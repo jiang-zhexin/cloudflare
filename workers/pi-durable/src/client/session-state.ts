@@ -146,7 +146,6 @@ export interface ScheduleReportView {
   readonly scheduleName: string;
   readonly level: ScheduleReportLevel;
   readonly message: string;
-  readonly branchConversationId?: number;
   readonly runSeq?: number;
 }
 
@@ -248,8 +247,7 @@ export function deriveSidebarTrees(
     const ordered = members.toSorted((a, b) => a.id - b.id);
     const root = byId.get(rootId) ?? ordered[0];
     if (root === undefined) continue;
-    const nonSchedule = ordered.filter((item) => item.schedule === undefined);
-    const latest = nonSchedule.at(-1) ?? root;
+    const latest = ordered.at(-1) ?? root;
     const isActive =
       activeConversationId !== null && ordered.some((item) => item.id === activeConversationId);
 
@@ -770,8 +768,9 @@ function entryToChatMessage(
       typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
         ? data.scheduleName.trim()
         : "定时任务";
-    const runMeta = typeof data?.runSeq === "number" ? `第 ${data.runSeq} 次执行` : "定时触发";
-    const cleanedText = rawText.replace(/^\[Scheduled Run #\d+[^\]]*\]\n+/, "").trim();
+    const runMeta =
+      typeof data?.runSeq === "number" ? `定时唤醒 · 第 ${data.runSeq} 次` : "定时唤醒";
+    const cleanedText = rawText.replace(/^\[Scheduled (?:Run|Trigger) #\d+[^\]]*\]\n+/, "").trim();
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
@@ -795,7 +794,7 @@ function entryToChatMessage(
     const scheduleName =
       typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
         ? data.scheduleName.trim()
-        : "后台任务";
+        : "定时任务";
     const level: ScheduleReportLevel = data?.level === "error" ? "error" : "info";
     const message =
       typeof data?.message === "string" && data.message.trim().length > 0
@@ -809,18 +808,13 @@ function entryToChatMessage(
         : isUserMessage(firstModelMessage) && typeof firstModelMessage.timestamp === "number"
           ? firstModelMessage.timestamp
           : undefined;
-    const branchConversationId =
-      typeof data?.branchConversationId === "number" &&
-      Number.isSafeInteger(data.branchConversationId)
-        ? data.branchConversationId
-        : undefined;
     const runSeq =
       typeof data?.runSeq === "number" && Number.isSafeInteger(data.runSeq)
         ? data.runSeq
         : undefined;
-    const metaParts = ["后台汇报"];
+    const metaParts = ["定时通知"];
     if (runSeq !== undefined) {
-      metaParts.push(`第 ${runSeq} 次执行`);
+      metaParts.push(`第 ${runSeq} 次`);
     }
     return {
       key: `entry-${entry.id}`,
@@ -837,7 +831,6 @@ function entryToChatMessage(
         scheduleName,
         level,
         message,
-        ...(branchConversationId === undefined ? {} : { branchConversationId }),
         ...(runSeq === undefined ? {} : { runSeq }),
       },
       ...(timestamp === undefined ? {} : { timestamp }),
@@ -1207,15 +1200,10 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
         walk = convById.get(walk.parent.conversationId);
       }
 
-      // Group in-tree child forks by parent conversation ID (excluding background schedule branches).
+      // Group in-tree child forks by parent conversation ID.
       const forksByParentConv = new Map<number, Map<number, ConversationSummary[]>>();
       for (const conv of state.conversations) {
-        if (
-          conv.standalone ||
-          conv.schedule !== undefined ||
-          conv.parent === undefined ||
-          conv.rootId !== activeConv.rootId
-        ) {
+        if (conv.standalone || conv.parent === undefined || conv.rootId !== activeConv.rootId) {
           continue;
         }
         let byEntry = forksByParentConv.get(conv.parent.conversationId);

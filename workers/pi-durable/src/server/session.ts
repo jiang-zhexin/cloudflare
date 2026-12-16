@@ -108,11 +108,7 @@ import {
   type ProviderCatalogEntry,
 } from "./providers.ts";
 import type { LockedEnvPromptContext } from "./remote-context.ts";
-import {
-  ScheduleExecutionDoc,
-  type createScheduleRuntimeExtension,
-  type ScheduleBranchCreatedInfo,
-} from "./schedule.ts";
+import type { createScheduleRuntimeExtension } from "./schedule.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import type { ConversationEnvContextStore } from "./system-prompt.ts";
 import {
@@ -611,7 +607,6 @@ export class Session extends DurableObject<Env> {
           resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
           getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
           envContextStore,
-          onScheduleBranchCreated: (info) => this.#onScheduleBranchCreated(info),
         });
       this.#codingToolsExtension = codingToolsExtension;
       this.#powershellToolExtension = powershellToolExtension;
@@ -2375,24 +2370,14 @@ export class Session extends DurableObject<Env> {
       const enriched: ConversationSummary[] = [];
       for (const summary of summaries) {
         const cid = summary.id as ConversationId;
-        const [envDoc, agentDoc, execDoc] = await Promise.all([
+        const [envDoc, agentDoc] = await Promise.all([
           tx.doc(ConversationEnvDoc, cid),
           tx.doc(AgentDoc, cid),
-          tx.doc(ScheduleExecutionDoc, cid),
         ]);
-        const schedule =
-          execDoc.scheduleId !== undefined && execDoc.ownerConversationId !== undefined
-            ? {
-                id: execDoc.scheduleId,
-                name: execDoc.scheduleName ?? summary.title ?? "后台任务",
-                ownerConversationId: Number(execDoc.ownerConversationId),
-              }
-            : undefined;
         enriched.push({
           ...summary,
           ...(envDoc.grantId === undefined ? {} : { envGrantId: envDoc.grantId }),
           ...(agentDoc.cwd === undefined ? {} : { envCwd: agentDoc.cwd }),
-          ...(schedule === undefined ? {} : { schedule }),
         });
       }
       return enriched;
@@ -2432,19 +2417,8 @@ export class Session extends DurableObject<Env> {
       for (const summary of treeSummaries) {
         const cid = summary.id as ConversationId;
         const rawRecord = topology.recordsById.get(summary.id);
-        const [live, execDoc] = await Promise.all([
-          tx.doc(LiveDoc, cid),
-          tx.doc(ScheduleExecutionDoc, cid),
-        ]);
+        const live = await tx.doc(LiveDoc, cid);
         const isRunning = live.run !== undefined;
-        const schedule =
-          execDoc.scheduleId !== undefined && execDoc.ownerConversationId !== undefined
-            ? {
-                id: execDoc.scheduleId,
-                name: execDoc.scheduleName ?? summary.title ?? "后台任务",
-                ownerConversationId: Number(execDoc.ownerConversationId),
-              }
-            : undefined;
 
         // For root of this tree (including standalone forks), scan all visible entries so the root shows full context.
         // For in-tree child branches, scan only entries strictly after the raw parent fork point (zero overlap!).
@@ -2487,7 +2461,6 @@ export class Session extends DurableObject<Env> {
           viewers,
           ownEntryCount: ownEntries.length,
           nodes,
-          ...(schedule === undefined ? {} : { schedule }),
         });
       }
 
@@ -2626,24 +2599,6 @@ export class Session extends DurableObject<Env> {
       if (attachment?.conversationId === undefined) continue;
       await this.#connectionOperations.run(socket, () => this.#restoreSocketViewIfNeeded(socket));
     }
-  }
-
-  #onScheduleBranchCreated(info: ScheduleBranchCreatedInfo): void {
-    const key = String(info.branchConversationId);
-    const nextMeta: Record<string, ConversationMetaEntry> = {
-      ...this.#conversationMeta,
-      [key]: { ...this.#conversationMeta[key], title: info.scheduleName },
-    };
-    this.#conversationMeta = nextMeta;
-    void this.ctx.storage
-      .put(CONVERSATION_META_STORAGE_KEY, nextMeta)
-      .then(() => this.#broadcastSessionSnapshot())
-      .catch((error) => {
-        reportError("Failed to register schedule branch metadata", error, {
-          branchConversationId: info.branchConversationId,
-          scheduleId: info.scheduleId,
-        });
-      });
   }
 
   #connections(): WebSocket[] {
