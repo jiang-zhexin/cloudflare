@@ -14,7 +14,7 @@ import {
   OAUTH_ISSUER,
   resolveEffectiveScopes,
 } from "@/lib/oauth/server.ts";
-import { isTrustedOrigin } from "@/lib/origins.ts";
+import { TRUSTED_ORIGINS } from "@/lib/origins.ts";
 
 type AppEnv = {
   Bindings: Env;
@@ -47,7 +47,7 @@ if (import.meta.env.DEV) {
 app.use(
   "/auth/*",
   cors({
-    origin: (origin) => (isTrustedOrigin(origin) ? origin : undefined),
+    origin: TRUSTED_ORIGINS,
     allowHeaders: ["Content-Type", "Authorization"],
     allowMethods: ["POST", "GET", "OPTIONS"],
     exposeHeaders: ["Content-Length"],

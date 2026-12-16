@@ -6,6 +6,7 @@ import type {
   InboxItem,
   InboxState,
 } from "@earendil-works/pi-durable";
+import { env } from "cloudflare:workers";
 
 import type { MediaImageRef } from "../shared/protocol.ts";
 
@@ -128,7 +129,6 @@ export function extensionForMimeType(mimeType: string, filename?: string): strin
 }
 
 export async function buildEntryMediaUrl(options: {
-  readonly origin: string;
   readonly projectId: string;
   readonly entryId: number;
   readonly index: number;
@@ -138,8 +138,7 @@ export async function buildEntryMediaUrl(options: {
 }): Promise<string> {
   const token = await signEntryImageToken(options.mediaKey, options.entryId, options.index);
   const ext = extensionForMimeType(options.mimeType, options.filename);
-  const baseOrigin = options.origin.replace(/\/+$/, "");
-  return `${baseOrigin}/media/${encodeURIComponent(options.projectId)}/e/${options.entryId}/${options.index}/${token}.${ext}`;
+  return `${env.PI_ORIGIN}/media/${encodeURIComponent(options.projectId)}/e/${options.entryId}/${options.index}/${token}.${ext}`;
 }
 
 export function encodeBytesToBase64(bytes: Uint8Array): string {

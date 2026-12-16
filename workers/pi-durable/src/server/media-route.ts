@@ -30,8 +30,7 @@ function buildAttachmentDisposition(mimeType: string, filename?: string): string
 }
 
 function normalizeMediaCacheKey(c: Context): string {
-  const url = new URL(c.req.url);
-  return `${url.origin}${url.pathname}`;
+  return `${c.env.PI_ORIGIN}${new URL(c.req.url).pathname}`;
 }
 
 export const mediaApp = new Hono<MediaEnv>()

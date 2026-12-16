@@ -1,12 +1,17 @@
 import { authClient } from "@/lib/auth-client.ts";
-import { resolveCallbackURL } from "@/lib/origins.ts";
 
-function currentCallbackURL(fallback = "/") {
-  return resolveCallbackURL(new URLSearchParams(location.search).get("callbackURL"), fallback);
+function resolveCallbackURL(value: string | null, trustedOrigins: string[]): string {
+  if (!value) return "/";
+  if (value.startsWith("/")) {
+    return value.startsWith("//") || value.includes("\\") || /[\t\r\n]/.test(value) ? "/" : value;
+  }
+  const url = URL.parse(value);
+  return url && trustedOrigins.includes(url.origin) ? url.href : "/";
 }
 
 class AuthLogin extends HTMLElement {
   #controller?: AbortController;
+  #callbackURL = "/";
 
   get #errorBox() {
     return this.querySelector<HTMLElement>("[data-error]");
@@ -16,12 +21,20 @@ class AuthLogin extends HTMLElement {
     this.#controller?.abort();
     this.#controller = new AbortController();
 
-    if (new URLSearchParams(location.search).get("error")) {
+    const params = new URLSearchParams(location.search);
+    const trustedOrigins = this.getAttribute("trusted-origins")!.split(" ");
+    this.#callbackURL = resolveCallbackURL(params.get("callbackURL"), trustedOrigins);
+    const { signal } = this.#controller;
+    void authClient.getSession().then(({ data }) => {
+      if (data && !signal.aborted) location.replace(this.#callbackURL);
+    });
+
+    if (params.has("error")) {
       this.#showError("登录未完成，请重试。");
     }
 
     this.addEventListener("click", (event) => void this.#onClick(event), {
-      signal: this.#controller.signal,
+      signal,
     });
   }
 
@@ -52,13 +65,9 @@ class AuthLogin extends HTMLElement {
     button.disabled = true;
     this.#clearError();
 
-    const fallbackCallbackURL = this.getAttribute("callback-url") || "/";
-    const callbackURL = currentCallbackURL(fallbackCallbackURL);
-    const baseErrorURL = this.getAttribute("error-callback-url") || "/login";
+    const callbackURL = this.#callbackURL;
     const errorCallbackURL =
-      callbackURL === fallbackCallbackURL
-        ? baseErrorURL
-        : `${baseErrorURL}?callbackURL=${encodeURIComponent(callbackURL)}`;
+      callbackURL === "/" ? "/login" : `/login?${new URLSearchParams({ callbackURL })}`;
 
     try {
       const { error } = await authClient.signIn.social({
@@ -78,7 +87,3 @@ class AuthLogin extends HTMLElement {
 }
 
 customElements.define("auth-login", AuthLogin);
-
-void authClient.getSession().then(({ data }) => {
-  if (data) location.replace(currentCallbackURL());
-});

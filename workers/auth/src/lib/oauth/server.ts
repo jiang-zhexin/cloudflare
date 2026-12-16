@@ -5,22 +5,17 @@ import {
   type TokenExchangeCallbackOptions,
   type TokenExchangeCallbackResult,
 } from "@cloudflare/workers-oauth-provider";
+import { env } from "cloudflare:workers";
 
 import {
+  BANGUMI_RESOURCE_URL,
   BGM_OAUTH_AUTHORIZE_URL,
   type BgmAccessTokenProps,
   type BgmGrantProps,
   refreshBgmAccessToken,
 } from "./bangumi.ts";
 
-export const OAUTH_ISSUER = import.meta.env.DEV
-  ? "http://localhost:8787"
-  : "https://auth.zhexin.org";
-
-export const BANGUMI_MCP_RESOURCE = import.meta.env.DEV
-  ? "http://localhost:8791/bangumi"
-  : "https://mcp.zhexin.org/bangumi";
-
+export const OAUTH_ISSUER = env.AUTH_ORIGIN;
 export const OAUTH_AUTHORIZE_PATH = "/oauth/authorize";
 export const OAUTH_TOKEN_PATH = "/oauth/token";
 export const OAUTH_REGISTER_PATH = "/oauth/register";
@@ -56,7 +51,7 @@ export interface OAuthResourceConfig {
 }
 
 export const bangumiResource: OAuthResourceConfig = {
-  resource: BANGUMI_MCP_RESOURCE,
+  resource: BANGUMI_RESOURCE_URL,
   name: "Bangumi MCP",
   description: "通过你的 Bangumi（bgm.tv）账号查询条目与管理个人收藏、评分和观看进度。",
   allowedScopes: [BANGUMI_MCP_SCOPE, OFFLINE_ACCESS_SCOPE],

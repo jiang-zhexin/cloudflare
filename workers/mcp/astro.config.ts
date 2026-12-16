@@ -3,9 +3,10 @@ import { defineConfig } from "astro/config";
 
 export default defineConfig({
   output: "server",
-  adapter: cloudflare({ imageService: "passthrough", inspectorPort: 9233 }),
+  adapter: cloudflare({ imageService: "passthrough", inspectorPort: 9291 }),
   session: false,
   vite: {
+    server: { strictPort: true },
     build: { minify: false },
   },
   server: {

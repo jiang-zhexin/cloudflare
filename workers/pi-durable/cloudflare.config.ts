@@ -31,23 +31,29 @@ export const worker = defineWorker({
   },
 });
 
-export default defineConfig({
-  worker: {
-    ...worker,
-    env: {
-      AUTH: bindings.worker({ worker: AuthWorker, exportName: "AuthService" }),
-      CODEMODE_SANDBOX: bindings.durableObject({
-        exportName: "CodemodeSandbox",
-        worker: CodemodeSandboxWorker,
-      }),
-      MCP: bindings.worker({ worker: McpWorker }),
-      UNKERNEL_SANDBOX: bindings.durableObject({
-        exportName: "UnkernelSandbox",
-        worker: UnkernelSandboxWorker,
-      }),
-      SESSIONS: bindings.durableObject({ exportName: "Session" as const, worker }),
-      ENV_RELAYS: bindings.durableObject({ exportName: "EnvRelay" as const, worker }),
-      DB: bindings.d1({ name: "pi-durable", id: "bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0" }),
+export default defineConfig(({ mode }) => {
+  const dev = mode === "development";
+  return {
+    worker: {
+      ...worker,
+      env: {
+        AUTH_ORIGIN: bindings.text(dev ? "http://localhost:8787" : "https://auth.zhexin.org"),
+        PI_ORIGIN: bindings.text(dev ? "http://localhost:8790" : "https://pi.zhexin.org"),
+        MCP_ORIGIN: bindings.text(dev ? "http://localhost:8791" : "https://mcp.zhexin.org"),
+        AUTH: bindings.worker({ worker: AuthWorker, exportName: "AuthService" }),
+        CODEMODE_SANDBOX: bindings.durableObject({
+          exportName: "CodemodeSandbox",
+          worker: CodemodeSandboxWorker,
+        }),
+        MCP: bindings.worker({ worker: McpWorker }),
+        UNKERNEL_SANDBOX: bindings.durableObject({
+          exportName: "UnkernelSandbox",
+          worker: UnkernelSandboxWorker,
+        }),
+        SESSIONS: bindings.durableObject({ exportName: "Session" as const, worker }),
+        ENV_RELAYS: bindings.durableObject({ exportName: "EnvRelay" as const, worker }),
+        DB: bindings.d1({ name: "pi-durable", id: "bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0" }),
+      },
     },
-  },
+  };
 });

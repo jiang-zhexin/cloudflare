@@ -92,7 +92,7 @@ import {
   completeMcpSignIn,
   getAdditionalMcpHeaders,
   isAuthorizationHeader,
-  MCP_OAUTH_CALLBACK_PATH,
+  MCP_OAUTH_CALLBACK_URL,
   MCP_OAUTH_PENDING_FLOW_TTL_MS,
   mcpNamespace,
   parseCachedMcpToolsJson,
@@ -116,7 +116,6 @@ import {
   OpenAIChatGPTCallbackError,
   parseOpenAIChatGPTCallbackUrl,
 } from "./openai-chatgpt-oauth.ts";
-import { isTrustedOrigin } from "./origins.ts";
 import {
   API_KEY_PROVIDER_IDS,
   CALLBACK_OAUTH_PROVIDER_IDS,
@@ -307,10 +306,10 @@ const updateMcpServerBody = v.object({
 async function validateMcpConfigInput(
   name: string,
   input: v.InferOutput<typeof mcpHttpConfigSchema>,
-  context: { db: D1Database; userId: string; appOrigin: string },
+  context: { db: D1Database; userId: string },
   previous?: ReturnType<typeof parseStoredMcpConfig>,
 ): Promise<ReturnType<typeof validateRemoteMcpConfig>> {
-  const { db, userId, appOrigin } = context;
+  const { db, userId } = context;
   const { authentication, headers, ...config } = input;
   const headerEntries = headers.map(({ key, value }): [string, string] => [key, value]);
 
@@ -322,15 +321,11 @@ async function validateMcpConfigInput(
     if (!credential || !isSupportedProviderId(credential.provider)) {
       return { ok: false, error: "请选择属于你的有效 Provider 凭证。" };
     }
-    return validateRemoteMcpConfig(
-      name,
-      {
-        ...config,
-        headers: Object.fromEntries(headerEntries),
-        auth: { provider: credential.provider, credentialId: credential.id },
-      },
-      { appOrigin },
-    );
+    return validateRemoteMcpConfig(name, {
+      ...config,
+      headers: Object.fromEntries(headerEntries),
+      auth: { provider: credential.provider, credentialId: credential.id },
+    });
   }
 
   if (authentication.kind === "authorization") {
@@ -343,30 +338,22 @@ async function validateMcpConfigInput(
       if (saved.length === 0) return { ok: false, error: "请输入 Bearer Key。" };
       headerEntries.push(...saved);
     }
-    return validateRemoteMcpConfig(
-      name,
-      { ...config, headers: Object.fromEntries(headerEntries) },
-      { appOrigin },
-    );
+    return validateRemoteMcpConfig(name, { ...config, headers: Object.fromEntries(headerEntries) });
   }
 
   const settings = authentication.settings;
   const previousOAuth = previous && usesOAuth(previous) ? previous.oauth : undefined;
   const clientSecret = settings?.clientSecret || previousOAuth?.clientSecret;
   const clientName = settings?.clientName ?? previousOAuth?.clientName;
-  return validateRemoteMcpConfig(
-    name,
-    {
-      ...config,
-      headers: Object.fromEntries(headerEntries),
-      oauth: {
-        ...settings,
-        ...(clientSecret ? { clientSecret } : {}),
-        ...(clientName ? { clientName } : {}),
-      },
+  return validateRemoteMcpConfig(name, {
+    ...config,
+    headers: Object.fromEntries(headerEntries),
+    oauth: {
+      ...settings,
+      ...(clientSecret ? { clientSecret } : {}),
+      ...(clientName ? { clientName } : {}),
     },
-    { appOrigin },
-  );
+  });
 }
 
 const grantProjectMcpBody = v.object({
@@ -540,11 +527,11 @@ const cimdCache = cache({ cacheName: "pi-public-api", cacheControl: "public, max
 const api = baseApp
   // OAuth Client ID Metadata Documents (CIMD) fetched by third-party MCP authorization servers.
   .get("/mcp/oauth/client.json", cimdCache, (c) => {
-    return c.json(buildCimdDocument(new URL(c.req.url).origin), 200);
+    return c.json(buildCimdDocument(), 200);
   })
   .get("/mcp/oauth/:callbackId/client.json", cimdCache, (c) => {
     const callbackId = c.req.param("callbackId");
-    return c.json(buildCimdDocument(new URL(c.req.url).origin, callbackId), 200);
+    return c.json(buildCimdDocument(callbackId), 200);
   })
   // Authenticated responses must opt out of shared caching when Workers Cache is enabled.
   .use("*", async (c, next) => {
@@ -975,12 +962,10 @@ const api = baseApp
   .post("/mcp-servers", sValidator("json", createMcpServerBody), async (c) => {
     const { user } = c.get("auth");
     const { name, config } = c.req.valid("json");
-    const appOrigin = new URL(c.req.url).origin;
 
     const validated = await validateMcpConfigInput(name, config, {
       db: c.env.DB,
       userId: user.id,
-      appOrigin,
     });
     if (!validated.ok) {
       return c.json({ error: validated.error }, 400);
@@ -1015,7 +1000,7 @@ const api = baseApp
     }
 
     // Probe immediately: open/header servers sync tools right away; OAuth servers record 401 challenge.
-    await syncMcpServer(c.env, created.id, { appOrigin });
+    await syncMcpServer(c.env, created.id);
 
     const refreshed = await getUserMcpServer.run(c.env.DB, { id: created.id, user_id: user.id });
     return c.json({ server: formatUserMcpServer(refreshed ?? created) }, 201);
@@ -1032,17 +1017,16 @@ const api = baseApp
     }
 
     const patch = c.req.valid("json");
-    const appOrigin = new URL(c.req.url).origin;
     const prevConfig = parseStoredMcpConfig(existing.config_json);
     const nextName = patch.name ?? existing.name;
 
     const validated =
       patch.config === undefined
-        ? validateRemoteMcpConfig(nextName, prevConfig, { appOrigin })
+        ? validateRemoteMcpConfig(nextName, prevConfig)
         : await validateMcpConfigInput(
             nextName,
             patch.config,
-            { db: c.env.DB, userId: user.id, appOrigin },
+            { db: c.env.DB, userId: user.id },
             prevConfig,
           );
     if (!validated.ok) {
@@ -1094,7 +1078,7 @@ const api = baseApp
       return c.json({ error: "MCP server not found" }, 404);
     }
 
-    await syncMcpServer(c.env, updated.id, { appOrigin });
+    await syncMcpServer(c.env, updated.id);
     await syncAffectedProjectsForMcpServer(c.env, updated.id);
 
     const latest = await getUserMcpServer.run(c.env.DB, { id: updated.id, user_id: user.id });
@@ -1130,9 +1114,7 @@ const api = baseApp
       return c.json({ error: "MCP server not found" }, 404);
     }
 
-    const syncResult = await syncMcpServer(c.env, mcpServerId, {
-      appOrigin: new URL(c.req.url).origin,
-    });
+    const syncResult = await syncMcpServer(c.env, mcpServerId);
     await syncAffectedProjectsForMcpServer(c.env, mcpServerId);
 
     const latest = await getUserMcpServer.run(c.env.DB, { id: mcpServerId, user_id: user.id });
@@ -1173,13 +1155,10 @@ const api = baseApp
     const now = Date.now();
     await deleteExpiredMcpOAuthPendingFlows.run(c.env.DB, { now });
 
-    const appOrigin = new URL(c.req.url).origin;
-    const redirectUrl = `${appOrigin}${MCP_OAUTH_CALLBACK_PATH}`;
     const clientOptions = buildMcpOAuthClientOptions({
       db: c.env.DB,
       mcpServerId: existing.id,
       config,
-      appOrigin,
     });
     const challenge = parseMcpOAuthChallenge(existing.oauth_challenge_json);
 
@@ -1187,7 +1166,7 @@ const api = baseApp
     try {
       started = await startMcpSignIn({
         ...clientOptions,
-        redirectUrl,
+        redirectUrl: MCP_OAUTH_CALLBACK_URL,
         ...(challenge === undefined ? {} : { challenge }),
       });
     } catch (error) {
@@ -1196,7 +1175,7 @@ const api = baseApp
     }
 
     if (started.kind === "authorized") {
-      await syncMcpServer(c.env, existing.id, { appOrigin });
+      await syncMcpServer(c.env, existing.id);
       await syncAffectedProjectsForMcpServer(c.env, existing.id);
       const latest = await getUserMcpServer.run(c.env.DB, { id: existing.id, user_id: user.id });
       return c.json(
@@ -1213,7 +1192,7 @@ const api = baseApp
       state: started.state,
       user_id: user.id,
       mcp_server_id: existing.id,
-      redirect_url: redirectUrl,
+      redirect_url: MCP_OAUTH_CALLBACK_URL,
       authorization_url: started.authorizationUrl,
       authorization_redirect_url: started.redirectUrl,
       scope: started.scope ?? null,
@@ -1254,7 +1233,7 @@ const api = baseApp
   .get("/mcp/oauth/callback/:callbackId?", async (c) => {
     const { user } = c.get("auth");
     const redirectHome = (params: Record<string, string>) => {
-      const target = new URL("/", c.req.url);
+      const target = new URL(c.env.PI_ORIGIN);
       for (const [key, value] of Object.entries(params)) {
         target.searchParams.set(key, value);
       }
@@ -1296,7 +1275,6 @@ const api = baseApp
       return redirectHome({ mcpOAuthError: "对应的 MCP 服务器已不存在。" });
     }
 
-    const appOrigin = new URL(c.req.url).origin;
     const config = parseStoredMcpConfig(server.config_json);
     if (!usesOAuth(config)) {
       return redirectHome({ mcpOAuthError: "该 MCP 服务器已切换认证方式，不再使用 MCP OAuth。" });
@@ -1315,7 +1293,6 @@ const api = baseApp
           db: c.env.DB,
           mcpServerId: server.id,
           config,
-          appOrigin,
         }),
         redirectUrl: flow.redirect_url,
         authorization,
@@ -1331,7 +1308,7 @@ const api = baseApp
       });
     }
 
-    const syncResult = await syncMcpServer(c.env, server.id, { appOrigin });
+    const syncResult = await syncMcpServer(c.env, server.id);
     await syncAffectedProjectsForMcpServer(c.env, server.id);
 
     if (!syncResult.ok) {
@@ -1719,7 +1696,7 @@ const api = baseApp
 
     // Sync tools lazily if this server has never synced successfully yet.
     if (server.tools_synced_at === null) {
-      await syncMcpServer(c.env, server.id, { appOrigin: new URL(c.req.url).origin });
+      await syncMcpServer(c.env, server.id);
     }
 
     const existingGrants = await listProjectMcpGrants.run(c.env.DB, { project_id: projectId });
@@ -1878,15 +1855,14 @@ const api = baseApp
         created_at: now,
       });
 
-      const gatewayOrigin = new URL(c.req.url).origin;
       const nameArg =
         resolvedDefaultName !== null ? ` --name ${JSON.stringify(resolvedDefaultName)}` : "";
-      const command = `pi-env install --gateway ${gatewayOrigin} --code ${code}${nameArg}`;
+      const command = `pi-env install --gateway ${c.env.PI_ORIGIN} --code ${code}${nameArg}`;
 
       return c.json(
         {
           code,
-          gateway: gatewayOrigin,
+          gateway: c.env.PI_ORIGIN,
           command,
           targetHostId: resolvedTargetHostId,
           expiresAt,
@@ -2178,7 +2154,7 @@ const api = baseApp
       return c.json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
-    if (!isTrustedOrigin(c.req.header("origin"))) {
+    if (c.req.header("origin") !== c.env.PI_ORIGIN) {
       return c.json({ error: "Forbidden origin" }, 403);
     }
 

@@ -415,17 +415,12 @@ export class PiSessionClient extends EventTarget {
     return true;
   }
 
-  #wsUrl(): string {
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    return `${protocol}//${location.host}/api/projects/${encodeURIComponent(this.#projectId)}/ws`;
-  }
-
   #openSocket(): void {
     if (this.#closed) return;
     const status: ConnectionStatus = this.#reconnectAttempt === 0 ? "connecting" : "reconnecting";
     this.#setState({ ...this.#state, connection: status });
 
-    const socket = new WebSocket(this.#wsUrl());
+    const socket = new WebSocket(`/api/projects/${encodeURIComponent(this.#projectId)}/ws`);
     this.#socket = socket;
 
     socket.addEventListener("open", () => {

@@ -21,11 +21,16 @@ export const worker = defineWorker({
   },
 });
 
-export default defineConfig({
-  worker: {
-    ...worker,
-    env: {
-      OAUTH: bindings.worker({ worker: AuthWorker, exportName: "OAuthService" }),
+export default defineConfig(({ mode }) => {
+  const dev = mode === "development";
+  return {
+    worker: {
+      ...worker,
+      env: {
+        AUTH_ORIGIN: bindings.text(dev ? "http://localhost:8787" : "https://auth.zhexin.org"),
+        MCP_ORIGIN: bindings.text(dev ? "http://localhost:8791" : "https://mcp.zhexin.org"),
+        OAUTH: bindings.worker({ worker: AuthWorker, exportName: "OAuthService" }),
+      },
     },
-  },
+  };
 });

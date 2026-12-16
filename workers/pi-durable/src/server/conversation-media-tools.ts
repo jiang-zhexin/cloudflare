@@ -23,7 +23,6 @@ import {
 
 export interface ConversationMediaContext {
   readonly projectId: string | undefined;
-  readonly origin: string;
   readonly mediaKey: CryptoKey;
 }
 
@@ -366,7 +365,6 @@ function createReadConversationTool(getMediaContext: () => ConversationMediaCont
         const mediaItems: JsonObject[] = await Promise.all(
           rawMedia.map(async (block) => {
             const url = await buildEntryMediaUrl({
-              origin: mediaCtx.origin,
               projectId,
               entryId: entry.id,
               index: block.index,
@@ -588,7 +586,6 @@ function createSaveToUrlTool(getMediaContext: () => ConversationMediaContext) {
       );
 
       const url = await buildEntryMediaUrl({
-        origin: mediaCtx.origin,
         projectId: mediaCtx.projectId,
         entryId: entry.id,
         index: 0,

@@ -1,4 +1,6 @@
 ---
+import { env } from "cloudflare:workers";
+
 import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
@@ -59,7 +61,13 @@ export const prerender = true;
 <Layout title="工作台 · Zhexin Cloud">
   <div class="dashboard">
     <SiteHeader>
-      <a class="account-chip" data-account-link href="#" aria-label="前往账户中心" hidden>
+      <a
+        class="account-chip"
+        data-account-link
+        href={env.AUTH_ORIGIN}
+        aria-label="前往账户中心"
+        hidden
+      >
         <span data-chip-fallback aria-hidden="true"></span>
         <img
           class="chip-avatar-image"

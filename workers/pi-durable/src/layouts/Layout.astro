@@ -1,4 +1,6 @@
 ---
+import { env } from "cloudflare:workers";
+
 interface Props {
   title: string;
   interactiveWidget?: "resizes-visual" | "resizes-content" | "overlays-content";
@@ -11,7 +13,7 @@ const viewportContent = interactiveWidget
 ---
 
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-auth-origin={env.AUTH_ORIGIN}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content={viewportContent} />

@@ -13,7 +13,7 @@ import {
   type UserMcpServer,
   type UserProfile,
 } from "@/client/api.ts";
-import { AUTH_ORIGIN, formatDateTime, parseAvatarUrl } from "@/client/config.ts";
+import { formatDateTime, parseAvatarUrl } from "@/client/config.ts";
 import { copyCodeFromButton, highlightCodeElement } from "@/client/markdown/index.ts";
 
 class WorkspaceHome extends HTMLElement {
@@ -1145,7 +1145,6 @@ class WorkspaceHome extends HTMLElement {
     if (!link) return;
 
     const displayName = user.name || user.email;
-    link.href = AUTH_ORIGIN;
     link.title = `${displayName} · 前往账户中心`;
     link.setAttribute("aria-label", `${displayName}，前往账户中心`);
 

@@ -41,6 +41,7 @@ import {
   type OAuthChallenge,
   startMcpSignIn,
 } from "@earendil-works/pi-mcp/oauth";
+import { env } from "cloudflare:workers";
 import * as v from "valibot";
 
 import getMcpServerById from "../sql/get_mcp_server_by_id.sql";
@@ -52,60 +53,34 @@ import { createOwnerCredentialStore } from "./credentials.ts";
 import { createRegisteredProvider } from "./providers.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
-export const MCP_OAUTH_BASE_PATH = "/api/mcp/oauth";
-export const MCP_OAUTH_CALLBACK_PATH = `${MCP_OAUTH_BASE_PATH}/callback`;
+const MCP_OAUTH_BASE_URL = `${env.PI_ORIGIN}/api/mcp/oauth`;
+export const MCP_OAUTH_CALLBACK_URL = `${MCP_OAUTH_BASE_URL}/callback`;
 export const MCP_OAUTH_CLIENT_NAME = "Zhexin Pi";
 export const MCP_OAUTH_PENDING_FLOW_TTL_MS = 15 * 60 * 1000;
 export const MCP_EXTENSION_PREFIX = "mcp:";
 
 const MCP_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_SUMMARY_CHARS = 250;
-const PRODUCTION_APP_ORIGIN = "https://pi.zhexin.org";
 
-export function defaultMcpAppOrigin(): string | undefined {
-  return import.meta.env.DEV ? undefined : PRODUCTION_APP_ORIGIN;
-}
+const piUrl = new URL(env.PI_ORIGIN);
+const clientMetadataDocuments: McpClientMetadataDocuments | undefined =
+  piUrl.protocol === "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(piUrl.hostname)
+    ? {
+        baseUrl: MCP_OAUTH_BASE_URL,
+        listsRedirectUrl: (url) => url === MCP_OAUTH_CALLBACK_URL,
+      }
+    : undefined;
 
-export function canUseCimdOrigin(appOrigin: string): boolean {
-  try {
-    const parsed = new URL(appOrigin);
-    if (parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
-    return host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]";
-  } catch {
-    return false;
-  }
-}
-
-export function buildCimdDocument(appOrigin: string, callbackId?: string) {
-  const normalizedOrigin = appOrigin.replace(/\/+$/, "");
-  const clientId = callbackId
-    ? `${normalizedOrigin}${MCP_OAUTH_BASE_PATH}/${encodeURIComponent(callbackId)}/client.json`
-    : `${normalizedOrigin}${MCP_OAUTH_BASE_PATH}/client.json`;
-  const redirectUri = callbackId
-    ? `${normalizedOrigin}${MCP_OAUTH_CALLBACK_PATH}/${encodeURIComponent(callbackId)}`
-    : `${normalizedOrigin}${MCP_OAUTH_CALLBACK_PATH}`;
-
+export function buildCimdDocument(callbackId?: string) {
+  const suffix = callbackId ? `/${encodeURIComponent(callbackId)}` : "";
   return {
-    client_id: clientId,
+    client_id: `${MCP_OAUTH_BASE_URL}${suffix}/client.json`,
     client_name: MCP_OAUTH_CLIENT_NAME,
-    client_uri: normalizedOrigin,
-    redirect_uris: [redirectUri],
+    client_uri: env.PI_ORIGIN,
+    redirect_uris: [`${MCP_OAUTH_CALLBACK_URL}${suffix}`],
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
     token_endpoint_auth_method: "none",
-  };
-}
-
-export function buildClientMetadataDocuments(
-  appOrigin: string | undefined,
-): McpClientMetadataDocuments | undefined {
-  if (!appOrigin || !canUseCimdOrigin(appOrigin)) return undefined;
-  const normalizedOrigin = appOrigin.replace(/\/+$/, "");
-  const expectedCallback = `${normalizedOrigin}${MCP_OAUTH_CALLBACK_PATH}`;
-  return {
-    baseUrl: `${normalizedOrigin}${MCP_OAUTH_BASE_PATH}`,
-    listsRedirectUrl: (redirectUrl: string) => redirectUrl === expectedCallback,
   };
 }
 
@@ -122,20 +97,15 @@ export type RemoteMcpConfigValidation =
   | { readonly ok: false; readonly error: string };
 
 /** Validate Streamable HTTP settings and any owner-bound Provider credential reference. */
-export function validateRemoteMcpConfig(
-  name: string,
-  raw: unknown,
-  options: { readonly appOrigin?: string } = {},
-): RemoteMcpConfigValidation {
-  const documents = buildClientMetadataDocuments(options.appOrigin ?? defaultMcpAppOrigin());
+export function validateRemoteMcpConfig(name: string, raw: unknown): RemoteMcpConfigValidation {
   const validated = validateMcpServerConfig(
     name,
     raw,
-    documents === undefined
+    clientMetadataDocuments === undefined
       ? {}
       : {
           checkMetadataDocumentCallback: (callbackUrl) =>
-            callbackUrl === undefined || documents.listsRedirectUrl(callbackUrl)
+            callbackUrl === undefined || clientMetadataDocuments.listsRedirectUrl(callbackUrl)
               ? undefined
               : `oauth.callbackUrl "${callbackUrl}" is not listed in Client ID Metadata Documents`,
         },
@@ -401,53 +371,30 @@ export class D1McpOAuthServerStore implements McpOAuthServerStore {
   }
 }
 
-export function buildMcpOAuthClientOptions(options: {
+interface McpOAuthOptions {
   readonly db: D1Database;
   readonly mcpServerId: string;
   readonly config: McpHttpServerConfig;
-  readonly appOrigin?: string;
   readonly refreshQueue?: KeyedSerialQueue<string>;
-}): McpOAuthClientOptions {
-  const appOrigin = options.appOrigin ?? defaultMcpAppOrigin();
-  const documents = buildClientMetadataDocuments(appOrigin);
+}
+
+export function buildMcpOAuthClientOptions(options: McpOAuthOptions): McpOAuthClientOptions {
   return {
     serverUrl: options.config.url,
     store: new D1McpOAuthServerStore(options.db, options.mcpServerId, options.refreshQueue),
     settings: toMcpOAuthSettings(options.config.oauth),
     clientName: MCP_OAUTH_CLIENT_NAME,
-    ...(documents === undefined ? {} : { clientMetadataDocuments: documents }),
+    ...(clientMetadataDocuments === undefined ? {} : { clientMetadataDocuments }),
   };
 }
 
-export function createD1McpAuthProvider(options: {
-  readonly db: D1Database;
-  readonly mcpServerId: string;
-  readonly config: McpHttpServerConfig;
-  readonly appOrigin?: string;
-  readonly refreshQueue?: KeyedSerialQueue<string>;
-}): McpAuthProvider {
-  const appOrigin = options.appOrigin ?? defaultMcpAppOrigin();
-  const client = buildMcpOAuthClientOptions({
-    db: options.db,
-    mcpServerId: options.mcpServerId,
-    config: options.config,
-    ...(appOrigin === undefined ? {} : { appOrigin }),
-    ...(options.refreshQueue === undefined ? {} : { refreshQueue: options.refreshQueue }),
-  });
-  const redirectUrl = appOrigin
-    ? `${appOrigin.replace(/\/+$/, "")}${MCP_OAUTH_CALLBACK_PATH}`
-    : undefined;
-
+function createD1McpAuthProvider(options: McpOAuthOptions): McpAuthProvider {
+  const client = buildMcpOAuthClientOptions(options);
   let pendingChallengeWrite: Promise<void> = Promise.resolve();
   const provider = createMcpAuthProvider({
-    serverUrl: client.serverUrl,
-    store: client.store,
+    ...client,
     settings: () => client.settings,
-    clientName: client.clientName,
-    ...(client.clientMetadataDocuments === undefined
-      ? {}
-      : { clientMetadataDocuments: client.clientMetadataDocuments }),
-    ...(redirectUrl === undefined ? {} : { redirectUrl }),
+    redirectUrl: MCP_OAUTH_CALLBACK_URL,
     onChallenge: (challenge) => {
       pendingChallengeWrite = pendingChallengeWrite
         .then(() =>
@@ -528,11 +475,7 @@ export class McpClientManager {
     this.#mcp = env.MCP;
   }
 
-  async withClient<T>(
-    mcpServerId: string,
-    fn: (client: McpClient) => Promise<T>,
-    options: { readonly appOrigin?: string } = {},
-  ): Promise<T> {
+  async withClient<T>(mcpServerId: string, fn: (client: McpClient) => Promise<T>): Promise<T> {
     const row = await getMcpServerById.run(this.#db, { id: mcpServerId });
     if (row === null) {
       throw new Error("该 MCP 服务器已被删除或不可用。");
@@ -540,13 +483,7 @@ export class McpClientManager {
 
     const config = parseStoredMcpConfig(row.config_json);
     const runOnce = async (): Promise<T> => {
-      const conn = await this.#openConnection(
-        row.id,
-        row.user_id,
-        config,
-        row.config_json,
-        options.appOrigin,
-      );
+      const conn = await this.#openConnection(row.id, row.user_id, config, row.config_json);
       try {
         return await fn(conn.client);
       } catch (error) {
@@ -667,7 +604,6 @@ export class McpClientManager {
     userId: string,
     config: RemoteMcpConfig,
     fingerprint: string,
-    appOrigin?: string,
   ): Promise<PooledConnection> {
     const authentication = config.auth ? "provider" : usesOAuth(config) ? "oauth" : "authorization";
     const authProvider = config.auth
@@ -677,7 +613,6 @@ export class McpClientManager {
             db: this.#db,
             mcpServerId,
             config,
-            ...(appOrigin === undefined ? {} : { appOrigin }),
             refreshQueue: this.#refreshQueue,
           })
         : undefined;
@@ -688,7 +623,7 @@ export class McpClientManager {
       ...(config.headers === undefined ? {} : { headers: config.headers }),
       ...(authProvider === undefined ? {} : { authProvider }),
       fetch: (url, init) => {
-        if (new URL(url).hostname === "mcp.zhexin.org") {
+        if (new URL(url).origin === env.MCP_ORIGIN) {
           return this.#mcp.fetch(url, { ...init, redirect: "error" });
         }
         return fetch(url, config.auth ? { ...init, redirect: "error" } : init);
@@ -734,7 +669,6 @@ export class McpClientManager {
 export async function syncMcpServer(
   env: Pick<Env, "DB" | "MCP">,
   mcpServerId: string,
-  options: { readonly manager?: McpClientManager; readonly appOrigin?: string } = {},
 ): Promise<
   | {
       readonly ok: true;
@@ -745,17 +679,13 @@ export async function syncMcpServer(
   | { readonly ok: false; readonly authRequired: boolean; readonly error: string }
 > {
   const db = env.DB;
-  const manager = options.manager ?? new McpClientManager(env);
+  const manager = new McpClientManager(env);
   const now = Date.now();
   try {
-    const synced = await manager.withClient(
-      mcpServerId,
-      async (client) => {
-        const tools = await client.listTools();
-        return { tools, instructions: client.instructions };
-      },
-      options.appOrigin === undefined ? {} : { appOrigin: options.appOrigin },
-    );
+    const synced = await manager.withClient(mcpServerId, async (client) => {
+      const tools = await client.listTools();
+      return { tools, instructions: client.instructions };
+    });
 
     await updateUserMcpServerTools.run(db, {
       id: mcpServerId,

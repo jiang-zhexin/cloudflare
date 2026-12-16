@@ -1,9 +1,10 @@
 import { OAuthError } from "@cloudflare/workers-oauth-provider";
+import { env } from "cloudflare:workers";
 
 export const BGM_OAUTH_AUTHORIZE_URL = "https://bgm.tv/oauth/authorize";
 export const BGM_OAUTH_TOKEN_URL = "https://bgm.tv/oauth/access_token";
-export const DEFAULT_BGM_USER_AGENT =
-  "jiang-zhexin/cloudflare-mcp/1.0.0 (https://mcp.zhexin.org/bangumi)";
+export const BANGUMI_RESOURCE_URL = `${env.MCP_ORIGIN}/bangumi`;
+export const DEFAULT_BGM_USER_AGENT = `jiang-zhexin/cloudflare-mcp/1.0.0 (${BANGUMI_RESOURCE_URL})`;
 
 export interface BgmOAuthTokenResponse {
   access_token: string;

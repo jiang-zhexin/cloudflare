@@ -1,14 +1,9 @@
 import { insufficientScope, OAuthResourceServer } from "@cloudflare/workers-oauth-provider";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { env } from "cloudflare:workers";
 
-import { BangumiClient } from "./client.ts";
+import { BANGUMI_RESOURCE_URL, BangumiClient } from "./client.ts";
 import { createBgmMcpServer } from "./server.ts";
-
-const OAUTH_ISSUER = import.meta.env.DEV ? "http://localhost:8787" : "https://auth.zhexin.org";
-
-export const BANGUMI_RESOURCE_URL = import.meta.env.DEV
-  ? "http://localhost:8791/bangumi"
-  : "https://mcp.zhexin.org/bangumi";
 
 const REQUIRED_SCOPES = ["bangumi:mcp"];
 
@@ -20,7 +15,7 @@ interface BgmAccessTokenProps {
 export const bangumiResourceServer = new OAuthResourceServer<Env, BgmAccessTokenProps>({
   resourceMetadata: {
     resource: BANGUMI_RESOURCE_URL,
-    authorization_servers: [OAUTH_ISSUER],
+    authorization_servers: [env.AUTH_ORIGIN],
     resource_name: "Bangumi MCP",
   },
   requiredScopes: REQUIRED_SCOPES,

@@ -5,7 +5,7 @@ import { TRUSTED_ORIGINS } from "./origins.ts";
 
 export const auth = betterAuth({
   database: env.DB,
-  baseURL: env.BETTER_AUTH_URL,
+  baseURL: env.AUTH_ORIGIN,
   secret: env.BETTER_AUTH_SECRET,
   trustedOrigins: TRUSTED_ORIGINS,
   session: {
@@ -33,7 +33,7 @@ export const auth = betterAuth({
       : {
           crossSubDomainCookies: {
             enabled: true,
-            domain: ".zhexin.org",
+            domain: env.COOKIE_DOMAIN,
           },
         }),
   },

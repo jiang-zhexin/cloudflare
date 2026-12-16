@@ -4,6 +4,7 @@ import GitHubIcon from "@/assets/icons/github.svg";
 import LockIcon from "@/assets/icons/lock.svg";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
+import { TRUSTED_ORIGINS } from "@/lib/origins.ts";
 
 export const prerender = true;
 ---
@@ -11,7 +12,7 @@ export const prerender = true;
 <Layout title="登录 Zhexin Cloud">
   <SiteHeader />
   <main class="login-page">
-    <auth-login class="login-stack" callback-url="/" error-callback-url="/login">
+    <auth-login class="login-stack" trusted-origins={TRUSTED_ORIGINS.join(" ")}>
       <section class="login-card" aria-labelledby="login-title">
         <Icon class="brand-mark" width={56} height={48} aria-hidden="true" />
 

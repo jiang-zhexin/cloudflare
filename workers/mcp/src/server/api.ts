@@ -29,7 +29,7 @@ const deepseek = new Hono<AppEnv>();
 deepseek.use(methodNotAllowed({ app: deepseek }));
 deepseek.use(async (c, next) => {
   const origin = c.req.header("Origin");
-  if (origin !== undefined && origin !== "https://mcp.zhexin.org") {
+  if (origin !== undefined && origin !== c.env.MCP_ORIGIN) {
     return c.body(null, 403);
   }
   await next();

@@ -1,15 +1,7 @@
-export const AUTH_ORIGIN = import.meta.env.DEV
-  ? "http://localhost:8787"
-  : "https://auth.zhexin.org";
-
-export function authLoginUrl(returnTo: string = location.href): string {
-  const url = new URL("/login", AUTH_ORIGIN);
-  url.searchParams.set("callbackURL", returnTo);
-  return url.href;
-}
-
-export function redirectToLogin(returnTo?: string): void {
-  location.replace(authLoginUrl(returnTo));
+export function redirectToLogin(): void {
+  const url = new URL("/login", document.documentElement.dataset.authOrigin!);
+  url.searchParams.set("callbackURL", location.href);
+  location.replace(url.href);
 }
 
 export function parseAvatarUrl(value: string | null | undefined): string | null {

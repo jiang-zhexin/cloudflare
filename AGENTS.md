@@ -46,8 +46,9 @@ workers/
 ### 3. 统一认证与多子域约定
 
 - 认证逻辑集中在 `workers/auth`（生产域 `auth.zhexin.org`），业务 Worker（如 `pi.zhexin.org`）通过 `AUTH` Service Binding 调用 `getSession` / `getUsersByIds`，不重复实现登录与会话管理。
-- 生产环境使用跨子域 Cookie；本地开发通过 `import.meta.env.DEV` 在编译期切换开发源与 Cookie 策略。
-- 可信来源（`trustedOrigins` / CORS）使用显式硬编码白名单维护，新增子域时同步更新。
+- 自有服务地址只在各 Worker 的 `cloudflare.config.ts` 中按 `mode` 用 `bindings.text()` 声明（`AUTH_ORIGIN`、`PI_ORIGIN`、`MCP_ORIGIN`）。统一使用 `http(s)://host[:port]`，不带尾斜杠、路径、查询或片段。路径以 `/` 开头，直接拼接，不在运行时清理尾斜杠或从请求推导服务地址。
+- 本地开发使用 `localhost` 和固定端口。可信来源（`trustedOrigins` / CORS / WebSocket）按需使用上述 Origin 精确匹配；生产环境跨子域 Cookie 使用独立的 `COOKIE_DOMAIN`。
+- 静态页面在 Astro frontmatter 从 `cloudflare:workers` 的 `env` 读取公开配置；仅将浏览器需要的公开值通过 HTML 属性传递，不暴露 Secret。
 - 前端请求返回 `401` 时统一跳转至认证中心 `/login?callbackURL=<当前地址>`。
 
 ### 4. 数据库与 Reylo 规范

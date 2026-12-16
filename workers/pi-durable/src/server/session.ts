@@ -128,8 +128,6 @@ const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
 const CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX = "app:env-ctx:";
 const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
 const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
-const MEDIA_ORIGIN_STORAGE_KEY = "app:media-origin";
-const PRODUCTION_APP_ORIGIN = "https://pi.zhexin.org";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
@@ -401,7 +399,6 @@ export class Session extends DurableObject<Env> {
   #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
   #scheduleRunnerTask!: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
   #mediaKey!: CryptoKey;
-  #mediaOrigin = PRODUCTION_APP_ORIGIN;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
   readonly #envContextCache = new Map<number, LockedEnvPromptContext | null>();
@@ -480,26 +477,18 @@ export class Session extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(fallback);
     }
 
-    const [projectId, settings, conversationMeta, storedMediaSecret, storedMediaOrigin] =
-      await Promise.all([
-        this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
-        this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
-        this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
-        this.ctx.storage.get<string>(MEDIA_SECRET_STORAGE_KEY),
-        import.meta.env.DEV
-          ? this.ctx.storage.get<string>(MEDIA_ORIGIN_STORAGE_KEY)
-          : Promise.resolve(undefined),
-      ]);
+    const [projectId, settings, conversationMeta, storedMediaSecret] = await Promise.all([
+      this.ctx.storage.get<string>(PROJECT_ID_STORAGE_KEY),
+      this.ctx.storage.get<ProjectAgentSettings>(SETTINGS_STORAGE_KEY),
+      this.ctx.storage.get<Record<string, ConversationMetaEntry>>(CONVERSATION_META_STORAGE_KEY),
+      this.ctx.storage.get<string>(MEDIA_SECRET_STORAGE_KEY),
+    ]);
     let mediaSecret = storedMediaSecret;
     if (typeof mediaSecret !== "string" || mediaSecret.length < 32) {
       mediaSecret = generateOpaqueToken(32);
       await this.ctx.storage.put(MEDIA_SECRET_STORAGE_KEY, mediaSecret);
     }
     this.#mediaKey = await importMediaSecretKey(mediaSecret);
-    this.#mediaOrigin =
-      import.meta.env.DEV && typeof storedMediaOrigin === "string" && storedMediaOrigin.length > 0
-        ? storedMediaOrigin
-        : PRODUCTION_APP_ORIGIN;
     this.#projectId = projectId;
     this.#conversationMeta = conversationMeta ?? {};
 
@@ -620,7 +609,6 @@ export class Session extends DurableObject<Env> {
           envContextStore,
           getMediaContext: () => ({
             projectId: this.#projectId,
-            origin: this.#mediaOrigin,
             mediaKey: this.#mediaKey,
           }),
         });
@@ -1341,18 +1329,6 @@ export class Session extends DurableObject<Env> {
     }
 
     await this.#ensureProjectId(projectId);
-
-    if (import.meta.env.DEV) {
-      try {
-        const origin = new URL(request.url).origin;
-        if (origin !== this.#mediaOrigin) {
-          this.#mediaOrigin = origin;
-          await this.ctx.storage.put(MEDIA_ORIGIN_STORAGE_KEY, origin);
-        }
-      } catch {
-        // Ignore malformed URLs and keep the current media origin.
-      }
-    }
 
     const pair = new WebSocketPair();
     const client = pair[0];

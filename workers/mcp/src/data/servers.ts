@@ -1,3 +1,5 @@
+import { env } from "cloudflare:workers";
+
 export interface McpServerEntry {
   id: string;
   name: string;
@@ -10,7 +12,7 @@ export interface McpServerEntry {
   docsHref?: string;
 }
 
-export const MCP_ORIGIN = "https://mcp.zhexin.org";
+export const { MCP_ORIGIN } = env;
 
 export const MCP_SERVERS: readonly McpServerEntry[] = [
   {
