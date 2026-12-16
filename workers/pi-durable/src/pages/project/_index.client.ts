@@ -718,7 +718,7 @@ class ProjectChat extends HTMLElement {
       if (!this.#chatInput) return;
       this.#chatInput.placeholder = coarsePointerQuery.matches
         ? "输入消息…"
-        : "输入消息…（Enter 发送，Shift+Enter 换行）";
+        : "输入消息…（Enter发送，Shift+Enter换行）";
     };
     syncInputPlaceholder();
     coarsePointerQuery.addEventListener("change", syncInputPlaceholder, { signal });

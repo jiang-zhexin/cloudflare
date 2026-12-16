@@ -29,23 +29,23 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
           DEEPSEEK TOOLS × PI MCP
         </p>
         <h1 id="hero-title">
-          在 Pi 里，直接用上
+          在Pi里，直接用上
           <br />
-          <em>DeepSeek</em> 联网工具。
+          <em>DeepSeek</em>联网工具。
         </h1>
         <p class="hero-description">
-          专为 Pi 客户端凭证体系适配的远程 MCP。
+          专为Pi客户端凭证体系适配的远程MCP。
           <br class="desktop-break" />
-          直接复用你在 Pi 中已授权的 DeepSeek 凭证。
+          直接复用你在Pi中已授权的DeepSeek凭证。
         </p>
         <div class="hero-actions">
           <a class="button primary" href="#config">
-            接入 Pi Coding Agent
+            接入Pi Coding Agent
           </a>
         </div>
         <ul class="benefits" aria-label="服务特点">
           <li>
-            <span aria-hidden="true">✦</span> 复用 Pi 的 DeepSeek 凭证
+            <span aria-hidden="true">✦</span> 复用Pi的DeepSeek凭证
           </li>
           <li>
             <span aria-hidden="true">✦</span> 无状态实时透传
@@ -63,11 +63,11 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
           authProvider="deepseek"
           tag="PI MCP"
           title="一行凭证映射，即刻联网检索。"
-          subtitle="添加到 Pi 的 MCP 配置即可自动复用 DeepSeek 凭证"
-          footnote="由 Pi 自动注入凭证头，本服务无状态转发且不持久化你的 API Key"
+          subtitle="添加到Pi的MCP配置即可自动复用DeepSeek凭证"
+          footnote="由Pi自动注入凭证头，本服务无状态转发且不持久化你的API Key"
         />
         <p class="preview-caption">
-          Pi 客户端 <span aria-hidden="true">⟷</span> DeepSeek MCP
+          Pi客户端 <span aria-hidden="true">⟷</span> DeepSeek MCP
           <span aria-hidden="true">⟷</span> DeepSeek Tools API
         </p>
       </div>
@@ -80,7 +80,7 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
             INCLUDED TOOLS
           </p>
           <h2 id="tools-title">两个专注的联网工具。</h2>
-          <p>轻量封装 DeepSeek 官方搜索与网页抓取能力。</p>
+          <p>轻量封装DeepSeek官方搜索与网页抓取能力。</p>
         </div>
 
         <div class="tool-grid">
@@ -91,18 +91,16 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
             </div>
             <h3>DeepSeek Web Search</h3>
             <p>
-              检索公开网页并按相关性重排，返回标题、链接、发布日期、摘要以及可选页面正文；支持
-              <code>site:</code>、<code>-site:</code>、<code>lang:</code>、<code>after:</code>、
-              <code>before:</code> 等检索语法。
+              检索公开网页并按相关性重排，返回标题、链接、发布日期、摘要以及可选页面正文；支持<code>site:</code>、<code>-site:</code>、<code>lang:</code>、<code>after:</code>、<code>before:</code>等检索语法。
             </p>
             <dl class="tool-meta">
               <div>
                 <dt>返回条数</dt>
-                <dd>默认 10 条，最高 50 条</dd>
+                <dd>默认10条，最高50条</dd>
               </div>
               <div>
                 <dt>查询上限</dt>
-                <dd>128 个 Unicode 字符</dd>
+                <dd>128个Unicode字符</dd>
               </div>
             </dl>
           </article>
@@ -114,17 +112,17 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
             </div>
             <h3>DeepSeek Web Fetch</h3>
             <p>
-              传入公开 HTTP(S) 链接，提取规范化的页面标题与 Markdown
-              正文，适合在搜索命中后继续深读文档、发布说明或技术文章。
+              传入公开HTTP(S)
+              链接，提取规范化的页面标题与Markdown正文，适合在搜索命中后继续深读文档、发布说明或技术文章。
             </p>
             <dl class="tool-meta">
               <div>
                 <dt>输出格式</dt>
-                <dd>标题 + Markdown 正文</dd>
+                <dd>标题 + Markdown正文</dd>
               </div>
               <div>
                 <dt>请求限制</dt>
-                <dd>公开 HTTP(S) URL</dd>
+                <dd>公开HTTP(S) URL</dd>
               </div>
             </dl>
           </article>
@@ -138,29 +136,29 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
           GOOD TO KNOW
         </p>
         <h2 id="faq-title">常见问题。</h2>
-        <p>关于 Pi 凭证复用、安全边界与调用计费。</p>
+        <p>关于Pi凭证复用、安全边界与调用计费。</p>
       </div>
 
       <div class="faq-list">
         <details>
           <summary>
-            为什么只推荐在 Pi 中使用？<span class="disclosure-icon" aria-hidden="true"></span>
+            为什么只推荐在Pi中使用？<span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            Pi 原生支持通过 <code>"auth": {'{ "provider": "deepseek" }'}</code>
-            复用已托管的 DeepSeek 凭证，不需要在本地配置里暴露明文 API Key。其他支持自定义
-            <code>Authorization: Bearer</code> 请求头的 MCP 客户端技术上也能连上，但本服务主要围绕
-            Pi 的鉴权方式维护。
+            Pi原生支持通过<code>"auth": {'{ "provider": "deepseek" }'}</code>
+            复用已托管的DeepSeek凭证，不需要在本地配置里暴露明文API Key。其他支持自定义
+            <code>Authorization: Bearer</code>
+            请求头的MCP客户端技术上也能连上，但本服务主要围绕Pi的鉴权方式维护。
           </p>
         </details>
         <details>
           <summary>
-            本服务会保存或记录我的 DeepSeek API Key 吗？
+            本服务会保存或记录我的DeepSeek API Key吗？
             <span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            不会。服务完全无状态运行，每次调用仅将请求中的 Bearer Token 实时转发给
-            <code>https://api.deepseek.com/v1/tools/*</code>，不会写入数据库、KV 或持久化日志。
+            不会。服务完全无状态运行，每次调用仅将请求中的Bearer
+            Token实时转发给<code>https://api.deepseek.com/v1/tools/*</code>，不会写入数据库、KV或持久化日志。
           </p>
         </details>
         <details>
@@ -168,17 +166,16 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
             调用会如何计费？<span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            本 MCP 服务本身不收取额外费用；实际搜索与抓取请求直接使用你自己的 DeepSeek 账号发起，按
-            DeepSeek 官方计费与配额规则结算。
+            本MCP服务本身不收取额外费用；实际搜索与抓取请求直接使用你自己的DeepSeek账号发起，按DeepSeek官方计费与配额规则结算。
           </p>
         </details>
         <details>
           <summary>
-            为什么只允许 POST 请求？<span class="disclosure-icon" aria-hidden="true"></span>
+            为什么只允许POST请求？<span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            该端点采用无状态 Streamable HTTP JSON 响应模式，不维持长连接会话，因此仅接受
-            <code>POST</code> 请求。
+            该端点采用无状态Streamable HTTP
+            JSON响应模式，不维持长连接会话，因此仅接受<code>POST</code>请求。
           </p>
         </details>
       </div>
@@ -188,14 +185,14 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
   <SiteFooter
     brandLabel="deepseek·mcp"
     brandHref="/docs/deepseek"
-    description="基于 DeepSeek Tools 封装的无状态远程 MCP 服务，非 DeepSeek 官方产品。"
+    description="基于DeepSeek Tools封装的无状态远程MCP服务，非DeepSeek官方产品。"
     links={[
       {
-        label: "DeepSeek Tools 文档",
+        label: "DeepSeek Tools文档",
         href: "https://api-docs.deepseek.com/zh-cn/guides/search/",
         external: true,
       },
-      { label: "MCP 协议", href: "https://modelcontextprotocol.io", external: true },
+      { label: "MCP协议", href: "https://modelcontextprotocol.io", external: true },
     ]}
   />
 </Layout>

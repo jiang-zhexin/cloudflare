@@ -34,21 +34,21 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
         <h1 id="hero-title">
           让喜欢的作品，
           <br />
-          接上你的 <em>AI。</em>
+          接上你的<em>AI。</em>
         </h1>
         <p class="hero-description">
           找一部好番，记下追番进度，整理你的收藏。
           <br class="desktop-break" />
-          把这些小事，交给懂你指令的 AI 助手。
+          把这些小事，交给懂你指令的AI助手。
         </p>
         <div class="hero-actions">
           <a class="button primary" href="#connect">
-            连接 Bangumi
+            连接Bangumi
           </a>
         </div>
         <ul class="benefits" aria-label="服务特点">
           <li>
-            <span aria-hidden="true">✦</span> 官方 OAuth 授权
+            <span aria-hidden="true">✦</span> 官方OAuth授权
           </li>
           <li>
             <span aria-hidden="true">✦</span> 无需本地部署
@@ -64,11 +64,11 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
           serverKey="bangumi"
           endpoint={BANGUMI_ENDPOINT}
           title="一个地址，连接你的番组计划。"
-          subtitle="添加到支持远程 MCP 与 OAuth 的客户端"
-          footnote="首次连接时，按客户端提示完成 Bangumi 授权"
+          subtitle="添加到支持远程MCP与OAuth的客户端"
+          footnote="首次连接时，按客户端提示完成Bangumi授权"
         />
         <p class="preview-caption">
-          你的 AI 助手 <span aria-hidden="true">⟷</span> Bangumi MCP
+          你的AI助手 <span aria-hidden="true">⟷</span> Bangumi MCP
           <span aria-hidden="true">⟷</span> 番组计划
         </p>
       </div>
@@ -82,7 +82,7 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
         <li>OpenCode</li>
         <li>Codex</li>
         <li>Claude Code</li>
-        <li>更多 MCP 客户端</li>
+        <li>更多MCP客户端</li>
       </ul>
     </div>
 
@@ -120,12 +120,10 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
           <p class="small-label">03 / 记录喜欢</p>
           <h3>看到哪了？一句话记下来。</h3>
           <p>标记想看、在看和看过，打分、写短评、更新进度，还可以收藏人物、角色与管理目录。</p>
-          <blockquote>“把这部番标记为在看，进度更新到第 3 话。”</blockquote>
+          <blockquote>“把这部番标记为在看，进度更新到第3话。”</blockquote>
         </article>
       </div>
-      <p class="section-note">
-        以上为对话示例；实际结果取决于 Bangumi 数据与客户端的工具调用能力。
-      </p>
+      <p class="section-note">以上为对话示例；实际结果取决于Bangumi数据与客户端的工具调用能力。</p>
     </section>
 
     <section class="setup-section" id="connect" aria-labelledby="connect-title">
@@ -142,7 +140,7 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
           <p>
             无需下载额外的服务端，
             <br />
-            也不用手动粘贴 Bangumi 访问令牌。
+            也不用手动粘贴Bangumi访问令牌。
           </p>
         </div>
         <ol class="steps">
@@ -151,10 +149,9 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
               01
             </span>
             <div>
-              <h3>添加远程 MCP 服务</h3>
+              <h3>添加远程MCP服务</h3>
               <p>
-                在客户端的 MCP 设置中添加下方地址，或使用上方的 JSON
-                配置。不同客户端的配置格式可能不同。
+                在客户端的MCP设置中添加下方地址，或使用上方的JSON配置。不同客户端的配置格式可能不同。
               </p>
               <code class="endpoint">{BANGUMI_ENDPOINT}</code>
             </div>
@@ -164,8 +161,8 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
               02
             </span>
             <div>
-              <h3>在 Bangumi 完成授权</h3>
-              <p>首次启用服务时，跟随客户端打开的授权页面，登录 Bangumi 并确认授权。</p>
+              <h3>在Bangumi完成授权</h3>
+              <p>首次启用服务时，跟随客户端打开的授权页面，登录Bangumi并确认授权。</p>
             </div>
           </li>
           <li>
@@ -194,30 +191,29 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
       <div class="faq-list">
         <details name="faq">
           <summary>
-            需要什么样的 AI 客户端？<span class="disclosure-icon" aria-hidden="true"></span>
+            需要什么样的AI客户端？<span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            需要支持远程 MCP URL 和 OAuth 授权流程的客户端，例如 Pi、DeepSeek Harness、OpenCode、
+            需要支持远程MCP URL和OAuth授权流程的客户端，例如Pi、DeepSeek Harness、OpenCode、
             Codex、Claude Code。
           </p>
         </details>
         <details name="faq">
           <summary>
-            我的 Bangumi 密码会交给服务吗？<span class="disclosure-icon" aria-hidden="true"></span>
+            我的Bangumi密码会交给服务吗？<span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            不会。授权通过 Zhexin Auth 与 Bangumi 官方 OAuth
-            完成，本服务不接触你的账号密码。授权服务会保存 Bangumi 下发的访问令牌，令牌加密存储在
-            Cloudflare KV 中，并在过期后自动刷新。
+            不会。授权通过Zhexin
+            Auth与Bangumi官方OAuth完成，本服务不接触你的账号密码。授权服务会保存Bangumi下发的访问令牌，令牌加密存储在Cloudflare
+            KV中，并在过期后自动刷新。
           </p>
         </details>
         <details name="faq">
           <summary>
-            AI 会修改我的收藏吗？<span class="disclosure-icon" aria-hidden="true"></span>
+            AI会修改我的收藏吗？<span class="disclosure-icon" aria-hidden="true"></span>
           </summary>
           <p>
-            可以。收藏、打分、更新进度和编辑目录等写操作，都以你的身份执行，效果与你在 bgm.tv
-            上手动操作相同。
+            可以。收藏、打分、更新进度和编辑目录等写操作，都以你的身份执行，效果与你在bgm.tv上手动操作相同。
           </p>
         </details>
         <details name="faq">
@@ -231,9 +227,9 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
               target="_blank"
               rel="noopener noreferrer"
             >
-              Bangumi 的应用授权管理页面
+              Bangumi的应用授权管理页面
             </a>
-            移除授权，并在 AI 客户端中删除该 MCP 服务配置。
+            移除授权，并在AI客户端中删除该MCP服务配置。
           </p>
         </details>
       </div>
@@ -243,10 +239,10 @@ const BANGUMI_ENDPOINT = `${MCP_ORIGIN}/bangumi`;
   <SiteFooter
     brandLabel="bangumi·mcp"
     brandHref="/docs/bangumi"
-    description="连接 AI 与番组计划，非 Bangumi 官方产品。"
+    description="连接AI与番组计划，非Bangumi官方产品。"
     links={[
       { label: "Bangumi", href: "https://bgm.tv", external: true },
-      { label: "MCP 协议", href: "https://modelcontextprotocol.io", external: true },
+      { label: "MCP协议", href: "https://modelcontextprotocol.io", external: true },
     ]}
   />
 </Layout>

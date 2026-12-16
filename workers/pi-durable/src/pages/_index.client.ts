@@ -846,7 +846,7 @@ class WorkspaceHome extends HTMLElement {
       this.#createAuthModeField.hidden = !supportsBoth;
     }
     if (this.#createOAuthRadioLabel) {
-      this.#createOAuthRadioLabel.textContent = option?.dataset.oauthLabel || "OAuth 授权";
+      this.#createOAuthRadioLabel.textContent = option?.dataset.oauthLabel || "OAuth授权";
     }
     if (!supportsBoth) {
       if (this.#createApiKeyRadio) {
@@ -1728,7 +1728,7 @@ class WorkspaceHome extends HTMLElement {
         if (!server || !this.#deleteMcpDialog) return;
         this.#deletingMcpServerId = server.id;
         if (this.#deleteMcpCopy) {
-          this.#deleteMcpCopy.textContent = `确认删除 MCP 服务器「${server.name}」(${server.url})？所有已授权使用它的项目将自动移除该 MCP，且操作不可撤销。`;
+          this.#deleteMcpCopy.textContent = `确认删除MCP服务器「${server.name}」(${server.url})？所有已授权使用它的项目将自动移除该MCP，且操作不可撤销。`;
         }
         this.#deleteMcpDialog.showPopover();
         break;
@@ -1818,10 +1818,10 @@ class WorkspaceHome extends HTMLElement {
           authBadge.textContent = "Authorization";
           authBadge.classList.add("neutral");
         } else if (server.oauthConnected) {
-          authBadge.textContent = "OAuth 已授权";
+          authBadge.textContent = "OAuth已授权";
           authBadge.classList.remove("neutral");
         } else if (server.authRequired) {
-          authBadge.textContent = "待 OAuth 授权";
+          authBadge.textContent = "待OAuth授权";
           authBadge.classList.add("neutral");
         } else if (server.headers.length > 0) {
           authBadge.textContent = `Header (${server.headers.length})`;
@@ -1848,7 +1848,7 @@ class WorkspaceHome extends HTMLElement {
         if (server.toolsSyncedAt !== null) {
           parts.push(`同步于 ${formatDateTime(server.toolsSyncedAt)}`);
         } else if (server.usesOAuth && server.authRequired && !server.oauthConnected) {
-          parts.push("请点击「OAuth 授权」完成连接");
+          parts.push("请点击「OAuth授权」完成连接");
         }
         metaEl.textContent = parts.join(" · ");
       }
@@ -1876,7 +1876,7 @@ class WorkspaceHome extends HTMLElement {
       if (oauthCtaBtn) {
         oauthCtaBtn.hidden = !needsOAuthCta;
         oauthCtaBtn.disabled = busyLabel !== undefined;
-        oauthCtaBtn.textContent = busyLabel ?? "OAuth 授权";
+        oauthCtaBtn.textContent = busyLabel ?? "OAuth授权";
         oauthCtaBtn.dataset.mcpServerId = server.id;
       }
       if (moreBtn) {
@@ -1948,10 +1948,10 @@ class WorkspaceHome extends HTMLElement {
     if (oauthHint) {
       oauthHint.textContent =
         this.#mcpSavedAuth === "authorization"
-          ? "保存后将移除已设置的 Authorization，并在服务器要求时进行 OAuth 授权。"
+          ? "保存后将移除已设置的Authorization，并在服务器要求时进行OAuth授权。"
           : this.#mcpSavedAuth === "provider"
-            ? "保存后将解除凭证绑定，并在服务器要求时进行 OAuth 授权。"
-            : "仅在服务器要求时进行 OAuth 授权。";
+            ? "保存后将解除凭证绑定，并在服务器要求时进行OAuth授权。"
+            : "仅在服务器要求时进行OAuth授权。";
     }
   }
 
@@ -2003,8 +2003,8 @@ class WorkspaceHome extends HTMLElement {
 
     if (this.#mcpDialogTitle) {
       this.#mcpDialogTitle.textContent = server
-        ? `编辑 MCP 服务器 · ${server.name}`
-        : "添加 MCP 服务器";
+        ? `编辑MCP服务器 · ${server.name}`
+        : "添加MCP服务器";
     }
 
     const nameInput = form.querySelector<HTMLInputElement>("#mcp-name");
@@ -2169,7 +2169,7 @@ class WorkspaceHome extends HTMLElement {
             this.#mcpDialog?.hidePopover();
             if (this.#mcpStatus) {
               this.#mcpStatus.textContent = `已保存「${server.name}」，但启动 OAuth 授权失败：${
-                oauthError instanceof ApiError ? oauthError.message : "请点击「OAuth 授权」重试。"
+                oauthError instanceof ApiError ? oauthError.message : "请点击「OAuth授权」重试。"
               }`;
             }
             return;

@@ -77,10 +77,7 @@ workers/
 - **弹窗与菜单统一使用 Popover API**：
   - 模态/确认/表单弹窗使用 `<dialog popover="auto">` + `showPopover()` / `hidePopover()`，取消按钮优先声明式 `popovertarget` + `popovertargetaction="hide"`，原生支持点击弹窗外部和按 `Esc` 关闭。
   - 浮层菜单使用 `<div popover="auto">` 配合 CSS Anchor Positioning（`position-area`、`position-try-fallbacks`，并对不支持的浏览器提供轻量坐标回退）。
-- 表单与输入细节：
-  - 多行自适应输入框优先使用 `field-sizing: content`。
-  - Enter 发送消息必须兼容中文等 IME 输入法（检查 `event.isComposing || event.keyCode === 229`）。
-- 滚动条在全局布局统一使用标准 `scrollbar-width: thin` 与 `scrollbar-color`（透明轨道 + 低对比干扰柔和滑块），并适配 `@media (prefers-contrast: more)` 与旧版 WebKit 回退。
+- 全局启用 autospace，无需手动添加空格
 
 ### 2. 视觉体系与交互模式
 

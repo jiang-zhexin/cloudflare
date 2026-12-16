@@ -340,6 +340,11 @@ const viewportContent = interactiveWidget
     color: var(--fg);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    text-autospace: normal;
+  }
+
+  :where(code, pre) {
+    text-autospace: no-autospace;
   }
 </style>
 

@@ -241,6 +241,7 @@ const { title, description } = Astro.props;
     scroll-padding-block-start: calc(var(--topbar-height) + 1px);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    text-autospace: normal;
   }
 
   body {
@@ -282,6 +283,7 @@ const { title, description } = Astro.props;
   }
 
   :where(code, pre) {
+    text-autospace: no-autospace;
     font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   }
 
