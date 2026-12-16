@@ -219,9 +219,18 @@ function collectBlockTokens(tokens: readonly Token[], allowHtml: boolean): Rende
   return groupBlockTokens(tokens);
 }
 
-function renderInlineTokens(tokens: readonly Token[], container: Node, allowHtml: boolean): void {
+function renderInlineTokens(
+  tokens: readonly Token[],
+  container: Node,
+  allowHtml: boolean,
+  inLink = false,
+): void {
   const stack: Array<{ tag: string; node: HTMLElement }> = [];
   const currentParent = (): Node => stack[stack.length - 1]?.node ?? container;
+  const isInsideLink = (): boolean =>
+    inLink ||
+    stack.some((entry) => entry.tag === "a") ||
+    (container instanceof Element && container.closest("a") !== null);
 
   for (const rawToken of tokens) {
     const token = rawToken as RenderBlockToken;
@@ -238,7 +247,7 @@ function renderInlineTokens(tokens: readonly Token[], container: Node, allowHtml
       case "text": {
         const textToken = token as Tokens.Text;
         if (textToken.tokens && textToken.tokens.length > 0) {
-          renderInlineTokens(textToken.tokens, currentParent(), allowHtml);
+          renderInlineTokens(textToken.tokens, currentParent(), allowHtml, isInsideLink());
         } else {
           currentParent().appendChild(document.createTextNode(decodeHtmlEntities(textToken.text)));
         }
@@ -252,21 +261,21 @@ function renderInlineTokens(tokens: readonly Token[], container: Node, allowHtml
       case "strong": {
         const strong = token as Tokens.Strong;
         const el = document.createElement("strong");
-        renderInlineTokens(strong.tokens, el, allowHtml);
+        renderInlineTokens(strong.tokens, el, allowHtml, isInsideLink());
         currentParent().appendChild(el);
         break;
       }
       case "em": {
         const em = token as Tokens.Em;
         const el = document.createElement("em");
-        renderInlineTokens(em.tokens, el, allowHtml);
+        renderInlineTokens(em.tokens, el, allowHtml, isInsideLink());
         currentParent().appendChild(el);
         break;
       }
       case "del": {
         const del = token as Tokens.Del;
         const el = document.createElement("del");
-        renderInlineTokens(del.tokens, el, allowHtml);
+        renderInlineTokens(del.tokens, el, allowHtml, isInsideLink());
         currentParent().appendChild(el);
         break;
       }
@@ -287,7 +296,7 @@ function renderInlineTokens(tokens: readonly Token[], container: Node, allowHtml
         const safeHref = sanitizeHref(link.href);
         if (safeHref === null) {
           const fallback = document.createElement("span");
-          renderInlineTokens(link.tokens, fallback, allowHtml);
+          renderInlineTokens(link.tokens, fallback, allowHtml, isInsideLink());
           currentParent().appendChild(fallback);
           break;
         }
@@ -298,27 +307,41 @@ function renderInlineTokens(tokens: readonly Token[], container: Node, allowHtml
           a.target = "_blank";
           a.rel = "noopener noreferrer";
         }
-        renderInlineTokens(link.tokens, a, allowHtml);
+        renderInlineTokens(link.tokens, a, allowHtml, true);
         currentParent().appendChild(a);
         break;
       }
       case "image": {
         const imgToken = token as Tokens.Image;
         const safeSrc = sanitizeImageSrc(imgToken.href);
+        const altText = decodeHtmlEntities(imgToken.text);
         if (safeSrc === null) {
-          currentParent().appendChild(
-            document.createTextNode(decodeHtmlEntities(imgToken.text || "[图片]")),
-          );
+          currentParent().appendChild(document.createTextNode(altText || "[图片]"));
           break;
         }
         const img = document.createElement("img");
         img.className = "md-image";
         img.src = safeSrc;
-        img.alt = decodeHtmlEntities(imgToken.text);
+        img.alt = altText;
         if (imgToken.title) img.title = decodeHtmlEntities(imgToken.title);
         img.loading = "lazy";
         img.decoding = "async";
-        currentParent().appendChild(img);
+        img.referrerPolicy = "no-referrer";
+
+        if (isInsideLink()) {
+          currentParent().appendChild(img);
+          break;
+        }
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "md-image-btn";
+        btn.dataset.action = "preview-image";
+        btn.dataset.imageSrc = safeSrc;
+        btn.dataset.imageAlt = altText || "图片预览";
+        btn.setAttribute("aria-label", altText ? `查看大图：${altText}` : "查看大图");
+        btn.appendChild(img);
+        currentParent().appendChild(btn);
         break;
       }
       case "html": {

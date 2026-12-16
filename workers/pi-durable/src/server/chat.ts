@@ -21,6 +21,10 @@ import { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-i
 import { normalizeScopedModelType, type ScopedModelRef } from "../shared/protocol.ts";
 import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
 import {
+  createConversationMediaExtension,
+  type ConversationMediaContext,
+} from "./conversation-media-tools.ts";
+import {
   CODING_TOOLS_EXTENSION_NAME,
   ConversationEnvDoc,
   createProjectCodingToolsExtension,
@@ -63,6 +67,7 @@ export function createChatHarnessOptions(options: {
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
   readonly envContextStore: ConversationEnvContextStore;
+  readonly getMediaContext: () => ConversationMediaContext;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
@@ -193,6 +198,7 @@ export function createChatHarnessOptions(options: {
   const codemodeExtension = createCodemodeExtension({
     sandbox: options.sandbox,
   });
+  const conversationMediaExtension = createConversationMediaExtension(options.getMediaContext);
   const fitImagesExtension = createFitImagesExtension(createCloudflarePiImages());
 
   const codingToolsExtension = createProjectCodingToolsExtension();
@@ -203,6 +209,7 @@ export function createChatHarnessOptions(options: {
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
+  registry.install(conversationMediaExtension);
   registry.install(fitImagesExtension);
   registry.install(codingToolsExtension);
   registry.install(powershellToolExtension);

@@ -1692,7 +1692,6 @@ class ProjectChat extends HTMLElement {
       const imagesEl = li.querySelector<HTMLElement>("[data-msg-images]");
       const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
       const toolsEl = li.querySelector<HTMLElement>("[data-msg-tools]");
-      const toolImagesEl = li.querySelector<HTMLElement>("[data-msg-tool-images]");
       const detailsEl = li.querySelector<HTMLDetailsElement>("[data-msg-details]");
       const rawEl = li.querySelector<HTMLElement>("[data-msg-raw]");
       const branchSwitcherEl = li.querySelector<HTMLElement>("[data-msg-branch-switcher]");
@@ -1817,9 +1816,6 @@ class ProjectChat extends HTMLElement {
       if (toolsEl) {
         const template = this.#toolCallTemplate;
         if (template) renderToolCalls(toolsEl, item.toolCalls ?? [], template);
-      }
-      if (toolImagesEl) {
-        this.#renderMessageImages(toolImagesEl, item.toolImages, "生成的图片");
       }
       if (detailsEl && rawEl) {
         const hasDetail = Boolean(item.errorDetail);

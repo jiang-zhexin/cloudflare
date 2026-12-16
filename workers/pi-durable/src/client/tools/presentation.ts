@@ -147,6 +147,38 @@ const fetchRequest: Renderer = ({ url, method = "GET", headers, body, ...extra }
   };
 };
 
+const readConversation: Renderer = (args) => {
+  const parts: string[] = [];
+  if (typeof args.entryId === "number") parts.push(`#${args.entryId}`);
+  if (typeof args.role === "string" && args.role !== "all") parts.push(args.role);
+  if (args.hasMedia === true) parts.push("media");
+  if (typeof args.mediaFormat === "string" && args.mediaFormat !== "url") {
+    parts.push(args.mediaFormat);
+  }
+  return {
+    summary: parts.join(" · ") || "读取对话历史",
+    inputs: () => [json("参数", args)],
+  };
+};
+
+const saveToUrl: Renderer = ({ data, mimeType, filename, encoding, ...extra }) => {
+  if (typeof data !== "string") return;
+  const label = typeof filename === "string" && filename.length > 0 ? filename : undefined;
+  const mime = typeof mimeType === "string" && mimeType.length > 0 ? mimeType : undefined;
+  const sanitized: Args = {
+    ...(mime === undefined ? {} : { mimeType: mime }),
+    ...(label === undefined ? {} : { filename: label }),
+    ...(encoding === undefined ? {} : { encoding }),
+    data: data.length > 200 ? `<${data.length} chars>` : data,
+    ...extra,
+  };
+  return {
+    summary: label ?? mime ?? "保存文件",
+    meta: `${data.length} chars`,
+    inputs: () => [json("参数", sanitized)],
+  };
+};
+
 const powershell = script("command", "powershell");
 const renderers = new Map<string, Renderer>([
   ["read", read],
@@ -157,6 +189,8 @@ const renderers = new Map<string, Renderer>([
   ["pwsh", powershell],
   ["fetch", fetchRequest],
   ["codemode", script("code", "javascript")],
+  ["read_conversation", readConversation],
+  ["save_to_url", saveToUrl],
 ]);
 
 export function presentTool({ name, args }: ToolCallView): Presentation {

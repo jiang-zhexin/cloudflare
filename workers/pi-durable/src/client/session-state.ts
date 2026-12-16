@@ -171,7 +171,6 @@ export interface ChatMessageItem {
   readonly speaker: string;
   readonly text: string;
   readonly images?: readonly ChatMessageImage[];
-  readonly toolImages?: readonly ChatMessageImage[];
   readonly thinking?: ThinkingView;
   readonly compaction?: CompactionView;
   readonly scheduleReport?: ScheduleReportView;
@@ -714,7 +713,6 @@ function entryToChatMessage(
 
     let turnEndEntryId: number = entry.id;
     let hasIncompleteTools = false;
-    const toolImages: ChatMessageImage[] = [];
     const toolCallViews = toolCalls.map((call) => {
       const indexed = toolResultsByCallId.get(call.id);
       if (indexed !== undefined) {
@@ -727,9 +725,6 @@ function entryToChatMessage(
         liveToolsByCallId.get(call.id),
         liveNestedByParent.get(call.id),
       );
-      if (view.images && view.images.length > 0) {
-        toolImages.push(...view.images);
-      }
       if (
         view.status === "pending" ||
         view.status === "running" ||
@@ -752,7 +747,6 @@ function entryToChatMessage(
       text: text || (toolCallViews.length > 0 || thinking !== undefined ? "" : "（空回复）"),
       ...(thinking === undefined ? {} : { thinking }),
       ...(toolCallViews.length > 0 ? { toolCalls: toolCallViews } : {}),
-      ...(toolImages.length > 0 ? { toolImages } : {}),
       ...(errorDetail === undefined ? {} : { errorDetail }),
       ...(typeof firstModelMessage.timestamp === "number"
         ? { timestamp: firstModelMessage.timestamp }
@@ -1175,7 +1169,6 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
             ...(nestedCalls === undefined ? {} : { nestedCalls }),
           },
         ],
-        ...(images.length > 0 ? { toolImages: images } : {}),
         ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
       });
     }
