@@ -68,6 +68,7 @@ import {
   BUILTIN_SANDBOX_ENV_ID,
   BUILTIN_SANDBOX_HOST_NAME,
   MAX_ENTRY_PAGE,
+  MAX_ENV_UPLOAD_BYTES,
   MAX_PROMPT_IMAGES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
   type ConversationSummary,
@@ -92,6 +93,29 @@ interface AtMentionToken {
 interface ParsedBashInput {
   readonly command: string;
   readonly excludeFromContext: boolean;
+}
+
+interface ActiveEnvUpload {
+  readonly id: string;
+  readonly filename: string;
+  readonly targetConversationId: number | null;
+  readonly controller: AbortController;
+  total: number;
+  loaded: number;
+  phase: "uploading" | "finalizing";
+  rowEl?: HTMLElement;
+  metaEl?: HTMLElement;
+  progressEl?: HTMLProgressElement;
+}
+
+function isImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
+}
+
+function formatUploadBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function findAtMentionToken(value: string, cursor: number): AtMentionToken | null {
@@ -296,6 +320,10 @@ class ProjectChat extends HTMLElement {
   #pendingImages: PendingPromptImage[] = [];
   #forkEditLoadController: AbortController | null = null;
   #compressingImageCount = 0;
+  readonly #activeUploads = new Map<string, ActiveEnvUpload>();
+  #uploadSeq = 0;
+  #attachMenuPointerDown = false;
+  #attachMenuEnterOnOpen = false;
   #activeModelSupportsImages = false;
   #localRuntimeError: string | null = null;
   #dragDepth = 0;
@@ -418,14 +446,32 @@ class ProjectChat extends HTMLElement {
   get #composerAttachments() {
     return this.querySelector<HTMLElement>("[data-composer-attachments]");
   }
+  get #composerUploads() {
+    return this.querySelector<HTMLElement>("[data-composer-uploads]");
+  }
   get #composerImageNotice() {
     return this.querySelector<HTMLElement>("[data-composer-image-notice]");
   }
   get #imageInput() {
     return this.querySelector<HTMLInputElement>("[data-image-input]");
   }
+  get #fileInput() {
+    return this.querySelector<HTMLInputElement>("[data-file-input]");
+  }
+  get #attachMenuBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-attach-menu-btn]");
+  }
+  get #attachMenu() {
+    return this.querySelector<HTMLElement>("[data-attach-menu]");
+  }
+  get #attachMenuList() {
+    return this.querySelector<HTMLElement>("[data-attach-menu-list]");
+  }
   get #attachImageBtn() {
     return this.querySelector<HTMLButtonElement>("[data-attach-image-btn]");
+  }
+  get #attachFileBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-attach-file-btn]");
   }
   get #imageLightbox() {
     return this.querySelector<HTMLDialogElement>("[data-image-lightbox]");
@@ -791,6 +837,18 @@ class ProjectChat extends HTMLElement {
       },
       { signal },
     );
+    this.#fileInput?.addEventListener(
+      "change",
+      () => {
+        const input = this.#fileInput;
+        if (!input?.files || input.files.length === 0) return;
+        const files = [...input.files];
+        input.value = "";
+        void this.#uploadEnvFiles(files);
+      },
+      { signal },
+    );
+    this.#setupAttachMenu(signal);
     this.#chatInput?.addEventListener("paste", (event) => this.#onPaste(event), { signal });
     const composerBox = this.#composerBox;
     if (composerBox) {
@@ -936,6 +994,10 @@ class ProjectChat extends HTMLElement {
 
   disconnectedCallback() {
     this.#controller?.abort();
+    for (const upload of this.#activeUploads.values()) {
+      upload.controller.abort();
+    }
+    this.#activeUploads.clear();
     this.#closeFileAutocomplete();
     this.#session?.disconnect();
     this.#session = null;
@@ -2616,6 +2678,11 @@ class ProjectChat extends HTMLElement {
     const unsupported = !this.#activeModelSupportsImages;
     const bashMode = this.#getActiveBashMode();
     const bashRunning = this.#session?.state.activeBash !== null;
+    const uploadingFiles = this.#activeUploads.size > 0;
+
+    if (this.#attachMenuBtn) {
+      this.#attachMenuBtn.disabled = isLoadingConversation;
+    }
 
     if (this.#attachImageBtn) {
       const atLimit = this.#pendingImages.length >= MAX_PROMPT_IMAGES;
@@ -2625,6 +2692,13 @@ class ProjectChat extends HTMLElement {
         : atLimit
           ? `单条消息最多添加 ${MAX_PROMPT_IMAGES} 张图片`
           : "添加图片（支持粘贴或拖拽）";
+    }
+
+    if (this.#attachFileBtn) {
+      this.#attachFileBtn.disabled = isLoadingConversation || this.#activeEnvRevoked;
+      this.#attachFileBtn.title = this.#activeEnvRevoked
+        ? "当前执行环境已被撤销，无法上传文件"
+        : "上传文件到当前执行环境目录（上限 100 MiB，支持拖拽）";
     }
 
     if (this.#composerImageNotice) {
@@ -2651,6 +2725,7 @@ class ProjectChat extends HTMLElement {
     const disabled =
       isLoadingConversation ||
       this.#compressingImageCount > 0 ||
+      uploadingFiles ||
       (hasImages && unsupported) ||
       this.#activeEnvRevoked ||
       (bashMode !== null && (bashMode.command.length === 0 || hasImages || bashRunning));
@@ -2878,10 +2953,322 @@ class ProjectChat extends HTMLElement {
     }
   }
 
-  async #addImageFiles(files: readonly File[]) {
-    const imageFiles = files.filter(
-      (file) => file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name),
+  #setupAttachMenu(signal: AbortSignal) {
+    const trigger = this.#attachMenuBtn;
+    const menu = this.#attachMenu;
+    const list = this.#attachMenuList;
+    if (!trigger || !menu || !list) return;
+
+    const getEnabledItems = (): HTMLButtonElement[] =>
+      [...list.querySelectorAll<HTMLButtonElement>("button")].filter((btn) => !btn.disabled);
+
+    if (!("focusGroup" in HTMLElement.prototype)) {
+      list.setAttribute("role", "menu");
+      for (const item of list.querySelectorAll<HTMLButtonElement>("button")) {
+        item.setAttribute("role", "menuitem");
+      }
+      list.addEventListener(
+        "keydown",
+        (event) => {
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+          const items = getEnabledItems();
+          if (items.length === 0) return;
+          const current = items.indexOf(document.activeElement as HTMLButtonElement);
+          let next: number;
+          if (event.key === "Home") {
+            next = 0;
+          } else if (event.key === "End") {
+            next = items.length - 1;
+          } else if (current < 0) {
+            next = event.key === "ArrowUp" ? items.length - 1 : 0;
+          } else {
+            next = (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+          }
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          items[next]?.focus({ preventScroll: true });
+        },
+        { capture: true, signal },
+      );
+    }
+
+    trigger.addEventListener(
+      "pointerdown",
+      () => {
+        this.#attachMenuPointerDown = true;
+      },
+      { signal },
     );
+    trigger.addEventListener(
+      "click",
+      () => {
+        if (!menu.matches(":popover-open")) {
+          this.#attachMenuEnterOnOpen = !this.#attachMenuPointerDown;
+        }
+        this.#attachMenuPointerDown = false;
+      },
+      { signal },
+    );
+    trigger.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "ArrowDown") return;
+        event.preventDefault();
+        if (menu.matches(":popover-open")) {
+          getEnabledItems()[0]?.focus({ preventScroll: true });
+        } else {
+          this.#attachMenuEnterOnOpen = true;
+          this.#attachMenuPointerDown = false;
+          menu.showPopover();
+        }
+      },
+      { signal },
+    );
+    menu.addEventListener(
+      "toggle",
+      (event) => {
+        const open = (event as ToggleEvent).newState === "open";
+        trigger.setAttribute("aria-expanded", String(open));
+        if (open && this.#attachMenuEnterOnOpen) {
+          this.#attachMenuEnterOnOpen = false;
+          getEnabledItems()[0]?.focus({ preventScroll: true });
+        } else {
+          this.#attachMenuEnterOnOpen = false;
+        }
+      },
+      { signal },
+    );
+    menu.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          menu.hidePopover();
+          trigger.focus({ preventScroll: true });
+        }
+      },
+      { signal },
+    );
+  }
+
+  #mountUploadRow(upload: ActiveEnvUpload) {
+    const container = this.#composerUploads;
+    if (!container) return;
+
+    const row = document.createElement("div");
+    row.className = "upload-item";
+    row.dataset.uploadId = upload.id;
+
+    const head = document.createElement("div");
+    head.className = "upload-head";
+
+    const name = document.createElement("span");
+    name.className = "upload-name";
+    name.textContent = upload.filename;
+    name.title = upload.filename;
+
+    const meta = document.createElement("span");
+    meta.className = "upload-meta";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "upload-cancel-btn";
+    cancelBtn.dataset.action = "cancel-env-upload";
+    cancelBtn.dataset.uploadId = upload.id;
+    cancelBtn.textContent = "×";
+    cancelBtn.ariaLabel = `取消上传 ${upload.filename}`;
+    cancelBtn.title = "取消上传";
+
+    head.appendChild(name);
+    head.appendChild(meta);
+    head.appendChild(cancelBtn);
+
+    const progress = document.createElement("progress");
+    progress.className = "upload-progress";
+    progress.max = 100;
+    progress.ariaLabel = `正在上传 ${upload.filename}`;
+
+    row.appendChild(head);
+    row.appendChild(progress);
+    container.appendChild(row);
+    container.hidden = false;
+
+    upload.rowEl = row;
+    upload.metaEl = meta;
+    upload.progressEl = progress;
+    this.#updateUploadRow(upload);
+  }
+
+  #updateUploadRow(upload: ActiveEnvUpload) {
+    const meta = upload.metaEl;
+    const progress = upload.progressEl;
+    if (!meta || !progress) return;
+
+    if (upload.phase === "finalizing") {
+      meta.textContent = "写入环境中…";
+      progress.removeAttribute("value");
+      return;
+    }
+
+    if (upload.total <= 0) {
+      meta.textContent = "上传中…";
+      progress.removeAttribute("value");
+      return;
+    }
+
+    const pct = Math.min(100, Math.max(0, Math.round((upload.loaded / upload.total) * 100)));
+    meta.textContent = `${pct}% · ${formatUploadBytes(upload.loaded)} / ${formatUploadBytes(upload.total)}`;
+    progress.value = pct;
+  }
+
+  #unmountUploadRow(upload: ActiveEnvUpload) {
+    upload.rowEl?.remove();
+    this.#activeUploads.delete(upload.id);
+    const container = this.#composerUploads;
+    if (container && this.#activeUploads.size === 0) {
+      container.hidden = true;
+    }
+    this.#syncComposerImageState();
+  }
+
+  #appendUploadedFileMention(filename: string) {
+    const input = this.#chatInput;
+    if (!input) return;
+    const mention = formatAtMentionInsert(filename, false);
+    const current = input.value;
+    const needsLeadingSpace = current.length > 0 && !/\s$/.test(current);
+    const addition = `${needsLeadingSpace ? " " : ""}${mention}`;
+    const prevStart = input.selectionStart;
+    const prevEnd = input.selectionEnd;
+    const wasAtEnd =
+      document.activeElement !== input ||
+      ((prevStart ?? current.length) === current.length &&
+        (prevEnd ?? current.length) === current.length);
+
+    input.value = `${current}${addition}`;
+    if (wasAtEnd) {
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    } else if (prevStart !== null && prevEnd !== null) {
+      input.setSelectionRange(prevStart, prevEnd);
+    }
+    this.#syncBashMode();
+  }
+
+  async #uploadEnvFiles(files: readonly File[]) {
+    if (files.length === 0 || !this.#projectId || !this.#session) return;
+
+    const envTarget = this.#getActiveEnvTarget();
+    if (!envTarget || envTarget.revoked) {
+      this.#localRuntimeError = "当前对话绑定的执行环境已被撤销，无法上传文件。";
+      this.#renderSession();
+      return;
+    }
+
+    const projectId = this.#projectId;
+    const targetConversationId = envTarget.conversationId;
+    const draftGrantId = targetConversationId === null ? envTarget.grantId : undefined;
+    const draftCwd = targetConversationId === null ? envTarget.cwd : undefined;
+
+    const validFiles: File[] = [];
+    let firstError: string | null = null;
+    for (const file of files) {
+      if (file.size > MAX_ENV_UPLOAD_BYTES) {
+        firstError ??= `文件「${file.name}」超过 100 MiB 上限，无法上传。`;
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    if (firstError !== null) {
+      this.#localRuntimeError = firstError;
+      this.#renderSession();
+    }
+    if (validFiles.length === 0) return;
+
+    const entries: ActiveEnvUpload[] = validFiles.map((file) => {
+      const upload: ActiveEnvUpload = {
+        id: `upload-${++this.#uploadSeq}`,
+        filename: file.name,
+        total: file.size,
+        targetConversationId,
+        controller: new AbortController(),
+        loaded: 0,
+        phase: "uploading",
+      };
+      this.#activeUploads.set(upload.id, upload);
+      this.#mountUploadRow(upload);
+      return upload;
+    });
+    this.#syncComposerImageState();
+
+    const results = await Promise.allSettled(
+      entries.map(async (upload, idx) => {
+        const file = validFiles[idx]!;
+        try {
+          const uploaded = await apiClient.uploadProjectEnvFile(projectId, {
+            file,
+            ...(targetConversationId === null ? {} : { conversationId: targetConversationId }),
+            ...(draftGrantId === undefined ? {} : { envGrantId: draftGrantId }),
+            ...(draftCwd === undefined ? {} : { envCwd: draftCwd }),
+            signal: upload.controller.signal,
+            onProgress: ({ loaded, total, phase }) => {
+              if (!this.#activeUploads.has(upload.id)) return;
+              upload.loaded = loaded;
+              if (total > 0) upload.total = total;
+              upload.phase = phase;
+              this.#updateUploadRow(upload);
+            },
+          });
+          if (!this.isConnected) return null;
+          const activeId =
+            this.#session?.state.pendingConversationId ??
+            this.#session?.state.activeConversationId ??
+            null;
+          if (activeId === upload.targetConversationId) {
+            this.#appendUploadedFileMention(uploaded.filename);
+          }
+          return uploaded;
+        } finally {
+          this.#unmountUploadRow(upload);
+        }
+      }),
+    );
+
+    if (!this.isConnected) return;
+
+    let uploadError: string | null = firstError;
+    let uploadedCount = 0;
+
+    for (let i = 0; i < results.length; i += 1) {
+      const outcome = results[i]!;
+      if (outcome.status === "fulfilled") {
+        if (outcome.value !== null) {
+          uploadedCount += 1;
+        }
+      } else {
+        const reason = outcome.reason;
+        if (reason instanceof UnauthorizedError) return;
+        if (reason instanceof DOMException && reason.name === "AbortError") continue;
+        const message =
+          reason instanceof ApiError || reason instanceof Error
+            ? reason.message
+            : "上传文件失败，请重试。";
+        uploadError ??= `上传「${entries[i]!.filename}」失败：${message}`;
+      }
+    }
+
+    if (uploadError !== null) {
+      this.#localRuntimeError = uploadError;
+      this.#renderSession();
+    } else if (uploadedCount > 0 && this.#localRuntimeError !== null) {
+      this.#localRuntimeError = null;
+      this.#renderSession();
+    }
+  }
+
+  async #addImageFiles(files: readonly File[]) {
+    const imageFiles = files.filter((file) => isImageFile(file));
     if (imageFiles.length === 0) return;
 
     if (!this.#activeModelSupportsImages) {
@@ -2935,17 +3322,27 @@ class ProjectChat extends HTMLElement {
     const clipboard = event.clipboardData;
     if (!clipboard) return;
     const imageFiles: File[] = [];
+    const otherFiles: File[] = [];
     for (const item of clipboard.items) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) imageFiles.push(file);
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      if (item.type.startsWith("image/")) {
+        imageFiles.push(file);
+      } else {
+        otherFiles.push(file);
       }
     }
-    if (imageFiles.length === 0) return;
+    if (imageFiles.length === 0 && otherFiles.length === 0) return;
     if (!clipboard.getData("text/plain")) {
       event.preventDefault();
     }
-    void this.#addImageFiles(imageFiles);
+    if (imageFiles.length > 0) {
+      void this.#addImageFiles(imageFiles);
+    }
+    if (otherFiles.length > 0) {
+      void this.#uploadEnvFiles(otherFiles);
+    }
   }
 
   #hasFileDragPayload(event: DragEvent): boolean {
@@ -2966,7 +3363,8 @@ class ProjectChat extends HTMLElement {
     if (!this.#hasFileDragPayload(event)) return;
     event.preventDefault();
     if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = this.#activeModelSupportsImages ? "copy" : "none";
+      event.dataTransfer.dropEffect =
+        this.#activeModelSupportsImages || !this.#activeEnvRevoked ? "copy" : "none";
     }
   }
 
@@ -2986,8 +3384,27 @@ class ProjectChat extends HTMLElement {
     if (!this.#hasFileDragPayload(event)) return;
     event.preventDefault();
     const files = event.dataTransfer?.files ? [...event.dataTransfer.files] : [];
-    if (files.length > 0) {
-      void this.#addImageFiles(files);
+    if (files.length === 0) return;
+
+    if (!this.#activeModelSupportsImages) {
+      void this.#uploadEnvFiles(files);
+      return;
+    }
+
+    const imageFiles: File[] = [];
+    const otherFiles: File[] = [];
+    for (const file of files) {
+      if (isImageFile(file)) {
+        imageFiles.push(file);
+      } else {
+        otherFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      void this.#addImageFiles(imageFiles);
+    }
+    if (otherFiles.length > 0) {
+      void this.#uploadEnvFiles(otherFiles);
     }
   }
 
@@ -3043,7 +3460,7 @@ class ProjectChat extends HTMLElement {
     event.preventDefault();
     const input = this.#chatInput;
     if (!input || !this.#session) return;
-    if (this.#compressingImageCount > 0) return;
+    if (this.#compressingImageCount > 0 || this.#activeUploads.size > 0) return;
 
     const content = input.value.trim();
     const images = this.#pendingImages;
@@ -3456,7 +3873,20 @@ class ProjectChat extends HTMLElement {
         break;
       }
       case "pick-images": {
+        this.#attachMenu?.hidePopover();
         this.#imageInput?.click();
+        break;
+      }
+      case "pick-files": {
+        this.#attachMenu?.hidePopover();
+        this.#fileInput?.click();
+        break;
+      }
+      case "cancel-env-upload": {
+        const uploadId = actionEl.dataset.uploadId;
+        if (uploadId) {
+          this.#activeUploads.get(uploadId)?.controller.abort();
+        }
         break;
       }
       case "compact-context": {

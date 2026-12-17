@@ -13,6 +13,9 @@ export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_BASH_COMMAND_CHARACTERS = 32_000;
 export const MAX_FILE_SEARCH_QUERY_CHARACTERS = 512;
 export const MAX_FILE_SEARCH_LIMIT = 50;
+/** Aligned with Cloudflare Workers default HTTP request body limit (100 MiB). */
+export const MAX_ENV_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const MAX_ENV_UPLOAD_FILENAME_CHARACTERS = 255;
 export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;

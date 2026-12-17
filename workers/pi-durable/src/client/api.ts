@@ -103,8 +103,27 @@ export type UpdateMcpServerInput = InferRequestType<
 export type UpdateProjectSettingsInput = InferRequestType<
   (typeof rpc.projects)[":projectId"]["settings"]["$put"]
 >["json"];
+export type UploadedEnvFile = InferResponseType<
+  (typeof rpc.projects)[":projectId"]["env"]["upload"]["$post"],
+  201
+>;
 export type ModelRef = NonNullable<UpdateProjectSettingsInput["defaultModel"]>;
 export type EnabledModelRef = NonNullable<UpdateProjectSettingsInput["enabledModels"]>[number];
+
+export interface EnvFileUploadProgress {
+  readonly loaded: number;
+  readonly total: number;
+  readonly phase: "uploading" | "finalizing";
+}
+
+export interface UploadProjectEnvFileOptions {
+  readonly file: File;
+  readonly conversationId?: number;
+  readonly envGrantId?: string;
+  readonly envCwd?: string;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: EnvFileUploadProgress) => void;
+}
 
 type HttpResponseLike = {
   readonly ok: boolean;
@@ -452,6 +471,100 @@ export const apiClient = {
         param: { projectId },
       }),
     );
+  },
+
+  uploadProjectEnvFile(
+    projectId: string,
+    options: UploadProjectEnvFileOptions,
+  ): Promise<UploadedEnvFile> {
+    const { file, conversationId, envGrantId, envCwd, signal, onProgress } = options;
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException("上传已取消。", "AbortError"));
+    }
+
+    const path = `/api${rpc.projects[":projectId"].env.upload.$path({
+      param: { projectId },
+      query: {
+        filename: file.name,
+        ...(conversationId === undefined ? {} : { conversationId: String(conversationId) }),
+        ...(envGrantId === undefined ? {} : { envGrantId }),
+        ...(envCwd !== undefined && envCwd.length > 0 ? { envCwd } : {}),
+      },
+    })}`;
+
+    return new Promise<UploadedEnvFile>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      let settled = false;
+
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+
+      const onAbort = () => {
+        xhr.abort();
+        finish(() => reject(new DOMException("上传已取消。", "AbortError")));
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      xhr.open("POST", path);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+
+      xhr.upload.addEventListener("progress", (event) => {
+        if (!onProgress) return;
+        const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
+        const loaded = total > 0 ? Math.min(event.loaded, total) : event.loaded;
+        onProgress({
+          loaded,
+          total,
+          phase: total > 0 && loaded >= total ? "finalizing" : "uploading",
+        });
+      });
+
+      xhr.upload.addEventListener("load", () => {
+        onProgress?.({ loaded: file.size, total: file.size, phase: "finalizing" });
+      });
+
+      xhr.addEventListener("load", () => {
+        if (xhr.status === 401) {
+          redirectToLogin();
+          finish(() => reject(new UnauthorizedError()));
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          parsed = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && parsed && typeof parsed === "object") {
+          finish(() => resolve(parsed as UploadedEnvFile));
+          return;
+        }
+        const record =
+          parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+        const message =
+          (typeof record?.error === "string" && record.error.length > 0
+            ? record.error
+            : typeof record?.message === "string" && record.message.length > 0
+              ? record.message
+              : null) ?? `上传失败 (${xhr.status})`;
+        finish(() => reject(new ApiError(xhr.status, message)));
+      });
+
+      xhr.addEventListener("error", () => {
+        finish(() => reject(new ApiError(0, "网络异常，文件上传失败。")));
+      });
+
+      xhr.addEventListener("abort", () => {
+        finish(() => reject(new DOMException("上传已取消。", "AbortError")));
+      });
+
+      xhr.send(file);
+    });
   },
 
   addProjectMember(

@@ -57,6 +57,7 @@ import {
   isScopedModelType,
   isThinkingLevel,
   MAX_CLIENT_FRAME_CHARACTERS,
+  MAX_ENV_UPLOAD_BYTES,
   MAX_WINDOW_ENTRIES,
   normalizeScopedModelType,
   parseClientCommand,
@@ -142,6 +143,12 @@ const FILE_SEARCH_IDLE_TTL_MS = 45_000;
 const FILE_SEARCH_TIMEOUT_MS = 4_000;
 const FILE_SEARCH_DEFAULT_LIMIT = 20;
 const FILE_SEARCH_DEFER_DIRS = ["node_modules", ".next", "dist", "target", ".venv", "__pycache__"];
+const ENV_UPLOAD_CHUNK_BYTES = 512 * 1024;
+const ENV_UPLOAD_TIMEOUT_MS = 5 * 60_000;
+const ENV_UPLOAD_MAX_FILENAME_BYTES = 255;
+const ENV_UPLOAD_MAX_DEDUP_ATTEMPTS = 1_000;
+const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const UTF8_ENCODER = new TextEncoder();
 const USER_BASH_MAX_LINES = 2_000;
 const USER_BASH_MAX_BYTES = 50 * 1024;
 const USER_BASH_STREAM_INTERVAL_MS = 100;
@@ -376,6 +383,90 @@ function hasAgentExtension(extensions: AgentState["extensions"], name: string): 
 const TREE_ENTRY_SCAN_PAGE = 200;
 const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
 
+export interface UploadEnvFileOptions {
+  readonly projectId: string;
+  readonly filename: string;
+  readonly conversationId?: number;
+  readonly envGrantId?: string;
+  readonly envCwd?: string | null;
+  readonly contentLength?: number;
+}
+
+export type UploadEnvFileOutcome =
+  | {
+      readonly ok: true;
+      readonly filename: string;
+      readonly path: string;
+      readonly size: number;
+      readonly renamed: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 404 | 409 | 413 | 502 | 503;
+      readonly error: string;
+    };
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).byteLength;
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (utf8ByteLength(value) <= maxBytes) return value;
+  let result = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    result += ch;
+    bytes += chBytes;
+  }
+  return result;
+}
+
+function splitFilenameParts(name: string): { readonly stem: string; readonly ext: string } {
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    return { stem: name.slice(0, dot), ext: name.slice(dot) };
+  }
+  return { stem: name, ext: "" };
+}
+
+function formatUploadFilename(stem: string, ext: string, suffix?: string): string {
+  const suffixText = suffix === undefined ? "" : ` (${suffix})`;
+  const tailBytes = utf8ByteLength(suffixText) + utf8ByteLength(ext);
+  const maxStemBytes = Math.max(1, ENV_UPLOAD_MAX_FILENAME_BYTES - tailBytes);
+  const clampedStem = truncateUtf8(stem, maxStemBytes) || "file";
+  if (utf8ByteLength(clampedStem) + tailBytes <= ENV_UPLOAD_MAX_FILENAME_BYTES) {
+    return `${clampedStem}${suffixText}${ext}`;
+  }
+  const maxExtBytes = Math.max(
+    0,
+    ENV_UPLOAD_MAX_FILENAME_BYTES - utf8ByteLength(clampedStem) - utf8ByteLength(suffixText),
+  );
+  return `${clampedStem}${suffixText}${truncateUtf8(ext, maxExtBytes)}`;
+}
+
+function sanitizeUploadFilename(raw: string, isWindows: boolean): string | null {
+  const stripped = raw.replace(/\p{Cc}/gu, "").trim();
+  if (!stripped || stripped === "." || stripped === ".." || /[\\/]/.test(stripped)) {
+    return null;
+  }
+  let name = stripped;
+  if (isWindows) {
+    name = name.replace(/[<>:"|?*]/g, "_").replace(/[. ]+$/, "");
+    if (!name || name === "." || name === "..") {
+      return null;
+    }
+    const { stem, ext } = splitFilenameParts(name);
+    if (WINDOWS_RESERVED_FILENAME_RE.test(stem)) {
+      name = `_${stem}${ext}`;
+    }
+  }
+  const { stem, ext } = splitFilenameParts(name);
+  return formatUploadFilename(stem, ext);
+}
+
 interface PendingCleanFetch {
   readonly input: Parameters<FetchFunction>[0];
   readonly init: Parameters<FetchFunction>[1];
@@ -473,6 +564,7 @@ export class Session extends DurableObject<Env> {
   #needsResume = false;
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
+  readonly #envUploadNameQueue = new KeyedSerialQueue<string>();
   readonly #fileSearches = new Map<string, CachedFileSearch>();
   readonly #activeUserBash = new Map<ConversationId, ActiveUserBash>();
   #alarmWrites: Promise<void> = Promise.resolve();
@@ -1341,6 +1433,182 @@ export class Session extends DurableObject<Env> {
       }
       return null;
     }, BACKGROUND_CONTEXT);
+  }
+
+  async uploadEnvFile(
+    options: UploadEnvFileOptions,
+    body: ReadableStream<Uint8Array>,
+  ): Promise<UploadEnvFileOutcome> {
+    await this.#ensureProjectId(options.projectId);
+
+    if (options.contentLength !== undefined && options.contentLength > MAX_ENV_UPLOAD_BYTES) {
+      await body.cancel().catch(() => undefined);
+      return { ok: false, status: 413, error: "文件大小超过 100 MiB 限制。" };
+    }
+
+    let grantId: string;
+    let cwd: string | undefined;
+    if (options.conversationId !== undefined) {
+      const cid = options.conversationId as ConversationId;
+      try {
+        await this.#requireConversation(cid);
+      } catch {
+        await body.cancel().catch(() => undefined);
+        return { ok: false, status: 404, error: "对话不存在。" };
+      }
+      const bound = await this.#harness.commit(async (tx) => {
+        const [envDoc, agentDoc] = await Promise.all([
+          tx.doc(ConversationEnvDoc, cid),
+          tx.doc(AgentDoc, cid),
+        ]);
+        return { grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agentDoc.cwd };
+      }, BACKGROUND_CONTEXT);
+      grantId = bound.grantId;
+      cwd = bound.cwd;
+    } else {
+      grantId = options.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
+      cwd = options.envCwd ?? undefined;
+    }
+
+    const context = withAbortSignal(AbortSignal.timeout(ENV_UPLOAD_TIMEOUT_MS), BACKGROUND_CONTEXT);
+    let resolved;
+    try {
+      resolved = await this.#envManager.resolveDetailedEnvByGrant(grantId, cwd, context);
+    } catch (error) {
+      await body.cancel().catch(() => undefined);
+      const message = error instanceof Error ? error.message : "无法连接到目标执行环境。";
+      const status = message.includes("已撤销") ? 409 : 503;
+      return { ok: false, status, error: message };
+    }
+
+    const isWindows =
+      resolved.remoteInfo.os === "windows" || resolved.remoteInfo.separator === "\\";
+    const sanitized = sanitizeUploadFilename(options.filename, isWindows);
+    if (sanitized === null) {
+      await body.cancel().catch(() => undefined);
+      return { ok: false, status: 400, error: "文件名不合法，不能包含路径分隔符或控制字符。" };
+    }
+
+    const { stem, ext } = splitFilenameParts(sanitized);
+    const queueKey = `${resolved.grantId}\0${resolved.cwd}`;
+
+    let savedFilename: string;
+    try {
+      savedFilename = await this.#envUploadNameQueue.run(queueKey, async () => {
+        for (let attempt = 0; attempt <= ENV_UPLOAD_MAX_DEDUP_ATTEMPTS; attempt += 1) {
+          const candidate =
+            attempt === 0
+              ? formatUploadFilename(stem, ext)
+              : attempt < ENV_UPLOAD_MAX_DEDUP_ATTEMPTS
+                ? formatUploadFilename(stem, ext, String(attempt))
+                : formatUploadFilename(stem, ext, crypto.randomUUID().slice(0, 8));
+          const exists = await resolved.env.exists(candidate, context);
+          if (!exists.ok) {
+            throw new Error(exists.error.message || "无法检查目标目录中的文件。");
+          }
+          if (!exists.value) {
+            const created = await resolved.env.writeFile(candidate, new Uint8Array(0), context);
+            if (!created.ok) {
+              throw new Error(created.error.message || "无法在执行环境中创建文件。");
+            }
+            return candidate;
+          }
+        }
+        throw new Error("同名文件数量过多，无法生成唯一文件名。");
+      });
+    } catch (error) {
+      await body.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        status: 502,
+        error: error instanceof Error ? error.message : "写入执行环境失败。",
+      };
+    }
+
+    const cleanupPartial = async () => {
+      const cleanupContext = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
+      await resolved.env
+        .remove(savedFilename, { force: true }, cleanupContext)
+        .catch(() => undefined);
+    };
+
+    const reader = body.getReader();
+    let totalBytes = 0;
+    let buffered: Uint8Array[] = [];
+    let bufferedBytes = 0;
+
+    const flushBuffered = async () => {
+      if (bufferedBytes === 0) return;
+      let payload: Uint8Array;
+      if (buffered.length === 1 && buffered[0] !== undefined) {
+        payload = buffered[0];
+      } else {
+        payload = new Uint8Array(bufferedBytes);
+        let offset = 0;
+        for (const part of buffered) {
+          payload.set(part, offset);
+          offset += part.byteLength;
+        }
+      }
+      buffered = [];
+      bufferedBytes = 0;
+      const appended = await resolved.env.appendFile(savedFilename, payload, context);
+      if (!appended.ok) {
+        throw new Error(appended.error.message || "写入文件内容失败。");
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.byteLength === 0) continue;
+
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_ENV_UPLOAD_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          await cleanupPartial();
+          return { ok: false, status: 413, error: "文件大小超过 100 MiB 限制。" };
+        }
+
+        buffered.push(value);
+        bufferedBytes += value.byteLength;
+        if (bufferedBytes >= ENV_UPLOAD_CHUNK_BYTES) {
+          await flushBuffered();
+        }
+      }
+
+      if (options.contentLength !== undefined && totalBytes !== options.contentLength) {
+        await cleanupPartial();
+        return { ok: false, status: 400, error: "文件上传未完整接收，请重试。" };
+      }
+
+      await flushBuffered();
+    } catch (error) {
+      await reader.cancel().catch(() => undefined);
+      await cleanupPartial();
+      return {
+        ok: false,
+        status: 502,
+        error: error instanceof Error ? error.message : "上传文件到执行环境失败。",
+      };
+    } finally {
+      reader.releaseLock();
+    }
+
+    const cachedSearch = this.#fileSearches.get(queueKey);
+    if (cachedSearch !== undefined) {
+      this.#closeFileSearchEntry(cachedSearch);
+    }
+
+    const resolvedPath = await resolved.env.absolutePath(savedFilename, context);
+    return {
+      ok: true,
+      filename: savedFilename,
+      path: resolvedPath.ok ? resolvedPath.value : savedFilename,
+      size: totalBytes,
+      renamed: savedFilename !== options.filename.trim(),
+    };
   }
 
   async kickUser(userId: string): Promise<number> {

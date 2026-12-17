@@ -9,6 +9,7 @@ import Icon from "@/assets/icons/favicon.svg";
 import GitBranchIcon from "@/assets/icons/git-branch.svg";
 import ImageIcon from "@/assets/icons/image.svg";
 import MenuIcon from "@/assets/icons/menu.svg";
+import PaperclipIcon from "@/assets/icons/paperclip.svg";
 import PencilIcon from "@/assets/icons/pencil.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SendIcon from "@/assets/icons/send.svg";
@@ -548,6 +549,12 @@ export const prerender = true;
               aria-label="待发送的图片"
               hidden
             ></div>
+            <div
+              class="composer-uploads"
+              data-composer-uploads
+              aria-label="文件上传进度"
+              hidden
+            ></div>
             <p class="composer-image-notice" data-composer-image-notice role="status" hidden></p>
             <input
               type="file"
@@ -556,6 +563,7 @@ export const prerender = true;
               data-image-input
               hidden
             />
+            <input type="file" multiple data-file-input hidden />
             <label class="visually-hidden" for="chat-input">
               输入消息
             </label>
@@ -572,15 +580,50 @@ export const prerender = true;
             ></textarea>
             <div class="composer-actions">
               <button
+                id="composer-attach-trigger"
                 type="button"
-                class="composer-icon-btn"
-                data-action="pick-images"
-                data-attach-image-btn
-                aria-label="添加图片"
-                title="添加图片（支持粘贴或拖拽）"
+                class="composer-icon-btn composer-attach-btn"
+                popovertarget="composer-attach-menu"
+                data-attach-menu-btn
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="添加图片或文件"
+                title="添加图片或文件（支持拖拽）"
               >
-                <ImageIcon width={16} height={16} aria-hidden="true" />
+                <PlusIcon width={16} height={16} aria-hidden="true" />
               </button>
+              <div
+                id="composer-attach-menu"
+                class="composer-attach-menu"
+                popover="auto"
+                data-attach-menu
+              >
+                <div
+                  class="composer-attach-menu-list"
+                  {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
+                  aria-labelledby="composer-attach-trigger"
+                  data-attach-menu-list
+                >
+                  <button
+                    type="button"
+                    class="composer-attach-menu-item"
+                    data-action="pick-images"
+                    data-attach-image-btn
+                  >
+                    <ImageIcon width={15} height={15} aria-hidden="true" />
+                    <span>添加图片</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="composer-attach-menu-item"
+                    data-action="pick-files"
+                    data-attach-file-btn
+                  >
+                    <PaperclipIcon width={15} height={15} aria-hidden="true" />
+                    <span>添加文件</span>
+                  </button>
+                </div>
+              </div>
 
               <button
                 type="button"
@@ -3077,6 +3120,129 @@ export const prerender = true;
     outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
+  .composer-uploads {
+    display: grid;
+    gap: 0.4rem;
+    padding-block-end: 0.15rem;
+  }
+  .composer-uploads[hidden] {
+    display: none;
+  }
+  .composer-uploads :global(.upload-item) {
+    display: grid;
+    gap: 0.3rem;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+  }
+  .composer-uploads :global(.upload-head) {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+  .composer-uploads :global(.upload-name) {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--fg);
+  }
+  .composer-uploads :global(.upload-meta) {
+    flex: none;
+    font-size: 0.74rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-muted);
+  }
+  .composer-uploads :global(.upload-cancel-btn) {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    inline-size: 1.35rem;
+    block-size: 1.35rem;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 0.95rem;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      background-color var(--control-transition, 0s),
+      color var(--control-transition, 0s);
+  }
+  @media (hover: hover) {
+    .composer-uploads :global(.upload-cancel-btn:hover) {
+      background: color-mix(in oklch, var(--fg) 10%, transparent);
+      color: var(--fg);
+    }
+  }
+  .composer-uploads :global(.upload-cancel-btn:focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .composer-uploads :global(.upload-progress) {
+    --progress-bar-radius: 999px;
+    --progress-bar-track: color-mix(in oklch, var(--fg) 12%, transparent);
+    --progress-bar-fill: var(--accent);
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.4s;
+    appearance: none;
+    display: block;
+    inline-size: 100%;
+    block-size: 0.3rem;
+    border: 0 solid;
+    border-radius: var(--progress-bar-radius);
+    background: var(--progress-bar-track);
+    overflow: clip;
+    container-type: inline-size;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .composer-uploads :global(.upload-progress) {
+      --progress-bar-indeterminate-animation-duration: 8s;
+    }
+  }
+  .composer-uploads :global(.upload-progress:indeterminate) {
+    --progress-bar-animation: upload-progress-indeterminate
+      var(--progress-bar-indeterminate-animation-duration) infinite linear;
+  }
+  .composer-uploads :global(.upload-progress:dir(rtl):indeterminate) {
+    --progress-bar-animation: upload-progress-indeterminate
+      var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+  }
+  .composer-uploads :global(.upload-progress::-webkit-progress-bar) {
+    background: transparent;
+  }
+  .composer-uploads :global(.upload-progress::-webkit-progress-value) {
+    background: var(--progress-bar-fill);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 120ms ease;
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+  .composer-uploads :global(.upload-progress::-moz-progress-bar) {
+    background: var(--progress-bar-fill);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 120ms ease;
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+  @keyframes upload-progress-indeterminate {
+    from,
+    to {
+      inline-size: var(--progress-bar-indeterminate-size);
+      margin-right: auto;
+    }
+    from {
+      translate: -100%;
+    }
+    to {
+      translate: 100cqi;
+    }
+  }
   .composer-image-notice {
     margin: 0;
     font-size: 0.78rem;
@@ -3106,6 +3272,13 @@ export const prerender = true;
       background-color var(--control-transition, 0s),
       color var(--control-transition, 0s);
   }
+  .composer-attach-btn {
+    anchor-name: --composer-attach-anchor;
+  }
+  .composer-attach-btn[aria-expanded="true"] {
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
   @media (hover: hover) {
     .composer-icon-btn:hover:not(:disabled) {
       background: var(--surface-subtle);
@@ -3119,6 +3292,104 @@ export const prerender = true;
   .composer-icon-btn:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+  .composer-attach-menu {
+    padding: 0.25rem;
+    min-inline-size: 9rem;
+    border: 1px solid var(--border);
+    border-radius: 0.6rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow:
+      0 0.5rem 1.25rem oklch(0.15 0.012 65 / 0.16),
+      0 0.125rem 0.35rem oklch(0.15 0.012 65 / 0.08);
+  }
+  .composer-attach-menu::backdrop {
+    background: transparent;
+  }
+  @supports (position-area: block-start) {
+    .composer-attach-menu {
+      position-anchor: --composer-attach-anchor;
+      inset: auto;
+      margin: 0;
+      margin-block-end: 0.35rem;
+      position-area: block-start span-inline-end;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
+    }
+  }
+  @supports not (position-area: block-start) {
+    .composer-attach-menu {
+      position: fixed;
+      inset: auto 0.75rem max(0.75rem, env(safe-area-inset-bottom, 0px)) 0.75rem;
+      inline-size: auto;
+      max-inline-size: 16rem;
+      margin-inline: auto;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .composer-attach-menu {
+      opacity: 0;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.14s;
+      transition-behavior: allow-discrete;
+    }
+    @supports selector(:popover-open) {
+      .composer-attach-menu {
+        translate: 0 0.2rem;
+      }
+      .composer-attach-menu:popover-open {
+        translate: 0 0;
+      }
+    }
+    .composer-attach-menu:popover-open {
+      opacity: 1;
+      transition-duration: 0.1s;
+      @starting-style {
+        opacity: 0;
+        translate: 0 0.2rem;
+      }
+    }
+  }
+  .composer-attach-menu-list {
+    display: grid;
+    gap: 0.12rem;
+  }
+  .composer-attach-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    inline-size: 100%;
+    padding: 0.45rem 0.65rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.84rem;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--control-transition, 0s);
+  }
+  .composer-attach-menu-item svg {
+    flex: none;
+    color: var(--fg-muted);
+  }
+  @media (hover: hover) {
+    .composer-attach-menu-item:hover:not(:disabled) {
+      background: var(--surface-subtle);
+    }
+  }
+  .composer-attach-menu-item:focus-visible {
+    background: var(--surface-subtle);
+    outline: 1px solid var(--ring);
+    outline-offset: -1px;
+  }
+  .composer-attach-menu-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   /* Images inside user messages */

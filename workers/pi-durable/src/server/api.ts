@@ -12,6 +12,8 @@ import {
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
   BUILTIN_SANDBOX_HOST_NAME,
+  MAX_ENV_UPLOAD_BYTES,
+  MAX_ENV_UPLOAD_FILENAME_CHARACTERS,
   SCOPED_MODEL_TYPES,
   thinkingLevelSchema,
 } from "../shared/protocol.ts";
@@ -242,6 +244,25 @@ const bindCredentialBody = v.object({
 
 const projectProvidersQuery = v.object({
   refresh: v.optional(v.picklist(["1", "true"] as const)),
+});
+
+const uploadEnvFileQuery = v.object({
+  filename: v.pipe(
+    v.string(),
+    v.trim(),
+    v.minLength(1),
+    v.maxLength(MAX_ENV_UPLOAD_FILENAME_CHARACTERS),
+  ),
+  conversationId: v.optional(
+    v.pipe(
+      v.string(),
+      v.regex(/^[1-9]\d*$/, "Invalid conversationId"),
+      v.transform(Number),
+      v.safeInteger(),
+    ),
+  ),
+  envGrantId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
+  envCwd: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(1024))),
 });
 
 const addMemberBody = v.object({
@@ -1533,6 +1554,68 @@ const api = baseApp
 
     await c.env.UNKERNEL_SANDBOX.getByName(projectId).reset();
     return c.json({ ok: true as const }, 200);
+  })
+  .post("/projects/:projectId/env/upload", sValidator("query", uploadEnvFileQuery), async (c) => {
+    const { user } = c.get("auth");
+    const projectId = c.req.param("projectId");
+    const membership = await getProjectMembership.run(c.env.DB, {
+      project_id: projectId,
+      user_id: user.id,
+    });
+    if (membership === null) {
+      return c.json({ error: "Project not found" }, 404);
+    }
+
+    const query = c.req.valid("query");
+    const rawContentLength = c.req.header("content-length");
+    let contentLength: number | undefined;
+    if (rawContentLength !== undefined && rawContentLength.trim().length > 0) {
+      if (!/^\d+$/.test(rawContentLength.trim())) {
+        return c.json({ error: "Invalid Content-Length header" }, 400);
+      }
+      const parsedLength = Number(rawContentLength.trim());
+      if (!Number.isSafeInteger(parsedLength) || parsedLength < 0) {
+        return c.json({ error: "Invalid Content-Length header" }, 400);
+      }
+      if (parsedLength > MAX_ENV_UPLOAD_BYTES) {
+        return c.json({ error: "文件大小超过 100 MiB 限制。" }, 413);
+      }
+      contentLength = parsedLength;
+    }
+
+    const body =
+      c.req.raw.body ??
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close();
+        },
+      });
+
+    const outcome = await c.env.SESSIONS.getByName(projectId).uploadEnvFile(
+      {
+        projectId,
+        filename: query.filename,
+        ...(query.conversationId === undefined ? {} : { conversationId: query.conversationId }),
+        ...(query.envGrantId === undefined ? {} : { envGrantId: query.envGrantId }),
+        ...(query.envCwd === undefined ? {} : { envCwd: query.envCwd }),
+        ...(contentLength === undefined ? {} : { contentLength }),
+      },
+      body,
+    );
+
+    if (!outcome.ok) {
+      return c.json({ error: outcome.error }, outcome.status);
+    }
+
+    return c.json(
+      {
+        filename: outcome.filename,
+        path: outcome.path,
+        size: outcome.size,
+        renamed: outcome.renamed,
+      },
+      201,
+    );
   })
   .put("/projects/:projectId/settings", sValidator("json", updateSettingsBody), async (c) => {
     const { user } = c.get("auth");
