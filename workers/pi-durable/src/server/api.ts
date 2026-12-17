@@ -211,7 +211,7 @@ const updateSettingsBody = v.object({
   defaultThinkingLevel: v.optional(v.nullable(thinkingLevelSchema)),
   enabledModels: v.optional(v.nullable(v.pipe(v.array(scopedModelRefSchema), v.maxLength(5000)))),
   builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),
-  defaultEnvGrantId: v.optional(v.nullable(v.pipe(v.string(), v.trim(), v.maxLength(128)))),
+  defaultEnvGrantId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
 });
 
 const createEnvEnrollmentCodeBody = v.object({

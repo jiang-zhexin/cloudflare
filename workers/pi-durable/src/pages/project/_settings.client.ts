@@ -2425,16 +2425,15 @@ class ProjectSettings extends HTMLElement {
         try {
           await apiClient.revokeProjectEnvGrant(this.#projectId, grantId);
           if (this.#detail) {
-            const { defaultEnvGrantId: prevDefaultEnvGrantId, ...restSettings } =
-              this.#detail.settings;
-            const keepDefault =
-              prevDefaultEnvGrantId !== undefined && prevDefaultEnvGrantId !== grantId;
+            const prevDefaultEnvGrantId = this.#detail.settings.defaultEnvGrantId;
+            const nextDefaultEnvGrantId =
+              prevDefaultEnvGrantId === grantId ? BUILTIN_SANDBOX_ENV_ID : prevDefaultEnvGrantId;
             this.#detail = {
               ...this.#detail,
               envGrants: this.#detail.envGrants.filter((item) => item.id !== grantId),
               settings: {
-                ...restSettings,
-                ...(keepDefault ? { defaultEnvGrantId: prevDefaultEnvGrantId } : {}),
+                ...this.#detail.settings,
+                defaultEnvGrantId: nextDefaultEnvGrantId,
               },
             };
             this.#renderEnvGrants();
@@ -2461,20 +2460,20 @@ class ProjectSettings extends HTMLElement {
           await apiClient.removeProjectMember(this.#projectId, userId);
           if (this.#detail) {
             const nextEnvGrants = this.#detail.envGrants.filter((g) => g.grantedBy !== userId);
-            const { defaultEnvGrantId: prevDefaultEnvGrantId, ...restSettings } =
-              this.#detail.settings;
+            const prevDefaultEnvGrantId = this.#detail.settings.defaultEnvGrantId;
             const stillValidDefault =
-              prevDefaultEnvGrantId !== undefined &&
-              (prevDefaultEnvGrantId === BUILTIN_SANDBOX_ENV_ID ||
-                nextEnvGrants.some((g) => g.id === prevDefaultEnvGrantId));
+              prevDefaultEnvGrantId === BUILTIN_SANDBOX_ENV_ID ||
+              nextEnvGrants.some((g) => g.id === prevDefaultEnvGrantId);
             this.#detail = {
               ...this.#detail,
               members: this.#detail.members.filter((m) => m.userId !== userId),
               mcpGrants: this.#detail.mcpGrants.filter((g) => g.grantedBy !== userId),
               envGrants: nextEnvGrants,
               settings: {
-                ...restSettings,
-                ...(stillValidDefault ? { defaultEnvGrantId: prevDefaultEnvGrantId } : {}),
+                ...this.#detail.settings,
+                defaultEnvGrantId: stillValidDefault
+                  ? prevDefaultEnvGrantId
+                  : BUILTIN_SANDBOX_ENV_ID,
               },
             };
             this.#renderMembers(this.#controller.signal);
@@ -2633,10 +2632,6 @@ class ProjectSettings extends HTMLElement {
     if (defaultRow && defaultSelect) {
       defaultRow.hidden = false;
       const options: HTMLOptionElement[] = [];
-      const noneOpt = document.createElement("option");
-      noneOpt.value = "";
-      noneOpt.textContent = "不使用（仅纯对话）";
-      options.push(noneOpt);
       const sandboxOpt = document.createElement("option");
       sandboxOpt.value = detail.sandbox.id;
       sandboxOpt.textContent = `${detail.sandbox.alias}（项目内置）`;
@@ -2648,7 +2643,7 @@ class ProjectSettings extends HTMLElement {
         options.push(opt);
       }
       defaultSelect.replaceChildren(...options);
-      defaultSelect.value = detail.settings.defaultEnvGrantId ?? "";
+      defaultSelect.value = detail.settings.defaultEnvGrantId || detail.sandbox.id;
       defaultSelect.disabled = !this.#isOwner;
     }
   }
@@ -2756,7 +2751,7 @@ class ProjectSettings extends HTMLElement {
 
     try {
       const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        defaultEnvGrantId: value.length > 0 ? value : null,
+        defaultEnvGrantId: value || BUILTIN_SANDBOX_ENV_ID,
       });
       if (this.#detail) {
         this.#detail = { ...this.#detail, settings };
@@ -2768,7 +2763,8 @@ class ProjectSettings extends HTMLElement {
         this.#defaultEnvStatus.textContent =
           error instanceof ApiError ? error.message : "保存默认执行环境失败。";
       }
-      this.#defaultEnvSelect.value = this.#detail?.settings.defaultEnvGrantId ?? "";
+      this.#defaultEnvSelect.value =
+        this.#detail?.settings.defaultEnvGrantId ?? BUILTIN_SANDBOX_ENV_ID;
     } finally {
       this.#defaultEnvSelect.disabled = !this.#isOwner;
     }

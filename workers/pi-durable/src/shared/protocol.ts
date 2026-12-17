@@ -161,7 +161,7 @@ const clientCommandSchema = v.pipe(
       ),
       initialPrompt: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
       initialImages: v.optional(promptImagesSchema),
-      clearEnv: v.optional(v.boolean()),
+      resetEnv: v.optional(v.boolean()),
     }),
     v.object({
       type: v.literal("conversation.tree"),
@@ -184,7 +184,7 @@ const clientCommandSchema = v.pipe(
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
       thinkingLevel: v.optional(thinkingLevelSchema),
-      envGrantId: v.optional(v.nullable(envGrantIdSchema)),
+      envGrantId: v.optional(envGrantIdSchema),
       envCwd: v.optional(v.nullable(envCwdSchema)),
       content: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
       images: v.optional(promptImagesSchema),
@@ -193,7 +193,7 @@ const clientCommandSchema = v.pipe(
       type: v.literal("conversation.env"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
-      envGrantId: v.nullable(envGrantIdSchema),
+      envGrantId: envGrantIdSchema,
       envCwd: v.optional(v.nullable(envCwdSchema)),
     }),
     v.object({
@@ -235,7 +235,7 @@ const clientCommandSchema = v.pipe(
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
       thinkingLevel: v.optional(thinkingLevelSchema),
-      envGrantId: v.optional(v.nullable(envGrantIdSchema)),
+      envGrantId: v.optional(envGrantIdSchema),
       envCwd: v.optional(v.nullable(envCwdSchema)),
       command: v.pipe(
         v.string(),
@@ -370,7 +370,7 @@ export interface ConversationSummary {
   readonly parent?: ConversationParentRef;
   readonly rootId: number;
   readonly standalone?: boolean;
-  readonly envGrantId?: string;
+  readonly envGrantId: string;
   readonly envCwd?: string;
 }
 
@@ -457,7 +457,7 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly conversations: readonly ConversationSummary[];
       readonly envGrants: readonly ProjectEnvGrantSummary[];
-      readonly defaultEnvGrantId?: string;
+      readonly defaultEnvGrantId: string;
       readonly defaultThinkingLevel: ThinkingLevel;
     }
   | {

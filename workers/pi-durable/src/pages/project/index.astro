@@ -16,6 +16,7 @@ import SettingsIcon from "@/assets/icons/settings.svg";
 import SquareIcon from "@/assets/icons/square.svg";
 import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
+import { BUILTIN_SANDBOX_ALIAS } from "@/shared/protocol";
 
 import "@/client/markdown/prose.css";
 
@@ -504,8 +505,8 @@ export const prerender = true;
               <span class="env-revoked-label">
                 当前对话绑定的执行环境已被撤销，无法继续在此环境下发送消息。
               </span>
-              <button type="button" class="env-revoked-action" data-action="fork-clear-env">
-                分叉为无环境新对话
+              <button type="button" class="env-revoked-action" data-action="fork-reset-env">
+                分叉至云端沙盒
               </button>
             </div>
             <div class="composer-options">
@@ -532,11 +533,11 @@ export const prerender = true;
                 <span
                   class="env-dot"
                   data-env-context-dot
-                  data-status="none"
+                  data-status="online"
                   aria-hidden="true"
                 ></span>
                 <span class="env-context-label" data-env-context-label>
-                  无环境
+                  {BUILTIN_SANDBOX_ALIAS}
                 </span>
                 <span class="env-context-cwd" data-env-context-cwd hidden></span>
               </button>
@@ -3342,12 +3343,6 @@ export const prerender = true;
   .env-dot[data-status="revoked"],
   .env-popover-options :global(.env-dot[data-status="revoked"]) {
     background: var(--danger-fg);
-  }
-  .env-dot[data-status="none"],
-  .env-popover-options :global(.env-dot[data-status="none"]) {
-    background: transparent;
-    border: 1.5px solid var(--fg-subtle);
-    box-sizing: border-box;
   }
 
   .composer-options-popover {

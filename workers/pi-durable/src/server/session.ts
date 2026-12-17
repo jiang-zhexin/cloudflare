@@ -26,7 +26,6 @@ import {
   defineDocFamily,
   type EntryId,
   type EntryRecord,
-  type Extension,
   Harness,
   InboxDoc,
   type JsonObject,
@@ -91,7 +90,6 @@ import {
   isBuiltinSandboxEnvId,
   POWERSHELL_TOOL_EXTENSION_NAME,
   ProjectEnvManager,
-  type createProjectCodingToolsExtension,
   type createProjectPowerShellToolExtension,
 } from "./env-client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env-crypto.ts";
@@ -233,7 +231,7 @@ export interface ProjectSettingsSnapshot {
   readonly defaultThinkingLevel?: ThinkingLevel;
   readonly enabledModels?: readonly ScopedModelRef[];
   readonly builtinTools: Readonly<Record<BuiltinToolId, BuiltinToolConfig>>;
-  readonly defaultEnvGrantId?: string;
+  readonly defaultEnvGrantId: string;
 }
 
 export interface ScopedModelRefPatch {
@@ -247,7 +245,7 @@ export interface ProjectSettingsPatch {
   readonly defaultThinkingLevel?: ThinkingLevel | null | undefined;
   readonly enabledModels?: readonly ScopedModelRefPatch[] | null | undefined;
   readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
-  readonly defaultEnvGrantId?: string | null | undefined;
+  readonly defaultEnvGrantId?: string | undefined;
 }
 
 const scopedModelRefKey = (model: ScopedModelRefPatch): string =>
@@ -461,7 +459,6 @@ export class Session extends DurableObject<Env> {
   #registry!: Registry;
   #mcpClients!: McpClientManager;
   #envManager!: ProjectEnvManager;
-  #codingToolsExtension!: ReturnType<typeof createProjectCodingToolsExtension>;
   #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
   #scheduleRunnerTask!: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
   #mediaKey!: CryptoKey;
@@ -632,6 +629,17 @@ export class Session extends DurableObject<Env> {
       settingsChanged = true;
     }
 
+    let cleanedDefaultEnvGrantId = settings?.defaultEnvGrantId;
+    if (
+      cleanedDefaultEnvGrantId !== undefined &&
+      (cleanedDefaultEnvGrantId === "none" ||
+        cleanedDefaultEnvGrantId.trim().length === 0 ||
+        isBuiltinSandboxEnvId(cleanedDefaultEnvGrantId))
+    ) {
+      cleanedDefaultEnvGrantId = undefined;
+      settingsChanged = true;
+    }
+
     const normalizedSettings: ProjectAgentSettings = {
       ...(cleanedDefaultModel === undefined ? {} : { defaultModel: cleanedDefaultModel }),
       ...(cleanedDefaultThinkingLevel === undefined
@@ -639,9 +647,9 @@ export class Session extends DurableObject<Env> {
         : { defaultThinkingLevel: cleanedDefaultThinkingLevel }),
       ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
       ...(cleanedBuiltinTools === undefined ? {} : { builtinTools: cleanedBuiltinTools }),
-      ...(settings?.defaultEnvGrantId === undefined
+      ...(cleanedDefaultEnvGrantId === undefined
         ? {}
-        : { defaultEnvGrantId: settings.defaultEnvGrantId }),
+        : { defaultEnvGrantId: cleanedDefaultEnvGrantId }),
     };
     if (settingsChanged) {
       await this.ctx.storage.put(SETTINGS_STORAGE_KEY, normalizedSettings);
@@ -666,7 +674,7 @@ export class Session extends DurableObject<Env> {
       const scopedModels = createScopedProjectModels(this.#models, (type, provider, modelId) =>
         isModelIncluded({ provider, modelId, type }, this.#settings.enabledModels),
       );
-      const { harnessOptions, codingToolsExtension, powershellToolExtension, scheduleRunnerTask } =
+      const { harnessOptions, powershellToolExtension, scheduleRunnerTask } =
         createChatHarnessOptions({
           models: scopedModels,
           sandbox,
@@ -680,7 +688,6 @@ export class Session extends DurableObject<Env> {
             mediaKey: this.#mediaKey,
           }),
         });
-      this.#codingToolsExtension = codingToolsExtension;
       this.#powershellToolExtension = powershellToolExtension;
       this.#scheduleRunnerTask = scheduleRunnerTask;
       this.#syncBuiltinExtensions();
@@ -1040,18 +1047,15 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  #resolveEffectiveDefaultEnvGrantId(availableGrantIds?: ReadonlySet<string>): string | undefined {
+  #resolveEffectiveDefaultEnvGrantId(availableGrantIds?: ReadonlySet<string>): string {
     const stored = this.#settings.defaultEnvGrantId;
-    if (stored === undefined || stored === "none") {
-      return undefined;
-    }
-    if (isBuiltinSandboxEnvId(stored)) {
+    if (stored === undefined || stored === "none" || isBuiltinSandboxEnvId(stored)) {
       return BUILTIN_SANDBOX_ENV_ID;
     }
     if (availableGrantIds === undefined || availableGrantIds.has(stored)) {
       return stored;
     }
-    return undefined;
+    return BUILTIN_SANDBOX_ENV_ID;
   }
 
   async #resolveRequestedEnvGrant(grantId: string): Promise<{
@@ -1087,7 +1091,6 @@ export class Session extends DurableObject<Env> {
 
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
     if (projectId !== undefined) await this.#ensureProjectId(projectId);
-    const effectiveDefaultEnvGrantId = this.#resolveEffectiveDefaultEnvGrantId();
     return {
       ...(this.#settings.defaultModel === undefined
         ? {}
@@ -1099,9 +1102,7 @@ export class Session extends DurableObject<Env> {
         ? {}
         : { enabledModels: this.#settings.enabledModels }),
       builtinTools: resolveAllBuiltinToolSettings(this.#settings.builtinTools),
-      ...(effectiveDefaultEnvGrantId === undefined
-        ? {}
-        : { defaultEnvGrantId: effectiveDefaultEnvGrantId }),
+      defaultEnvGrantId: this.#resolveEffectiveDefaultEnvGrantId(),
     };
   }
 
@@ -1216,11 +1217,9 @@ export class Session extends DurableObject<Env> {
     let nextDefaultEnvGrantId = this.#settings.defaultEnvGrantId;
     let defaultEnvChanged = false;
     if (patch.defaultEnvGrantId !== undefined) {
-      const trimmed = patch.defaultEnvGrantId?.trim() ?? "";
-      if (trimmed.length === 0) {
+      const trimmed = patch.defaultEnvGrantId.trim();
+      if (trimmed.length === 0 || isBuiltinSandboxEnvId(trimmed)) {
         nextDefaultEnvGrantId = undefined;
-      } else if (isBuiltinSandboxEnvId(trimmed)) {
-        nextDefaultEnvGrantId = BUILTIN_SANDBOX_ENV_ID;
       } else {
         const grant = await getProjectEnvGrant.run(this.env.DB, {
           id: trimmed,
@@ -1532,12 +1531,6 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  #buildEnvExtensions(hasPowerShell: boolean): readonly Extension[] {
-    return hasPowerShell
-      ? [this.#codingToolsExtension, this.#powershellToolExtension]
-      : [this.#codingToolsExtension];
-  }
-
   async #resolveConversationEffectiveModel(
     conversationId: ConversationId,
   ): Promise<ModelRef | undefined> {
@@ -1575,26 +1568,10 @@ export class Session extends DurableObject<Env> {
         this.#assertModelSupportsImages(effectiveModel);
       }
 
-      const requestedGrantId =
-        input.envGrantId === undefined
-          ? (this.#resolveEffectiveDefaultEnvGrantId() ?? null)
-          : input.envGrantId;
-      let resolvedEnvGrant:
-        | {
-            readonly id: string;
-            readonly defaultCwd: string;
-            readonly hasPowerShell: boolean;
-          }
-        | undefined;
-      if (requestedGrantId !== null) {
-        resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
-      }
-
-      const resolvedCwd =
-        resolvedEnvGrant === undefined
-          ? undefined
-          : input.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
-      const resolvedPowerShell = resolvedEnvGrant?.hasPowerShell === true;
+      const requestedGrantId = input.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
+      const resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
+      const resolvedCwd = input.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
+      const resolvedPowerShell = resolvedEnvGrant.hasPowerShell;
 
       const result = await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
@@ -1603,32 +1580,20 @@ export class Session extends DurableObject<Env> {
           return { conversationId: existing.conversationId, created: false };
         }
         const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
-        if (
-          input.model !== undefined ||
-          input.thinkingLevel !== undefined ||
-          resolvedEnvGrant !== undefined
-        ) {
-          const clampedThinking = this.#clampThinkingLevelForModel(
-            effectiveModel,
-            input.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
-          );
-          await configure(tx, conv.id, {
-            ...(input.model === undefined ? {} : { model: input.model }),
-            ...(input.model === undefined && input.thinkingLevel === undefined
-              ? {}
-              : { thinkingLevel: clampedThinking }),
-            ...(resolvedEnvGrant === undefined
-              ? {}
-              : {
-                  extensions: { add: this.#buildEnvExtensions(resolvedPowerShell) },
-                  ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
-                }),
-          });
-        }
-        if (resolvedEnvGrant !== undefined) {
-          const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
-          envDoc.grantId = resolvedEnvGrant.id;
-        }
+        const clampedThinking = this.#clampThinkingLevelForModel(
+          effectiveModel,
+          input.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
+        );
+        await configure(tx, conv.id, {
+          ...(input.model === undefined ? {} : { model: input.model }),
+          ...(input.model === undefined && input.thinkingLevel === undefined
+            ? {}
+            : { thinkingLevel: clampedThinking }),
+          ...(resolvedPowerShell ? { extensions: { add: [this.#powershellToolExtension] } } : {}),
+          ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
+        });
+        const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
+        envDoc.grantId = resolvedEnvGrant.id;
         doc.receipt = {
           command: "prompt.submit",
           conversationId: conv.id,
@@ -1643,14 +1608,14 @@ export class Session extends DurableObject<Env> {
         const envDoc = await tx.doc(ConversationEnvDoc, conversation.id);
         const agent = await tx.doc(AgentDoc, conversation.id);
         return {
-          grantId: envDoc.grantId,
+          grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID,
           hasPowerShellExtension: hasAgentExtension(
             agent.extensions,
             POWERSHELL_TOOL_EXTENSION_NAME,
           ),
         };
       }, BACKGROUND_CONTEXT);
-      if (boundState.grantId !== undefined && !isBuiltinSandboxEnvId(boundState.grantId)) {
+      if (!isBuiltinSandboxEnvId(boundState.grantId)) {
         const projectId = this.#projectId;
         const grant =
           projectId === undefined
@@ -1660,7 +1625,7 @@ export class Session extends DurableObject<Env> {
                 project_id: projectId,
               });
         if (grant === null) {
-          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉为无环境新对话。");
+          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉至云端沙盒。");
         }
         const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
         if (hostOs !== undefined) {
@@ -1668,7 +1633,7 @@ export class Session extends DurableObject<Env> {
           if (wantPowerShell !== boundState.hasPowerShellExtension) {
             await this.#harness.commit(async (tx) => {
               await configure(tx, conversation.id, {
-                extensions: { add: this.#buildEnvExtensions(wantPowerShell) },
+                extensions: wantPowerShell ? { add: [this.#powershellToolExtension] } : null,
               });
             }, BACKGROUND_CONTEXT);
           }
@@ -1809,10 +1774,15 @@ export class Session extends DurableObject<Env> {
       const sourceEnv = await tx.doc(ConversationEnvDoc, sourceId);
       const copiedModel = sourceAgent.model;
       const copiedThinking = sourceAgent.thinkingLevel;
-      const copiedGrantId = input.clearEnv ? undefined : sourceEnv.grantId;
-      const copiedCwd = input.clearEnv ? undefined : sourceAgent.cwd;
+      const copiedGrantId = input.resetEnv
+        ? BUILTIN_SANDBOX_ENV_ID
+        : (sourceEnv.grantId ?? BUILTIN_SANDBOX_ENV_ID);
+      const copiedCwd = input.resetEnv
+        ? BUILTIN_SANDBOX_DEFAULT_CWD
+        : (sourceAgent.cwd ??
+          (isBuiltinSandboxEnvId(copiedGrantId) ? BUILTIN_SANDBOX_DEFAULT_CWD : undefined));
       const copiedHasPowerShell =
-        !input.clearEnv &&
+        !input.resetEnv &&
         hasAgentExtension(sourceAgent.extensions, POWERSHELL_TOOL_EXTENSION_NAME);
 
       let forkedRecord: ConversationRecord;
@@ -1820,35 +1790,26 @@ export class Session extends DurableObject<Env> {
         forkedRecord = await tx.forkConversation(targetParentId, targetAt, {
           ownership: { kind: "ownerless" },
         });
-        if (input.clearEnv) {
+        if (input.resetEnv) {
           const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
-          delete forkedEnv.grantId;
-          await configure(tx, forkedRecord.id, { extensions: null, cwd: null });
+          forkedEnv.grantId = BUILTIN_SANDBOX_ENV_ID;
+          await configure(tx, forkedRecord.id, {
+            extensions: null,
+            cwd: BUILTIN_SANDBOX_DEFAULT_CWD,
+          });
         }
       } else {
         forkedRecord = await tx.createConversation({
           ownership: { kind: "ownerless" },
         });
-        if (
-          copiedModel !== undefined ||
-          copiedThinking !== undefined ||
-          copiedGrantId !== undefined
-        ) {
-          await configure(tx, forkedRecord.id, {
-            ...(copiedModel === undefined ? {} : { model: copiedModel }),
-            ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
-            ...(copiedGrantId === undefined
-              ? {}
-              : {
-                  extensions: { add: this.#buildEnvExtensions(copiedHasPowerShell) },
-                  ...(copiedCwd === undefined ? {} : { cwd: copiedCwd }),
-                }),
-          });
-        }
-        if (copiedGrantId !== undefined) {
-          const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
-          forkedEnv.grantId = copiedGrantId;
-        }
+        await configure(tx, forkedRecord.id, {
+          ...(copiedModel === undefined ? {} : { model: copiedModel }),
+          ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
+          ...(copiedHasPowerShell ? { extensions: { add: [this.#powershellToolExtension] } } : {}),
+          ...(copiedCwd === undefined ? {} : { cwd: copiedCwd }),
+        });
+        const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
+        forkedEnv.grantId = copiedGrantId;
       }
 
       receiptDoc.receipt = {
@@ -1865,7 +1826,7 @@ export class Session extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
 
     if (forkResult.created) {
-      if (!input.clearEnv) {
+      if (!input.resetEnv) {
         await this.#copyLockedEnvContext(sourceId, forkResult.conversationId);
       }
       const key = String(forkResult.conversationId);
@@ -2231,22 +2192,9 @@ export class Session extends DurableObject<Env> {
         await this.#requireConversation(id);
         await this.#ensureViewsRestoredForConversation(id, socket);
 
-        let resolvedGrant:
-          | {
-              readonly id: string;
-              readonly defaultCwd: string;
-              readonly hasPowerShell: boolean;
-            }
-          | undefined;
-        if (command.envGrantId !== null) {
-          resolvedGrant = await this.#resolveRequestedEnvGrant(command.envGrantId);
-        }
-
-        const resolvedCwd =
-          resolvedGrant === undefined
-            ? undefined
-            : command.envCwd?.trim() || resolvedGrant.defaultCwd.trim() || undefined;
-        const resolvedPowerShell = resolvedGrant?.hasPowerShell === true;
+        const resolvedGrant = await this.#resolveRequestedEnvGrant(command.envGrantId);
+        const resolvedCwd = command.envCwd?.trim() || resolvedGrant.defaultCwd.trim() || undefined;
+        const resolvedPowerShell = resolvedGrant.hasPowerShell;
 
         await this.#harness.commit(async (tx) => {
           const latest = await tx.latestEntryId(id);
@@ -2255,16 +2203,11 @@ export class Session extends DurableObject<Env> {
             throw new Error("对话已开始，执行环境已锁定。如需切换环境，请新建或分叉对话。");
           }
           const envDoc = await tx.doc(ConversationEnvDoc, id);
-          if (resolvedGrant === undefined) {
-            delete envDoc.grantId;
-            await configure(tx, id, { extensions: null, cwd: null });
-          } else {
-            envDoc.grantId = resolvedGrant.id;
-            await configure(tx, id, {
-              extensions: { add: this.#buildEnvExtensions(resolvedPowerShell) },
-              cwd: resolvedCwd ?? null,
-            });
-          }
+          envDoc.grantId = resolvedGrant.id;
+          await configure(tx, id, {
+            extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : null,
+            cwd: resolvedCwd ?? null,
+          });
         }, BACKGROUND_CONTEXT);
 
         await this.#deleteLockedEnvContexts([Number(id)]);
@@ -2435,7 +2378,7 @@ export class Session extends DurableObject<Env> {
     command: Extract<ClientCommand, { type: "env.fileSearch" }>,
   ): Promise<FileSearchResultPayload> {
     const empty: FileSearchResultPayload = { matches: [], complete: true, truncated: false };
-    let grantId: string | undefined;
+    let grantId: string;
     let cwd: string | undefined;
 
     if (command.conversationId !== undefined) {
@@ -2446,16 +2389,14 @@ export class Session extends DurableObject<Env> {
           tx.doc(ConversationEnvDoc, cid),
           tx.doc(AgentDoc, cid),
         ]);
-        return { grantId: envDoc.grantId, cwd: agentDoc.cwd };
+        return { grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agentDoc.cwd };
       }, BACKGROUND_CONTEXT);
       grantId = bound.grantId;
       cwd = bound.cwd;
     } else {
-      grantId = command.envGrantId;
+      grantId = command.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
       cwd = command.envCwd ?? undefined;
     }
-
-    if (!grantId) return empty;
 
     const signal = AbortSignal.timeout(FILE_SEARCH_TIMEOUT_MS);
     const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
@@ -2584,13 +2525,7 @@ export class Session extends DurableObject<Env> {
         this.#assertAllowedModel(command.model);
       }
       const effectiveModel = command.model ?? this.#settings.defaultModel;
-      const requestedGrantId =
-        command.envGrantId === undefined
-          ? (this.#resolveEffectiveDefaultEnvGrantId() ?? null)
-          : command.envGrantId;
-      if (requestedGrantId === null) {
-        throw new Error("当前对话未绑定执行环境，无法运行命令。");
-      }
+      const requestedGrantId = command.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
       const resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
       const resolvedCwd = command.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
       const resolvedPowerShell = resolvedEnvGrant.hasPowerShell;
@@ -2611,7 +2546,7 @@ export class Session extends DurableObject<Env> {
           ...(command.model === undefined && command.thinkingLevel === undefined
             ? {}
             : { thinkingLevel: clampedThinking }),
-          extensions: { add: this.#buildEnvExtensions(resolvedPowerShell) },
+          ...(resolvedPowerShell ? { extensions: { add: [this.#powershellToolExtension] } } : {}),
           ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
         });
         const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
@@ -2636,11 +2571,8 @@ export class Session extends DurableObject<Env> {
           tx.doc(ConversationEnvDoc, conversation.id),
           tx.doc(AgentDoc, conversation.id),
         ]);
-        return { grantId: envDoc.grantId, cwd: agentDoc.cwd };
+        return { grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agentDoc.cwd };
       }, BACKGROUND_CONTEXT);
-      if (!bound.grantId) {
-        throw new Error("当前对话未绑定执行环境，无法运行命令。");
-      }
       if (!isBuiltinSandboxEnvId(bound.grantId)) {
         const projectId = this.#projectId;
         const grant =
@@ -2651,7 +2583,7 @@ export class Session extends DurableObject<Env> {
                 project_id: projectId,
               });
         if (grant === null) {
-          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉为无环境新对话。");
+          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉至云端沙盒。");
         }
         initialCwd = bound.cwd ?? grant.default_cwd;
       } else {
@@ -2883,7 +2815,7 @@ export class Session extends DurableObject<Env> {
       type: "session.snapshot",
       conversations,
       envGrants,
-      ...(defaultEnvGrantId === undefined ? {} : { defaultEnvGrantId }),
+      defaultEnvGrantId,
       defaultThinkingLevel: this.#settings.defaultThinkingLevel ?? "off",
     };
   }
@@ -2949,7 +2881,7 @@ export class Session extends DurableObject<Env> {
         ]);
         enriched.push({
           ...summary,
-          ...(envDoc.grantId === undefined ? {} : { envGrantId: envDoc.grantId }),
+          envGrantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID,
           ...(agentDoc.cwd === undefined ? {} : { envCwd: agentDoc.cwd }),
         });
       }

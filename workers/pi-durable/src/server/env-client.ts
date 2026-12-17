@@ -23,7 +23,6 @@ import {
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import updateEnvHostInfo from "../sql/update_env_host_info.sql";
 
-export const CODING_TOOLS_EXTENSION_NAME = "coding-tools";
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
 
 function resolveEnvCwd(input: string, home: string, windows: boolean): string {
@@ -162,8 +161,7 @@ export class ProjectEnvManager {
     if (projectId === undefined) return undefined;
 
     const envDoc = await target.read.snapshot(ConversationEnvDoc, target.conversationId, context);
-    const grantId = envDoc?.grantId;
-    if (!grantId) return undefined;
+    const grantId = envDoc?.grantId ?? BUILTIN_SANDBOX_ENV_ID;
 
     return this.resolveDetailedEnvByGrant(grantId, target.cwd, context);
   }

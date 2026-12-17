@@ -22,6 +22,7 @@ import type {
 import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
 import {
+  BUILTIN_SANDBOX_ENV_ID,
   isSupportedPromptImageMimeType,
   SCHEDULE_REPORT_ENTRY_KIND,
   SCHEDULE_TRIGGER_ENTRY_KIND,
@@ -191,7 +192,7 @@ export interface SessionSnapshotState {
   readonly connection: ConnectionStatus;
   readonly conversations: readonly ConversationSummary[];
   readonly envGrants: readonly ProjectEnvGrantSummary[];
-  readonly defaultEnvGrantId: string | undefined;
+  readonly defaultEnvGrantId: string;
   readonly defaultThinkingLevel: ThinkingLevel | undefined;
   readonly activeConversationId: number | null;
   readonly pendingConversationId: number | null;
@@ -213,7 +214,7 @@ export function createInitialSessionState(
     connection: "connecting",
     conversations: [],
     envGrants: [],
-    defaultEnvGrantId: undefined,
+    defaultEnvGrantId: BUILTIN_SANDBOX_ENV_ID,
     defaultThinkingLevel: undefined,
     activeConversationId: null,
     pendingConversationId: initialConversationId,

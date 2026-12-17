@@ -103,7 +103,7 @@ function firstLineSnippet(description: string | undefined): string | undefined {
   return candidate.trim() || undefined;
 }
 
-export type PromptEnvKind = "none" | "sandbox" | "remote";
+export type PromptEnvKind = "sandbox" | "remote";
 
 export function buildPreamble(envKind: PromptEnvKind): string {
   return envKind === "remote"
@@ -174,12 +174,10 @@ export function buildRulesSection(options: {
   addRule("Be concise in your responses");
   if (options.envKind === "sandbox") {
     addRule(
-      "The workspace is a minimal 64 MiB sandbox intended for file management and simple shell commands; avoid installing software or running heavy runtimes/builds.",
+      "The workspace is a minimal 64 MiB sandbox intended for file management and simple shell commands; avoid installing software or running heavy runtimes/builds. Only use file or shell tools when the task actually needs workspace files or command execution; answer plain questions directly.",
     );
   }
-  if (options.envKind !== "none") {
-    addRule("Show file paths clearly when working with files");
-  }
+  addRule("Show file paths clearly when working with files");
 
   return rules.map((rule) => `- ${rule}`).join("\n");
 }

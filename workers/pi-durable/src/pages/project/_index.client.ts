@@ -270,7 +270,7 @@ class ProjectChat extends HTMLElement {
   #draftModel: ModelRef | undefined;
   #pendingModel: ModelRef | undefined;
   #draftThinkingLevel: ThinkingLevel | undefined;
-  #draftEnvGrantId: string | null | undefined = undefined;
+  #draftEnvGrantId: string | undefined = undefined;
   #draftEnvCwd: string | undefined = undefined;
   #activeEnvRevoked = false;
   #activeThinkingLevels: readonly ThinkingLevel[] = ["off"];
@@ -2557,7 +2557,7 @@ class ProjectChat extends HTMLElement {
   #getActiveEnvTarget():
     | {
         readonly conversationId: number | null;
-        readonly grantId: string | null;
+        readonly grantId: string;
         readonly cwd: string;
         readonly revoked: boolean;
       }
@@ -2616,9 +2616,6 @@ class ProjectChat extends HTMLElement {
     const unsupported = !this.#activeModelSupportsImages;
     const bashMode = this.#getActiveBashMode();
     const bashRunning = this.#session?.state.activeBash !== null;
-    const envTarget = this.#getActiveEnvTarget();
-    const bashMissingEnv =
-      bashMode !== null && envTarget !== undefined && envTarget.grantId === null;
 
     if (this.#attachImageBtn) {
       const atLimit = this.#pendingImages.length >= MAX_PROMPT_IMAGES;
@@ -2656,8 +2653,7 @@ class ProjectChat extends HTMLElement {
       this.#compressingImageCount > 0 ||
       (hasImages && unsupported) ||
       this.#activeEnvRevoked ||
-      (bashMode !== null &&
-        (bashMode.command.length === 0 || hasImages || bashRunning || bashMissingEnv));
+      (bashMode !== null && (bashMode.command.length === 0 || hasImages || bashRunning));
     if (this.#sendBtn) this.#sendBtn.disabled = disabled;
     if (this.#followUpBtn) this.#followUpBtn.disabled = disabled;
   }
@@ -2670,7 +2666,7 @@ class ProjectChat extends HTMLElement {
       return;
     }
     const envTarget = this.#getActiveEnvTarget();
-    if (!envTarget || envTarget.grantId === null || envTarget.revoked) {
+    if (!envTarget || envTarget.revoked) {
       this.#closeFileAutocomplete();
       return;
     }
@@ -2704,7 +2700,7 @@ class ProjectChat extends HTMLElement {
     const token = ++this.#fileSearchToken;
     const query = mention.query;
     const draftGrantId =
-      session.state.activeConversationId === null ? (envTarget.grantId ?? undefined) : undefined;
+      session.state.activeConversationId === null ? envTarget.grantId : undefined;
     const draftCwd = session.state.activeConversationId === null ? envTarget.cwd : undefined;
 
     this.#fileSearchTimer = window.setTimeout(() => {
@@ -3073,14 +3069,7 @@ class ProjectChat extends HTMLElement {
       }
       const isDraft = activeConversationId === null;
       if (!isDraft && this.#activeEnvRevoked) {
-        this.#localRuntimeError =
-          "该对话绑定的执行环境已被撤销，请点击上方按钮分叉为无环境新对话。";
-        this.#renderSession();
-        return;
-      }
-      const envTarget = this.#getActiveEnvTarget();
-      if (!envTarget || envTarget.grantId === null) {
-        this.#localRuntimeError = "当前对话未绑定执行环境，请先选择执行环境后再运行命令。";
+        this.#localRuntimeError = "该对话绑定的执行环境已被撤销，请点击上方按钮分叉至云端沙盒。";
         this.#renderSession();
         return;
       }
@@ -3170,7 +3159,7 @@ class ProjectChat extends HTMLElement {
     const draftEnv = isDraft ? this.#resolveDraftEnvSelection() : undefined;
 
     if (!isDraft && this.#activeEnvRevoked) {
-      this.#localRuntimeError = "该对话绑定的执行环境已被撤销，请点击上方按钮分叉为无环境新对话。";
+      this.#localRuntimeError = "该对话绑定的执行环境已被撤销，请点击上方按钮分叉至云端沙盒。";
       this.#renderSession();
       return;
     }
@@ -3720,19 +3709,20 @@ class ProjectChat extends HTMLElement {
         }
         break;
       case "select-env-grant": {
-        const rawId = actionEl.dataset.grantId ?? "";
-        const nextGrantId = rawId.length > 0 ? rawId : null;
-        this.#applyEnvSelection(nextGrantId);
+        const nextGrantId = actionEl.dataset.grantId ?? "";
+        if (nextGrantId.length > 0) {
+          this.#applyEnvSelection(nextGrantId);
+        }
         break;
       }
-      case "fork-clear-env": {
+      case "fork-reset-env": {
         const convId = this.#session.state.activeConversationId;
         if (convId === null) return;
         this.#setPendingForkEdit(null);
         this.#session.forkConversation({
           conversationId: convId,
           mode: "fork",
-          clearEnv: true,
+          resetEnv: true,
         });
         this.#chatInput?.focus();
         break;
@@ -3781,38 +3771,33 @@ class ProjectChat extends HTMLElement {
     );
   }
 
-  #resolveDefaultEnvGrantId(state: SessionSnapshotState): string | undefined {
+  #resolveDefaultEnvGrantId(state: SessionSnapshotState): string {
     const grants = this.#resolveAvailableEnvGrants(state);
-    const candidate = state.defaultEnvGrantId ?? this.#projectDetail?.settings.defaultEnvGrantId;
-    if (candidate && grants.some((item) => item.id === candidate)) {
+    const candidate =
+      state.connection === "connected"
+        ? state.defaultEnvGrantId
+        : (this.#projectDetail?.settings.defaultEnvGrantId ?? state.defaultEnvGrantId);
+    if (grants.some((item) => item.id === candidate)) {
       return candidate;
     }
-    return undefined;
+    return BUILTIN_SANDBOX_ENV_ID;
   }
 
-  #resolveDraftEnvSelection():
-    | { readonly grantId: string | null; readonly cwd?: string | null }
-    | undefined {
+  #resolveDraftEnvSelection(): { readonly grantId: string; readonly cwd?: string } | undefined {
     if (!this.#session) return undefined;
     const state = this.#session.state;
     const grants = this.#resolveAvailableEnvGrants(state);
     if (grants.length === 0) return undefined;
 
-    let grantId: string | null;
+    let grantId: string;
     if (this.#draftEnvGrantId === undefined) {
-      grantId = this.#resolveDefaultEnvGrantId(state) ?? null;
-    } else if (
-      this.#draftEnvGrantId !== null &&
-      !grants.some((item) => item.id === this.#draftEnvGrantId)
-    ) {
-      grantId = null;
+      grantId = this.#resolveDefaultEnvGrantId(state);
+    } else if (!grants.some((item) => item.id === this.#draftEnvGrantId)) {
+      grantId = this.#resolveDefaultEnvGrantId(state);
     } else {
       grantId = this.#draftEnvGrantId;
     }
 
-    if (grantId === null) {
-      return { grantId: null };
-    }
     const cwd = this.#draftEnvCwd?.trim();
     return cwd ? { grantId, cwd } : { grantId };
   }
@@ -3833,19 +3818,19 @@ class ProjectChat extends HTMLElement {
 
     const locked = effectiveConversationId !== null && hasEntries;
 
-    let grantId: string | null;
+    let grantId: string;
     let cwd: string | undefined;
     if (effectiveConversationId === null) {
       const draft = this.#resolveDraftEnvSelection();
-      grantId = draft?.grantId ?? null;
+      grantId = draft?.grantId ?? BUILTIN_SANDBOX_ENV_ID;
       cwd = draft?.cwd ?? undefined;
     } else {
-      grantId = activeSummary?.envGrantId ?? null;
+      grantId = activeSummary?.envGrantId ?? BUILTIN_SANDBOX_ENV_ID;
       cwd = activeSummary?.envCwd;
     }
 
-    const grant = grantId === null ? undefined : grants.find((item) => item.id === grantId);
-    const revoked = grantId !== null && grant === undefined;
+    const grant = grants.find((item) => item.id === grantId);
+    const revoked = grant === undefined;
 
     return {
       grants,
@@ -3870,11 +3855,11 @@ class ProjectChat extends HTMLElement {
     const btn = this.#envTrigger;
     if (!btn) return;
     btn.disabled = isLoadingConversation;
-    const name = info.grant?.alias ?? (info.revoked ? "环境已撤销" : "无环境");
+    const name = info.grant?.alias ?? "环境已撤销";
     const dot = btn.querySelector<HTMLElement>("[data-env-context-dot]");
     if (dot) {
       if (info.grant) dot.dataset.status = info.grant.online ? "online" : "offline";
-      else dot.dataset.status = info.revoked ? "revoked" : "none";
+      else dot.dataset.status = "revoked";
     }
     const label = btn.querySelector("[data-env-context-label]");
     if (label && label.textContent !== name) label.textContent = name;
@@ -3934,9 +3919,9 @@ class ProjectChat extends HTMLElement {
         readonlyEl.appendChild(row);
       };
 
-      if (info.revoked) {
+      if (info.revoked || !info.grant) {
         addRow("状态", "已撤销（不可用）");
-      } else if (info.grant) {
+      } else {
         addRow("环境", info.grant.alias);
         addRow(info.grant.builtin ? "运行时" : "机器", info.grant.hostName);
         if (info.grant.os || info.grant.arch) {
@@ -3948,8 +3933,6 @@ class ProjectChat extends HTMLElement {
           info.grant.builtin ? "项目内置（成员共享）" : info.grant.grantedByName,
         );
         addRow("工作目录", info.cwd || "远端默认目录");
-      } else {
-        addRow("环境", "不使用（纯对话模式）");
       }
 
       const note = document.createElement("p");
@@ -3966,17 +3949,17 @@ class ProjectChat extends HTMLElement {
 
     const fragment = document.createDocumentFragment();
     const makeOption = (
-      grantId: string | null,
+      grantId: string,
       name: string,
       meta: string,
-      dotStatus: "online" | "offline" | "none",
+      dotStatus: "online" | "offline",
       selected: boolean,
     ) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "env-option-btn";
       btn.dataset.action = "select-env-grant";
-      btn.dataset.grantId = grantId ?? "";
+      btn.dataset.grantId = grantId;
       btn.setAttribute("aria-pressed", String(selected));
 
       const main = document.createElement("span");
@@ -4000,16 +3983,6 @@ class ProjectChat extends HTMLElement {
       btn.appendChild(main);
       return btn;
     };
-
-    fragment.appendChild(
-      makeOption(
-        null,
-        "不使用（纯对话）",
-        "不启用文件读写与命令执行工具",
-        "none",
-        info.grantId === null,
-      ),
-    );
 
     for (const grant of info.grants) {
       const metaParts = grant.builtin
@@ -4044,7 +4017,7 @@ class ProjectChat extends HTMLElement {
     }
   }
 
-  #applyEnvSelection(grantId: string | null) {
+  #applyEnvSelection(grantId: string) {
     if (!this.#session) return;
     const state = this.#session.state;
     const activeId = state.activeConversationId;
@@ -4428,7 +4401,7 @@ class ProjectChat extends HTMLElement {
       return;
     }
     const info = this.#getConversationEnvStatus(state, activeId);
-    if (info.locked || info.grantId === null) return;
+    if (info.locked || info.revoked) return;
     this.#session.setConversationEnv(info.grantId, raw.length > 0 ? raw : null);
   }
 }

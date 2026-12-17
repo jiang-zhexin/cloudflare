@@ -188,7 +188,7 @@ export class PiSessionClient extends EventTarget {
     model?: ModelRef,
     thinkingLevel?: ThinkingLevel,
     images?: readonly PromptImageInput[],
-    env?: { readonly grantId: string | null; readonly cwd?: string | null },
+    env?: { readonly grantId: string; readonly cwd?: string | null },
     whenBusy: PromptWhenBusy = "steer",
   ): boolean {
     if (
@@ -231,7 +231,7 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
-  setConversationEnv(envGrantId: string | null, envCwd?: string | null): boolean {
+  setConversationEnv(envGrantId: string, envCwd?: string | null): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
       this.#state.activeConversationId !== this.#pendingOpenConversationId
@@ -284,7 +284,7 @@ export class PiSessionClient extends EventTarget {
     readonly title?: string;
     readonly initialPrompt?: string;
     readonly initialImages?: readonly PromptImageInput[];
-    readonly clearEnv?: boolean;
+    readonly resetEnv?: boolean;
   }): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -309,7 +309,7 @@ export class PiSessionClient extends EventTarget {
       ...(options.title === undefined ? {} : { title: options.title }),
       ...(options.initialPrompt === undefined ? {} : { initialPrompt: options.initialPrompt }),
       ...(initialImages === undefined ? {} : { initialImages }),
-      ...(options.clearEnv ? { clearEnv: true } : {}),
+      ...(options.resetEnv ? { resetEnv: true } : {}),
     });
     if (!sent) {
       this.#awaitingNewRequestId = null;
@@ -379,7 +379,7 @@ export class PiSessionClient extends EventTarget {
     excludeFromContext: boolean,
     model?: ModelRef,
     thinkingLevel?: ThinkingLevel,
-    env?: { readonly grantId: string | null; readonly cwd?: string | null },
+    env?: { readonly grantId: string; readonly cwd?: string | null },
   ): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -438,9 +438,6 @@ export class PiSessionClient extends EventTarget {
       return Promise.resolve(null);
     }
     const conversationId = this.#state.activeConversationId;
-    if (conversationId === null && !options.envGrantId) {
-      return Promise.resolve(null);
-    }
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
       const timer = window.setTimeout(() => {

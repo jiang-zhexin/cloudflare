@@ -18,14 +18,18 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
 
-import { normalizeScopedModelType, type ScopedModelRef } from "../shared/protocol.ts";
+import {
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_ENV_ID,
+  normalizeScopedModelType,
+  type ScopedModelRef,
+} from "../shared/protocol.ts";
 import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
 import {
   createConversationMediaExtension,
   type ConversationMediaContext,
 } from "./conversation-media-tools.ts";
 import {
-  CODING_TOOLS_EXTENSION_NAME,
   ConversationEnvDoc,
   createProjectCodingToolsExtension,
   createProjectPowerShellToolExtension,
@@ -54,7 +58,7 @@ export interface ProjectAgentSettings {
   readonly enabledModels?: readonly ScopedModelRef[];
   /** Per-project overrides for built-in tools; omitted tools inherit their catalog defaults. */
   readonly builtinTools?: BuiltinToolSettingsMap;
-  /** Optional default project_env_grant.id pre-selected for newly created blank conversations. */
+  /** Optional default project_env_grant.id pre-selected for newly created blank conversations; defaults to the built-in sandbox when omitted. */
   readonly defaultEnvGrantId?: string;
 }
 
@@ -70,20 +74,18 @@ export function createChatHarnessOptions(options: {
   readonly getMediaContext: () => ConversationMediaContext;
 }): {
   readonly harnessOptions: HarnessOptions;
-  readonly codingToolsExtension: ReturnType<typeof createProjectCodingToolsExtension>;
   readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
   readonly scheduleRunnerTask: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
 } {
   const inFlightEnvContext = new Map<ConversationId, Promise<LockedEnvPromptContext | undefined>>();
 
-  const getBoundEnvGrantId = async (input: PromptInput, context: Context) => {
+  const getBoundEnvGrantId = async (input: PromptInput, context: Context): Promise<string> => {
     const envDoc = await input.read.snapshot(ConversationEnvDoc, input.conversationId, context);
-    return envDoc?.grantId;
+    return envDoc?.grantId ?? BUILTIN_SANDBOX_ENV_ID;
   };
 
   const getBoundEnvKind = async (input: PromptInput, context: Context): Promise<PromptEnvKind> => {
     const grantId = await getBoundEnvGrantId(input, context);
-    if (!grantId) return "none";
     return isBuiltinSandboxEnvId(grantId) ? "sandbox" : "remote";
   };
 
@@ -92,14 +94,15 @@ export function createChatHarnessOptions(options: {
     context: Context,
   ): Promise<LockedEnvPromptContext | undefined> => {
     const grantId = await getBoundEnvGrantId(input, context);
-    if (!grantId) return undefined;
 
     // Temporarily skip context discovery to avoid booting the built-in sandbox during prompt assembly.
     // Built-in sandboxes may opt into context discovery in the future.
     if (isBuiltinSandboxEnvId(grantId)) {
-      return input.env === undefined
-        ? undefined
-        : { cwd: input.env.cwd, contextFiles: [], skills: [] };
+      return {
+        cwd: input.env?.cwd ?? BUILTIN_SANDBOX_DEFAULT_CWD,
+        contextFiles: [],
+        skills: [],
+      };
     }
 
     const existing = await options.envContextStore.get(input.conversationId);
@@ -218,18 +221,15 @@ export function createChatHarnessOptions(options: {
   const harnessOptions: HarnessOptions = {
     models: options.models,
     registry,
-    // Dynamically include every installed extension except opt-in extensions by default;
-    // env-bound conversations opt in via AgentDoc.extensions.
+    // Dynamically include every installed extension except Windows-only opt-in extensions by default;
+    // Windows remote conversations opt into powershell-tool via AgentDoc.extensions.
     settings: () => ({
       // Stream progress to watchers immediately, but persist it at commit boundaries or close.
       progress: { persistWithinMs: Infinity },
       extensions: registry
         .snapshot()
         .installed()
-        .filter(
-          (ext) =>
-            ext.name !== CODING_TOOLS_EXTENSION_NAME && ext.name !== POWERSHELL_TOOL_EXTENSION_NAME,
-        ),
+        .filter((ext) => ext.name !== POWERSHELL_TOOL_EXTENSION_NAME),
     }),
     env: (target, context) => options.resolveEnv(target, context),
     conversationCreated: (tx, conversation) => {
@@ -266,7 +266,6 @@ export function createChatHarnessOptions(options: {
 
   return {
     harnessOptions,
-    codingToolsExtension,
     powershellToolExtension,
     scheduleRunnerTask,
   };

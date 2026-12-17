@@ -19,9 +19,11 @@ export interface ConversationMetaEntry {
   readonly standalone?: boolean;
 }
 
+export type ConversationTopologySummary = Omit<ConversationSummary, "envGrantId" | "envCwd">;
+
 export interface TreeTopology {
-  readonly summaries: readonly ConversationSummary[];
-  readonly summaryById: ReadonlyMap<number, ConversationSummary>;
+  readonly summaries: readonly ConversationTopologySummary[];
+  readonly summaryById: ReadonlyMap<number, ConversationTopologySummary>;
   readonly recordsById: ReadonlyMap<number, ConversationRecord>;
 }
 
@@ -99,15 +101,15 @@ export function resolveTreeTopology(
     return rootId;
   };
 
-  const summaries: ConversationSummary[] = [];
-  const summaryById = new Map<number, ConversationSummary>();
+  const summaries: ConversationTopologySummary[] = [];
+  const summaryById = new Map<number, ConversationTopologySummary>();
 
   for (const record of recordsById.values()) {
     if (isDeleted(record.id)) continue;
     const meta = metaMap[String(record.id)];
     const effectiveParent = resolveEffectiveParent(record.id);
     const rootId = resolveRootId(record.id);
-    const summary: ConversationSummary = {
+    const summary: ConversationTopologySummary = {
       id: record.id,
       rootId,
       ...(meta?.title === undefined ? {} : { title: meta.title }),
