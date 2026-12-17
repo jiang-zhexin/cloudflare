@@ -192,6 +192,26 @@ export const prerender = true;
         <div class="env-popover-readonly" data-options-env-readonly hidden></div>
       </div>
 
+      <div
+        id="composer-file-popover"
+        class="composer-file-popover"
+        popover="manual"
+        data-file-popover
+      >
+        <div class="file-popover-head">
+          <span class="file-popover-title">引用文件</span>
+          <span class="file-popover-hint" data-file-popover-hint></span>
+        </div>
+        <div
+          id="composer-file-popover-list"
+          class="file-popover-list"
+          role="listbox"
+          aria-label="文件补全候选"
+          data-file-popover-list
+        ></div>
+        <p class="file-popover-empty" data-file-popover-empty hidden></p>
+      </div>
+
       <div id="usage-popover" class="usage-popover" popover="auto" data-usage-popover>
         <section class="usage-section" data-usage-context-section>
           <div class="usage-section-head">
@@ -543,6 +563,10 @@ export const prerender = true;
               name="content"
               rows="2"
               enterkeyhint="enter"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="composer-file-popover-list"
               placeholder="输入消息…"
             ></textarea>
             <div class="composer-actions">
@@ -1852,6 +1876,7 @@ export const prerender = true;
   }
   .composer-box {
     --composer-control-h: 2rem;
+    anchor-name: --composer-box-anchor;
     container: composer / inline-size;
     box-sizing: border-box;
     max-inline-size: 48rem;
@@ -3833,5 +3858,156 @@ export const prerender = true;
     .usage-trigger-pct {
       display: none;
     }
+  }
+
+  /* --- Bash Mode Composer Border --- */
+  .composer-box {
+    --bash-exclude-color: oklch(0.55 0.13 295);
+  }
+  :global(:root[data-theme="dark"]) .composer-box {
+    --bash-exclude-color: oklch(0.74 0.11 295);
+  }
+  .composer-box[data-bash-mode="context"] {
+    border-color: var(--accent-fg);
+  }
+  .composer-box[data-bash-mode="context"]:focus-within {
+    border-color: var(--accent-fg);
+    outline: 1px solid var(--accent-fg);
+    outline-offset: 0;
+  }
+  .composer-box[data-bash-mode="exclude"] {
+    border-color: var(--bash-exclude-color);
+  }
+  .composer-box[data-bash-mode="exclude"]:focus-within {
+    border-color: var(--bash-exclude-color);
+    outline: 1px solid var(--bash-exclude-color);
+    outline-offset: 0;
+  }
+
+  /* --- @ File Autocomplete Popover --- */
+  .composer-file-popover {
+    box-sizing: border-box;
+    padding: 0.4rem;
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow: 0 8px 24px oklch(0.15 0.01 65 / 0.14);
+    inline-size: min(36rem, calc(100dvw - 1.5rem));
+    max-block-size: min(19rem, 42dvh);
+    overflow: hidden;
+  }
+  .composer-file-popover:is(:popover-open, .\:popover-open) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  @supports (position-area: block-start) {
+    .composer-file-popover {
+      position-anchor: --composer-box-anchor;
+      inset: auto;
+      margin: 0;
+      margin-block-end: 0.45rem;
+      inline-size: min(anchor-size(inline), calc(100dvw - 1.5rem));
+      position-area: block-start span-inline-end;
+      position-try-fallbacks: flip-block;
+    }
+    @media (max-width: 38rem) {
+      .composer-file-popover {
+        margin-inline: 0.75rem;
+        position-area: block-start span-all;
+        justify-self: center;
+      }
+    }
+  }
+  @supports not (position-area: block-start) {
+    .composer-file-popover {
+      position: fixed;
+      inset: auto 0.75rem max(5.5rem, env(safe-area-inset-bottom, 0px)) 0.75rem;
+      margin-inline: auto;
+    }
+  }
+  .file-popover-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.15rem 0.45rem 0.2rem;
+  }
+  .file-popover-title {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--fg-muted);
+  }
+  .file-popover-hint {
+    font-size: 0.72rem;
+    color: var(--fg-subtle);
+  }
+  .file-popover-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    overflow-y: auto;
+    min-block-size: 0;
+  }
+  .file-popover-list :global(.file-option) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    inline-size: 100%;
+    padding: 0.4rem 0.6rem;
+    border: 0;
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--fg-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--control-transition, 0s);
+  }
+  .file-popover-list :global(.file-option:hover) {
+    background: var(--surface-subtle);
+    color: var(--fg);
+  }
+  .file-popover-list :global(.file-option[aria-selected="true"]) {
+    background: var(--accent-soft);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .file-popover-list :global(.file-option-path) {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .file-popover-list :global(.file-option-match) {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .file-popover-list :global(.file-option[aria-selected="true"] .file-option-match) {
+    color: inherit;
+    font-weight: 700;
+  }
+  .file-popover-list :global(.file-option-kind) {
+    flex: none;
+    font-family: system-ui, sans-serif;
+    font-size: 0.7rem;
+    color: var(--fg-subtle);
+  }
+  .file-popover-list :global(.file-option[aria-selected="true"] .file-option-kind) {
+    color: inherit;
+    opacity: 0.8;
+  }
+  .file-popover-empty {
+    margin: 0;
+    padding: 0.45rem 0.55rem;
+    font-size: 0.78rem;
+    color: var(--fg-subtle);
+  }
+  .file-popover-empty[hidden] {
+    display: none;
   }
 </style>

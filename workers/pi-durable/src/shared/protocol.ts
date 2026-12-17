@@ -10,6 +10,9 @@ export const BUILTIN_SANDBOX_HOST_NAME = "Alpine Linux (Unkernel)";
 export const BUILTIN_SANDBOX_DEFAULT_HOME = "/home/user";
 export const BUILTIN_SANDBOX_DEFAULT_CWD = BUILTIN_SANDBOX_DEFAULT_HOME;
 export const MAX_PROMPT_CHARACTERS = 100_000;
+export const MAX_BASH_COMMAND_CHARACTERS = 32_000;
+export const MAX_FILE_SEARCH_QUERY_CHARACTERS = 512;
+export const MAX_FILE_SEARCH_LIMIT = 50;
 export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;
@@ -215,6 +218,38 @@ const clientCommandSchema = v.pipe(
       requestId: requestIdSchema,
       conversationId: positiveInt,
     }),
+    v.object({
+      type: v.literal("env.fileSearch"),
+      requestId: requestIdSchema,
+      conversationId: v.optional(positiveInt),
+      envGrantId: v.optional(envGrantIdSchema),
+      envCwd: v.optional(v.nullable(envCwdSchema)),
+      query: v.pipe(v.string(), v.maxLength(MAX_FILE_SEARCH_QUERY_CHARACTERS)),
+      limit: v.optional(
+        v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_FILE_SEARCH_LIMIT)),
+      ),
+    }),
+    v.object({
+      type: v.literal("bash.exec"),
+      requestId: requestIdSchema,
+      conversationId: v.optional(positiveInt),
+      model: v.optional(modelRefSchema),
+      thinkingLevel: v.optional(thinkingLevelSchema),
+      envGrantId: v.optional(v.nullable(envGrantIdSchema)),
+      envCwd: v.optional(v.nullable(envCwdSchema)),
+      command: v.pipe(
+        v.string(),
+        v.trim(),
+        v.minLength(1),
+        v.maxLength(MAX_BASH_COMMAND_CHARACTERS),
+      ),
+      excludeFromContext: v.boolean(),
+    }),
+    v.object({
+      type: v.literal("bash.abort"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+    }),
   ]),
   v.check(
     (command) =>
@@ -269,6 +304,7 @@ export interface ProjectEnvGrantSummary {
 
 export const SCHEDULE_REPORT_ENTRY_KIND = "app.schedule-report";
 export const SCHEDULE_TRIGGER_ENTRY_KIND = "app.schedule-trigger";
+export const USER_BASH_ENTRY_KIND = "app.user-bash";
 
 export type ScheduleReportLevel = "info" | "error";
 
@@ -287,6 +323,46 @@ export type ScheduleTriggerEntryData = {
   readonly runSeq: number;
   readonly at: number;
 };
+
+export type UserBashEntryData = {
+  readonly requestId?: string;
+  readonly command: string;
+  readonly output: string;
+  readonly exitCode?: number;
+  readonly cancelled?: boolean;
+  readonly truncated?: boolean;
+  readonly fullOutputPath?: string;
+  readonly error?: string;
+  readonly excludeFromContext: boolean;
+  readonly username: string;
+  readonly cwd: string;
+  readonly at: number;
+  readonly durationMs: number;
+};
+
+export interface FileSearchMatchItem {
+  readonly path: string;
+  readonly dir: boolean;
+  readonly marks?: readonly number[];
+}
+
+export interface FileSearchResultPayload {
+  readonly matches: readonly FileSearchMatchItem[];
+  readonly complete: boolean;
+  readonly truncated: boolean;
+}
+
+export interface ActiveUserBashState {
+  readonly requestId: string;
+  readonly command: string;
+  readonly excludeFromContext: boolean;
+  readonly username: string;
+  readonly cwd: string;
+  readonly startedAt: number;
+  readonly output: string;
+  readonly droppedLines?: number;
+  readonly droppedBytes?: number;
+}
 
 export interface ConversationSummary {
   readonly id: number;
@@ -366,6 +442,7 @@ export type CommandResult =
       readonly submissionId?: number;
       readonly page?: EntryPageResult;
       readonly tree?: ConversationTreeSnapshot;
+      readonly fileSearch?: FileSearchResultPayload;
     }
   | {
       readonly type: "command.result";
@@ -398,6 +475,11 @@ export type ServerEvent =
   | {
       readonly type: "conversation.deleted";
       readonly conversationId: number;
+    }
+  | {
+      readonly type: "bash.status";
+      readonly conversationId: number;
+      readonly active: ActiveUserBashState | null;
     }
   | CommandResult
   | {

@@ -25,6 +25,8 @@ import {
   isSupportedPromptImageMimeType,
   SCHEDULE_REPORT_ENTRY_KIND,
   SCHEDULE_TRIGGER_ENTRY_KIND,
+  USER_BASH_ENTRY_KIND,
+  type ActiveUserBashState,
   type ConversationSummary,
   type ConversationTreeSnapshot,
   type MediaImageRef,
@@ -36,6 +38,7 @@ import {
   type ScheduleTriggerEntryData,
   type ServerEvent,
   type ThinkingLevel,
+  type UserBashEntryData,
 } from "@/shared/protocol.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
@@ -174,6 +177,7 @@ export interface ChatMessageItem {
   readonly thinking?: ThinkingView;
   readonly compaction?: CompactionView;
   readonly scheduleReport?: ScheduleReportView;
+  readonly userBashRequestId?: string;
   readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
   readonly timestamp?: number;
@@ -198,6 +202,7 @@ export interface SessionSnapshotState {
   readonly loadingOlder: boolean;
   readonly tree: ConversationTreeSnapshot | null;
   readonly treeLoading: boolean;
+  readonly activeBash: ActiveUserBashState | null;
   readonly error: string | null;
 }
 
@@ -219,6 +224,7 @@ export function createInitialSessionState(
     loadingOlder: false,
     tree: null,
     treeLoading: false,
+    activeBash: null,
     error: null,
   };
 }
@@ -831,6 +837,15 @@ function entryToChatMessage(
     };
   }
 
+  if (entry.kind === USER_BASH_ENTRY_KIND) {
+    const data = entry.data as Partial<UserBashEntryData> | undefined;
+    const item = userBashDataToChatMessage(`entry-${entry.id}`, data, {
+      entryId: entry.id,
+      sourceConversationId: entry.conversationId,
+    });
+    if (item !== null) return item;
+  }
+
   const compaction = extractCompactionView(entry);
   if (compaction !== undefined) {
     const timestamp =
@@ -1324,10 +1339,32 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
     });
   }
 
+  const seenBashRequestIds = new Set<string>();
+  for (const item of items) {
+    if (item.userBashRequestId) {
+      seenBashRequestIds.add(item.userBashRequestId);
+    }
+  }
+
   const inbox = getInboxState(view);
   if (inbox?.items) {
     for (const queued of inbox.items) {
-      if (queued.mode === "write") continue;
+      if (queued.mode === "write") {
+        const entryObj = queued.entry as
+          | { readonly kind?: unknown; readonly data?: unknown }
+          | undefined;
+        if (entryObj?.kind === USER_BASH_ENTRY_KIND) {
+          const data = entryObj.data as Partial<UserBashEntryData> | undefined;
+          const bashItem = userBashDataToChatMessage(`inbox-${queued.id}`, data);
+          if (bashItem !== null) {
+            if (bashItem.userBashRequestId) {
+              seenBashRequestIds.add(bashItem.userBashRequestId);
+            }
+            items.push(bashItem);
+          }
+        }
+        continue;
+      }
       const { rawText, images } = extractUserContent(queued.content as UserMessage["content"]);
       const { speaker, text } = parseAttributedUserText(rawText);
       items.push({
@@ -1341,7 +1378,96 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
     }
   }
 
+  if (state.activeBash !== null && !seenBashRequestIds.has(state.activeBash.requestId)) {
+    const active = state.activeBash;
+    const truncated = (active.droppedLines ?? 0) > 0 || (active.droppedBytes ?? 0) > 0;
+    const output = formatUserBashOutput(active.output, truncated, undefined);
+    items.push({
+      key: `live-bash-${active.requestId}`,
+      role: "user",
+      speaker: active.username,
+      text: "",
+      timestamp: active.startedAt,
+      userBashRequestId: active.requestId,
+      toolCalls: [
+        {
+          callId: `user-bash-${active.requestId}`,
+          name: "bash",
+          status: "running",
+          args: { command: active.command },
+          ...(output.length > 0 ? { output } : {}),
+        },
+      ],
+    });
+  }
+
   return items;
+}
+
+function formatUserBashOutput(
+  output: string,
+  truncated: boolean,
+  fullOutputPath: string | undefined,
+): string {
+  if (!truncated) return output;
+  const note = fullOutputPath ? `[Full output: ${fullOutputPath}]` : "[Output truncated]";
+  return output.length > 0 ? `${output.replace(/\n+$/, "")}\n\n${note}` : note;
+}
+
+function userBashDataToChatMessage(
+  key: string,
+  data: Partial<UserBashEntryData> | undefined,
+  options?: {
+    readonly entryId?: number;
+    readonly sourceConversationId?: number;
+  },
+): ChatMessageItem | null {
+  if (!data || typeof data.command !== "string") return null;
+  const username =
+    typeof data.username === "string" && data.username.trim().length > 0
+      ? data.username.trim()
+      : "用户";
+  const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
+  const cancelled = data.cancelled === true;
+  const error = typeof data.error === "string" && data.error.length > 0 ? data.error : undefined;
+  const isError = error !== undefined || (exitCode !== undefined && exitCode !== 0);
+  const durationMs = typeof data.durationMs === "number" ? data.durationMs : undefined;
+  const status: ToolCallStatus = cancelled ? "cancelled" : isError ? "error" : "ok";
+  const output = formatUserBashOutput(
+    typeof data.output === "string" ? data.output : "",
+    data.truncated === true,
+    typeof data.fullOutputPath === "string" ? data.fullOutputPath : undefined,
+  );
+  const errorDetail =
+    error ??
+    (exitCode !== undefined && exitCode !== 0 ? `Command exited with code ${exitCode}` : undefined);
+
+  return {
+    key,
+    ...(options?.entryId === undefined
+      ? {}
+      : { entryId: options.entryId, turnEndEntryId: options.entryId }),
+    ...(options?.sourceConversationId === undefined
+      ? {}
+      : { sourceConversationId: options.sourceConversationId }),
+    role: "user",
+    speaker: username,
+    text: "",
+    ...(typeof data.at === "number" ? { timestamp: data.at } : {}),
+    ...(typeof data.requestId === "string" ? { userBashRequestId: data.requestId } : {}),
+    toolCalls: [
+      {
+        callId: `user-bash-${data.requestId ?? key}`,
+        name: "bash",
+        status,
+        args: { command: data.command },
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(output.length > 0 ? { output } : {}),
+        ...(errorDetail === undefined ? {} : { error: errorDetail }),
+        ...(isError ? { isError: true } : {}),
+      },
+    ],
+  };
 }
 
 export function mergeEntryLists(
@@ -1430,6 +1556,7 @@ export function applyServerEvent(
         hasOlder,
         loadingOlder: false,
         tree: keepTree ? state.tree : null,
+        activeBash: sameConversation ? state.activeBash : null,
         error: null,
       };
     }
@@ -1496,9 +1623,20 @@ export function applyServerEvent(
               loadingOlder: false,
               tree: null,
               treeLoading: false,
+              activeBash: null,
               error: null,
             }
           : {}),
+      };
+    }
+
+    case "bash.status": {
+      if (state.activeConversationId !== event.conversationId) {
+        return state;
+      }
+      return {
+        ...state,
+        activeBash: event.active,
       };
     }
 

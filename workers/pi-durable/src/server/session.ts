@@ -1,4 +1,6 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { copyJson } from "@earendil-works/chord/json";
+import { OutputBuffer } from "@earendil-works/chord/output";
 import type {
   FetchFunction,
   ImageContent,
@@ -27,6 +29,7 @@ import {
   type Extension,
   Harness,
   InboxDoc,
+  type JsonObject,
   LiveDoc,
   type ModelRef,
   type Registry,
@@ -37,6 +40,7 @@ import {
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
+import type { FileSearch } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
 
@@ -57,16 +61,20 @@ import {
   MAX_WINDOW_ENTRIES,
   normalizeScopedModelType,
   parseClientCommand,
+  USER_BASH_ENTRY_KIND,
+  type ActiveUserBashState,
   type ClientCommand,
   type ConversationSummary,
   type ConversationTreeBranch,
   type ConversationTreeSnapshot,
+  type FileSearchResultPayload,
   type ProjectEnvGrantSummary,
   type PromptImageInput,
   type ScopedModelRef,
   type ScopedModelType,
   type ServerEvent,
   type ThinkingLevel,
+  type UserBashEntryData,
 } from "../shared/protocol.ts";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
@@ -132,9 +140,67 @@ const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
 const DYNAMIC_CATALOG_TTL_MS = 15 * 60 * 1000;
+const FILE_SEARCH_IDLE_TTL_MS = 45_000;
+const FILE_SEARCH_TIMEOUT_MS = 4_000;
+const FILE_SEARCH_DEFAULT_LIMIT = 20;
+const FILE_SEARCH_DEFER_DIRS = ["node_modules", ".next", "dist", "target", ".venv", "__pycache__"];
+const USER_BASH_MAX_LINES = 2_000;
+const USER_BASH_MAX_BYTES = 50 * 1024;
+const USER_BASH_STREAM_INTERVAL_MS = 100;
+
+interface CachedFileSearch {
+  readonly key: string;
+  readonly search: FileSearch;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface ActiveUserBash {
+  readonly conversationId: ConversationId;
+  readonly requestId: string;
+  readonly command: string;
+  readonly excludeFromContext: boolean;
+  readonly username: string;
+  cwd: string;
+  readonly startedAt: number;
+  readonly abortController: AbortController;
+  readonly buffer: OutputBuffer;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  dirty: boolean;
+}
+
+function formatUserBashModelText(data: UserBashEntryData): string {
+  const lines: string[] = [
+    `[${data.username}] ran a shell command in ${data.cwd}:`,
+    `$ ${data.command}`,
+  ];
+  if (data.output.length > 0) {
+    lines.push("```", data.output.replace(/\n+$/, ""), "```");
+  } else {
+    lines.push("(no output)");
+  }
+  const notes: string[] = [];
+  if (data.cancelled) {
+    notes.push("Command was aborted by user.");
+  } else if (data.error !== undefined) {
+    notes.push(`Error: ${data.error}`);
+  } else if (data.exitCode !== undefined && data.exitCode !== 0) {
+    notes.push(`Command exited with code ${data.exitCode}.`);
+  }
+  if (data.truncated) {
+    notes.push(
+      data.fullOutputPath !== undefined
+        ? `Output was truncated. Full output: ${data.fullOutputPath}`
+        : "Output was truncated.",
+    );
+  }
+  if (notes.length > 0) {
+    lines.push(notes.join(" "));
+  }
+  return lines.join("\n");
+}
 
 type ConversationCommandReceipt = {
-  command: "prompt.submit" | "conversation.fork";
+  command: "prompt.submit" | "conversation.fork" | "bash.exec";
   conversationId: ConversationId;
 };
 
@@ -410,6 +476,8 @@ export class Session extends DurableObject<Env> {
   #needsResume = false;
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
+  readonly #fileSearches = new Map<string, CachedFileSearch>();
+  readonly #activeUserBash = new Map<ConversationId, ActiveUserBash>();
   #alarmWrites: Promise<void> = Promise.resolve();
 
   /**
@@ -1302,6 +1370,15 @@ export class Session extends DurableObject<Env> {
         // Socket may already be closing.
       }
     }
+    for (const active of this.#activeUserBash.values()) {
+      if (active.flushTimer !== null) {
+        clearTimeout(active.flushTimer);
+        active.flushTimer = null;
+      }
+      active.abortController.abort(new Error("Project session destroyed"));
+    }
+    this.#activeUserBash.clear();
+    this.#closeAllFileSearches();
     this.#envManager.closeAll();
     this.#envContextCache.clear();
     await this.#mcpClients.close();
@@ -1972,6 +2049,10 @@ export class Session extends DurableObject<Env> {
 
         for (const targetId of idsToDelete) {
           const cid = targetId as ConversationId;
+          const runningBash = this.#activeUserBash.get(cid);
+          if (runningBash !== undefined) {
+            runningBash.abortController.abort(new Error("Conversation deleted"));
+          }
           const conv = await this.#harness.conversation(cid, BACKGROUND_CONTEXT);
           await conv?.abort(BACKGROUND_CONTEXT, { background: true }).catch(() => undefined);
           const key = String(targetId);
@@ -2268,6 +2349,494 @@ export class Session extends DurableObject<Env> {
         });
         return;
       }
+
+      case "env.fileSearch": {
+        const result = await this.#handleFileSearch(command);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          fileSearch: result,
+        });
+        return;
+      }
+
+      case "bash.exec": {
+        const state = connectionState(socket);
+        if (command.conversationId !== undefined) {
+          await this.#ensureViewsRestoredForConversation(
+            command.conversationId as ConversationId,
+            socket,
+          );
+        }
+        const started = await this.#startUserBash(state?.username ?? "User", command);
+
+        if (command.conversationId === undefined) {
+          await this.#watchConversation(socket, started.conversationId);
+        }
+
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: started.conversationId,
+        });
+        return;
+      }
+
+      case "bash.abort": {
+        const cid = command.conversationId as ConversationId;
+        const active = this.#activeUserBash.get(cid);
+        if (active !== undefined) {
+          active.abortController.abort(new Error("Command aborted by user"));
+        }
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: cid,
+        });
+        return;
+      }
+    }
+  }
+
+  #closeFileSearchEntry(entry: CachedFileSearch): void {
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    if (this.#fileSearches.get(entry.key) === entry) {
+      this.#fileSearches.delete(entry.key);
+    }
+    void entry.search.close(BACKGROUND_CONTEXT).catch(() => undefined);
+  }
+
+  #closeAllFileSearches(): void {
+    for (const entry of Array.from(this.#fileSearches.values())) {
+      this.#closeFileSearchEntry(entry);
+    }
+  }
+
+  #touchFileSearchEntry(entry: CachedFileSearch): void {
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer);
+    }
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      this.#closeFileSearchEntry(entry);
+    }, FILE_SEARCH_IDLE_TTL_MS);
+  }
+
+  async #handleFileSearch(
+    command: Extract<ClientCommand, { type: "env.fileSearch" }>,
+  ): Promise<FileSearchResultPayload> {
+    const empty: FileSearchResultPayload = { matches: [], complete: true, truncated: false };
+    let grantId: string | undefined;
+    let cwd: string | undefined;
+
+    if (command.conversationId !== undefined) {
+      const cid = command.conversationId as ConversationId;
+      await this.#requireConversation(cid);
+      const bound = await this.#harness.commit(async (tx) => {
+        const [envDoc, agentDoc] = await Promise.all([
+          tx.doc(ConversationEnvDoc, cid),
+          tx.doc(AgentDoc, cid),
+        ]);
+        return { grantId: envDoc.grantId, cwd: agentDoc.cwd };
+      }, BACKGROUND_CONTEXT);
+      grantId = bound.grantId;
+      cwd = bound.cwd;
+    } else {
+      grantId = command.envGrantId;
+      cwd = command.envCwd ?? undefined;
+    }
+
+    if (!grantId) return empty;
+
+    const signal = AbortSignal.timeout(FILE_SEARCH_TIMEOUT_MS);
+    const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
+    let resolved;
+    try {
+      resolved = await this.#envManager.resolveDetailedEnvByGrant(grantId, cwd, context);
+    } catch {
+      return empty;
+    }
+
+    const openFileSearch = resolved.env.openFileSearch?.bind(resolved.env);
+    if (openFileSearch === undefined) return empty;
+
+    const cacheKey = `${resolved.grantId}\0${resolved.cwd}`;
+    const limit = command.limit ?? FILE_SEARCH_DEFAULT_LIMIT;
+
+    const openFresh = async (): Promise<CachedFileSearch | undefined> => {
+      const opened = await openFileSearch(
+        resolved.cwd,
+        {
+          gitignore: true,
+          exclude: [".git"],
+          defer: FILE_SEARCH_DEFER_DIRS,
+        },
+        context,
+      );
+      if (!opened.ok) {
+        return undefined;
+      }
+      const existing = this.#fileSearches.get(cacheKey);
+      if (existing !== undefined) {
+        this.#closeFileSearchEntry(existing);
+      }
+      const entry: CachedFileSearch = {
+        key: cacheKey,
+        search: opened.value,
+        idleTimer: null,
+      };
+      this.#fileSearches.set(cacheKey, entry);
+      this.#touchFileSearchEntry(entry);
+      return entry;
+    };
+
+    let entry = this.#fileSearches.get(cacheKey);
+    if (entry === undefined) {
+      entry = await openFresh();
+      if (entry === undefined) return empty;
+    } else {
+      this.#touchFileSearchEntry(entry);
+    }
+
+    let result = await entry.search.query(command.query, { limit }, context);
+    if (!result.ok && result.error.code !== "aborted") {
+      // Cached handle may have been invalidated by an idle sandbox or host reconnect; reopen once.
+      this.#closeFileSearchEntry(entry);
+      entry = await openFresh();
+      if (entry === undefined) return empty;
+      result = await entry.search.query(command.query, { limit }, context);
+    }
+    if (!result.ok) {
+      return empty;
+    }
+
+    this.#touchFileSearchEntry(entry);
+    return {
+      matches: result.value.matches.map((match) => ({
+        path: match.path,
+        dir: match.dir,
+        ...(match.marks === undefined ? {} : { marks: match.marks }),
+      })),
+      complete: result.value.complete,
+      truncated: result.value.truncated,
+    };
+  }
+
+  #snapshotActiveUserBash(active: ActiveUserBash): ActiveUserBashState {
+    const snapshot = active.buffer.snapshot();
+    return {
+      requestId: active.requestId,
+      command: active.command,
+      excludeFromContext: active.excludeFromContext,
+      username: active.username,
+      cwd: active.cwd,
+      startedAt: active.startedAt,
+      output: snapshot.text,
+      ...(snapshot.droppedLines > 0 ? { droppedLines: snapshot.droppedLines } : {}),
+      ...(snapshot.droppedBytes > 0 ? { droppedBytes: snapshot.droppedBytes } : {}),
+    };
+  }
+
+  #broadcastToConversation(conversationId: number, event: ServerEvent): void {
+    const message = JSON.stringify(event);
+    for (const socket of this.#connections()) {
+      if (connectionState(socket)?.conversationId === conversationId) {
+        this.#sendMessage(socket, message);
+      }
+    }
+  }
+
+  #scheduleUserBashFlush(active: ActiveUserBash): void {
+    active.dirty = true;
+    if (active.flushTimer !== null) return;
+    active.flushTimer = setTimeout(() => {
+      active.flushTimer = null;
+      if (!active.dirty || this.#activeUserBash.get(active.conversationId) !== active) return;
+      active.dirty = false;
+      this.#broadcastToConversation(active.conversationId, {
+        type: "bash.status",
+        conversationId: active.conversationId,
+        active: this.#snapshotActiveUserBash(active),
+      });
+    }, USER_BASH_STREAM_INTERVAL_MS);
+  }
+
+  async #startUserBash(
+    username: string,
+    command: Extract<ClientCommand, { type: "bash.exec" }>,
+  ): Promise<{ readonly conversationId: ConversationId }> {
+    let conversation: Conversation;
+    let grantId: string;
+    let initialCwd: string | undefined;
+    let created = false;
+
+    if (command.conversationId === undefined) {
+      if (command.model !== undefined) {
+        this.#assertAllowedModel(command.model);
+      }
+      const effectiveModel = command.model ?? this.#settings.defaultModel;
+      const requestedGrantId =
+        command.envGrantId === undefined
+          ? (this.#resolveEffectiveDefaultEnvGrantId() ?? null)
+          : command.envGrantId;
+      if (requestedGrantId === null) {
+        throw new Error("当前对话未绑定执行环境，无法运行命令。");
+      }
+      const resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
+      const resolvedCwd = command.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
+      const resolvedPowerShell = resolvedEnvGrant.hasPowerShell;
+
+      const result = await this.#harness.commit(async (tx) => {
+        const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
+        const existing = doc.receipt;
+        if (existing !== undefined) {
+          return { conversationId: existing.conversationId, created: false };
+        }
+        const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        const clampedThinking = this.#clampThinkingLevelForModel(
+          effectiveModel,
+          command.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
+        );
+        await configure(tx, conv.id, {
+          ...(command.model === undefined ? {} : { model: command.model }),
+          ...(command.model === undefined && command.thinkingLevel === undefined
+            ? {}
+            : { thinkingLevel: clampedThinking }),
+          extensions: { add: this.#buildEnvExtensions(resolvedPowerShell) },
+          ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
+        });
+        const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
+        envDoc.grantId = resolvedEnvGrant.id;
+        doc.receipt = {
+          command: "bash.exec",
+          conversationId: conv.id,
+        };
+        return { conversationId: conv.id, created: true };
+      }, BACKGROUND_CONTEXT);
+      created = result.created;
+      conversation = await this.#requireConversation(result.conversationId);
+      grantId = resolvedEnvGrant.id;
+      initialCwd = resolvedCwd;
+    } else {
+      conversation = await this.#requireConversation(command.conversationId as ConversationId);
+      if (this.#activeUserBash.has(conversation.id)) {
+        throw new Error("当前对话已有命令正在执行，请等待完成或先停止。");
+      }
+      const bound = await this.#harness.commit(async (tx) => {
+        const [envDoc, agentDoc] = await Promise.all([
+          tx.doc(ConversationEnvDoc, conversation.id),
+          tx.doc(AgentDoc, conversation.id),
+        ]);
+        return { grantId: envDoc.grantId, cwd: agentDoc.cwd };
+      }, BACKGROUND_CONTEXT);
+      if (!bound.grantId) {
+        throw new Error("当前对话未绑定执行环境，无法运行命令。");
+      }
+      if (!isBuiltinSandboxEnvId(bound.grantId)) {
+        const projectId = this.#projectId;
+        const grant =
+          projectId === undefined
+            ? null
+            : await getProjectEnvGrant.run(this.env.DB, {
+                id: bound.grantId,
+                project_id: projectId,
+              });
+        if (grant === null) {
+          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉为无环境新对话。");
+        }
+        initialCwd = bound.cwd ?? grant.default_cwd;
+      } else {
+        initialCwd = bound.cwd ?? BUILTIN_SANDBOX_DEFAULT_CWD;
+      }
+      grantId = bound.grantId;
+    }
+
+    if (this.#activeUserBash.has(conversation.id)) {
+      throw new Error("当前对话已有命令正在执行，请等待完成或先停止。");
+    }
+
+    if (created) {
+      const prefix = command.excludeFromContext ? "!!" : "!";
+      const compact = `${prefix}${command.command.replace(/\s+/g, " ")}`;
+      const chars = [...compact];
+      const title =
+        chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
+      await this.#setConversationTitle(conversation.id, title);
+      await this.#broadcastSessionSnapshot();
+    }
+
+    const active: ActiveUserBash = {
+      conversationId: conversation.id,
+      requestId: command.requestId,
+      command: command.command,
+      excludeFromContext: command.excludeFromContext,
+      username,
+      cwd: initialCwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
+      startedAt: Date.now(),
+      abortController: new AbortController(),
+      buffer: new OutputBuffer({
+        maxLines: USER_BASH_MAX_LINES,
+        maxBytes: USER_BASH_MAX_BYTES,
+        retain: "tail",
+      }),
+      flushTimer: null,
+      dirty: false,
+    };
+
+    this.#activeUserBash.set(conversation.id, active);
+    this.#broadcastToConversation(conversation.id, {
+      type: "bash.status",
+      conversationId: conversation.id,
+      active: this.#snapshotActiveUserBash(active),
+    });
+
+    this.ctx.waitUntil(this.#runUserBash(conversation, active, grantId, initialCwd));
+    return { conversationId: conversation.id };
+  }
+
+  async #runUserBash(
+    conversation: Conversation,
+    active: ActiveUserBash,
+    grantId: string,
+    requestedCwd: string | undefined,
+  ): Promise<void> {
+    const execContext = withAbortSignal(active.abortController.signal, BACKGROUND_CONTEXT);
+    let exitCode: number | undefined;
+    let cancelled = false;
+    let fullOutputPath: string | undefined;
+    let errorMessage: string | undefined;
+
+    try {
+      const resolved = await this.#envManager.resolveDetailedEnvByGrant(
+        grantId,
+        requestedCwd,
+        execContext,
+      );
+      if (resolved.cwd !== active.cwd) {
+        active.cwd = resolved.cwd;
+        this.#broadcastToConversation(active.conversationId, {
+          type: "bash.status",
+          conversationId: active.conversationId,
+          active: this.#snapshotActiveUserBash(active),
+        });
+      }
+
+      const result = await resolved.env.exec(
+        active.command,
+        {
+          cwd: resolved.cwd,
+          inheritEnv: true,
+          onOutput: (text, _ctx, info) => {
+            if (active.buffer.push(text, info.skipped)) {
+              this.#scheduleUserBashFlush(active);
+            }
+          },
+          spill: {
+            afterBytes: USER_BASH_MAX_BYTES,
+            afterLines: USER_BASH_MAX_LINES,
+          },
+          window: {
+            maxBytes: USER_BASH_MAX_BYTES,
+            maxLines: USER_BASH_MAX_LINES,
+            minIntervalMs: USER_BASH_STREAM_INTERVAL_MS,
+            bytesPerSecond: 100_000,
+          },
+        },
+        execContext,
+      );
+
+      if (result.ok) {
+        exitCode = result.value.exitCode;
+        fullOutputPath = result.value.spillPath;
+      } else {
+        fullOutputPath = result.error.spillPath;
+        if (result.error.code === "aborted" || active.abortController.signal.aborted) {
+          cancelled = true;
+        } else {
+          errorMessage = result.error.message;
+        }
+      }
+    } catch (error) {
+      if (active.abortController.signal.aborted) {
+        cancelled = true;
+      } else {
+        errorMessage = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (active.flushTimer !== null) {
+        clearTimeout(active.flushTimer);
+        active.flushTimer = null;
+      }
+      active.buffer.end();
+    }
+
+    const isDeleted = this.#conversationMeta[String(active.conversationId)]?.deleted === true;
+    try {
+      if (!isDeleted) {
+        const snapshot = active.buffer.snapshot();
+        const truncated = snapshot.droppedBytes > 0 || snapshot.droppedLines > 0;
+        const completedAt = Date.now();
+        const data: UserBashEntryData = {
+          requestId: active.requestId,
+          command: active.command,
+          output: snapshot.text,
+          ...(exitCode === undefined ? {} : { exitCode }),
+          ...(cancelled ? { cancelled: true } : {}),
+          ...(truncated ? { truncated: true } : {}),
+          ...(fullOutputPath === undefined ? {} : { fullOutputPath }),
+          ...(errorMessage === undefined ? {} : { error: errorMessage }),
+          excludeFromContext: active.excludeFromContext,
+          username: active.username,
+          cwd: active.cwd,
+          at: completedAt,
+          durationMs: Math.max(0, completedAt - active.startedAt),
+        };
+        await this.#ensureViewsRestoredForConversation(active.conversationId);
+        await conversation.submit(
+          {
+            type: "write",
+            requestId: `bash:${active.requestId}`,
+            entry: {
+              kind: USER_BASH_ENTRY_KIND,
+              data: copyJson(data as unknown as JsonObject, { omitUndefinedProperties: true }),
+              ...(active.excludeFromContext
+                ? {}
+                : {
+                    model: [
+                      {
+                        role: "user",
+                        content: [{ type: "text", text: formatUserBashModelText(data) }],
+                        timestamp: completedAt,
+                      },
+                    ],
+                  }),
+            },
+          },
+          BACKGROUND_CONTEXT,
+        );
+      }
+    } catch (error) {
+      reportError("Failed to record user bash entry", error, {
+        conversationId: active.conversationId,
+      });
+    } finally {
+      if (this.#activeUserBash.get(active.conversationId) === active) {
+        this.#activeUserBash.delete(active.conversationId);
+      }
+      this.#broadcastToConversation(active.conversationId, {
+        type: "bash.status",
+        conversationId: active.conversationId,
+        active: null,
+      });
     }
   }
 
@@ -2518,6 +3087,14 @@ export class Session extends DurableObject<Env> {
       watchId,
       view: projectedView,
     });
+    const activeBash = this.#activeUserBash.get(conversationId);
+    if (activeBash !== undefined) {
+      this.#send(socket, {
+        type: "bash.status",
+        conversationId,
+        active: this.#snapshotActiveUserBash(activeBash),
+      });
+    }
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
       const latestId = newestEntryIdFromView(call.value);

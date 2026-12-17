@@ -71,6 +71,7 @@ import {
   MAX_PROMPT_IMAGES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
   type ConversationSummary,
+  type FileSearchMatchItem,
   type ProjectEnvGrantSummary,
   type ThinkingLevel,
 } from "@/shared/protocol.ts";
@@ -78,6 +79,62 @@ import {
 const AUTO_LOAD_TOP_THRESHOLD_PX = 240;
 const AUTO_LOAD_ERROR_COOLDOWN_MS = 3000;
 const MAX_TREE_JUMP_PAGES = 30;
+const FILE_SEARCH_DEBOUNCE_MS = 120;
+const FILE_SEARCH_LIMIT = 20;
+
+interface AtMentionToken {
+  readonly start: number;
+  readonly end: number;
+  readonly query: string;
+  readonly quoted: boolean;
+}
+
+interface ParsedBashInput {
+  readonly command: string;
+  readonly excludeFromContext: boolean;
+}
+
+function findAtMentionToken(value: string, cursor: number): AtMentionToken | null {
+  if (cursor <= 0 || cursor > value.length) return null;
+  const before = value.slice(0, cursor);
+  // Look backward for an unescaped `@` preceded by start-of-string or whitespace.
+  for (let i = before.length - 1; i >= 0; i -= 1) {
+    const ch = before[i];
+    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "@") {
+      if (i > 0 && !/\s/.test(before[i - 1] ?? "")) continue;
+      const afterAt = before.slice(i + 1);
+      if (afterAt.startsWith('"')) {
+        const inner = afterAt.slice(1);
+        if (inner.includes('"')) return null;
+        return { start: i, end: cursor, query: inner, quoted: true };
+      }
+      if (/\s/.test(afterAt)) return null;
+      return { start: i, end: cursor, query: afterAt, quoted: false };
+    }
+  }
+  return null;
+}
+
+function formatAtMentionInsert(path: string, isDir: boolean): string {
+  const needsQuotes = /\s/.test(path);
+  if (isDir) {
+    const dirPath = path.endsWith("/") ? path : `${path}/`;
+    return needsQuotes ? `@"${dirPath}` : `@${dirPath}`;
+  }
+  return needsQuotes ? `@"${path}" ` : `@${path} `;
+}
+
+function parseComposerBashInput(raw: string): ParsedBashInput | null {
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith("!!")) {
+    return { excludeFromContext: true, command: trimmed.slice(2).trim() };
+  }
+  if (trimmed.startsWith("!")) {
+    return { excludeFromContext: false, command: trimmed.slice(1).trim() };
+  }
+  return null;
+}
 
 function isAtBottom(viewport: HTMLElement): boolean {
   // scrollTop can be fractional, unlike scrollHeight and clientHeight.
@@ -266,6 +323,12 @@ class ProjectChat extends HTMLElement {
   #compactRequestPending = false;
   #wideTreeQuery: MediaQueryList | null = null;
   readonly #coarsePointerQuery = window.matchMedia("(pointer: coarse)");
+  #fileMention: AtMentionToken | null = null;
+  #fileMatches: readonly FileSearchMatchItem[] = [];
+  #fileActiveIndex = 0;
+  #fileSearchLoading = false;
+  #fileSearchToken = 0;
+  #fileSearchTimer: number | null = null;
 
   get #pageError() {
     return document.querySelector<HTMLElement>("[data-page-error]");
@@ -390,6 +453,18 @@ class ProjectChat extends HTMLElement {
   }
   get #envPopover() {
     return this.querySelector<HTMLElement>("[data-env-popover]");
+  }
+  get #filePopover() {
+    return this.querySelector<HTMLElement>("[data-file-popover]");
+  }
+  get #filePopoverHint() {
+    return this.querySelector<HTMLElement>("[data-file-popover-hint]");
+  }
+  get #filePopoverList() {
+    return this.querySelector<HTMLElement>("[data-file-popover-list]");
+  }
+  get #filePopoverEmpty() {
+    return this.querySelector<HTMLElement>("[data-file-popover-empty]");
   }
   get #usageTrigger() {
     return this.querySelector<HTMLButtonElement>("[data-usage-trigger]");
@@ -807,6 +882,53 @@ class ProjectChat extends HTMLElement {
     this.#chatInput?.addEventListener("keydown", (event) => this.#onTextareaKeydown(event), {
       signal,
     });
+    this.#chatInput?.addEventListener(
+      "input",
+      () => {
+        this.#syncBashMode();
+        this.#updateFileAutocomplete();
+      },
+      { signal },
+    );
+    this.#chatInput?.addEventListener("click", () => this.#updateFileAutocomplete(), { signal });
+    this.#chatInput?.addEventListener(
+      "keyup",
+      (event) => {
+        if (
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "Home" ||
+          event.key === "End"
+        ) {
+          this.#updateFileAutocomplete();
+        }
+      },
+      { signal },
+    );
+    this.#chatInput?.addEventListener("blur", () => this.#closeFileAutocomplete(), { signal });
+    this.#filePopover?.addEventListener(
+      "mousedown",
+      (event) => {
+        // Keep focus inside textarea when clicking an autocomplete option.
+        event.preventDefault();
+      },
+      { signal },
+    );
+    this.#filePopover?.addEventListener(
+      "click",
+      (event) => {
+        const btn = (event.target as Element | null)?.closest<HTMLButtonElement>(
+          "button[data-file-option-index]",
+        );
+        if (!btn) return;
+        const idx = Number(btn.dataset.fileOptionIndex);
+        const match = this.#fileMatches[idx];
+        if (match !== undefined) {
+          this.#acceptFileMatch(match);
+        }
+      },
+      { signal },
+    );
     this.addEventListener("click", (event) => this.#onClick(event), { signal });
 
     void this.#init(signal);
@@ -814,6 +936,7 @@ class ProjectChat extends HTMLElement {
 
   disconnectedCallback() {
     this.#controller?.abort();
+    this.#closeFileAutocomplete();
     this.#session?.disconnect();
     this.#session = null;
     this.#viewportResizeObserver?.disconnect();
@@ -960,7 +1083,7 @@ class ProjectChat extends HTMLElement {
     next: { readonly conversationId: number; readonly beforeEntryId: number } | null,
   ) {
     this.#pendingForkEdit = next;
-    this.#syncSendMode();
+    this.#syncBashMode();
     if (this.#forkEditBar) {
       this.#forkEditBar.hidden = next === null;
     }
@@ -1423,8 +1546,12 @@ class ProjectChat extends HTMLElement {
     this.#setRuntimeBanner(runtimeError);
 
     const busy = isConversationBusy(state.view);
-    if (this.#stopBtn) this.#stopBtn.hidden = !busy;
-    this.#syncComposerImageState(isLoadingConversation);
+    const bashRunning = state.activeBash !== null;
+    if (this.#stopBtn) this.#stopBtn.hidden = !(busy || bashRunning);
+    if (switched) {
+      this.#closeFileAutocomplete();
+    }
+    this.#syncBashMode(isLoadingConversation);
 
     const olderLoadJustFailed =
       !switched && this.#wasLoadingOlder && !state.loadingOlder && state.error !== null;
@@ -2421,13 +2548,63 @@ class ProjectChat extends HTMLElement {
     container.replaceChildren(fragment);
   }
 
+  #getActiveBashMode(): ParsedBashInput | null {
+    if (this.#pendingForkEdit !== null) return null;
+    const raw = this.#chatInput?.value ?? "";
+    return parseComposerBashInput(raw);
+  }
+
+  #getActiveEnvTarget():
+    | {
+        readonly conversationId: number | null;
+        readonly grantId: string | null;
+        readonly cwd: string;
+        readonly revoked: boolean;
+      }
+    | undefined {
+    const state = this.#session?.state;
+    if (!state) return undefined;
+    const effectiveConversationId = state.pendingConversationId ?? state.activeConversationId;
+    const info = this.#getConversationEnvStatus(state, effectiveConversationId);
+    return {
+      conversationId: effectiveConversationId,
+      grantId: info.grantId,
+      cwd: info.cwd,
+      revoked: info.revoked,
+    };
+  }
+
+  #syncBashMode(isLoadingConversation = false) {
+    const bashMode = this.#getActiveBashMode();
+    const box = this.#composerBox;
+
+    if (bashMode === null) {
+      if (box) delete box.dataset.bashMode;
+    } else if (box) {
+      box.dataset.bashMode = bashMode.excludeFromContext ? "exclude" : "context";
+    }
+
+    this.#syncSendMode();
+    this.#syncComposerImageState(isLoadingConversation);
+  }
+
   #syncSendMode() {
-    const steering = this.#lastWasBusy && this.#pendingForkEdit === null;
+    const bashMode = this.#getActiveBashMode();
+    const steering = bashMode === null && this.#lastWasBusy && this.#pendingForkEdit === null;
     const followUp = this.#followUpBtn;
     if (followUp) followUp.hidden = !steering;
     const send = this.#sendBtn;
     if (!send) return;
     const label = send.querySelector(".composer-btn-label");
+    if (bashMode !== null) {
+      if (label) label.textContent = "运行";
+      send.ariaLabel = "运行命令";
+      const action = bashMode.excludeFromContext
+        ? "运行命令（不加入上下文）"
+        : "运行命令（结果加入上下文）";
+      send.title = this.#coarsePointerQuery.matches ? action : `${action}（Enter）`;
+      return;
+    }
     if (label) label.textContent = steering ? "引导" : "发送";
     send.ariaLabel = steering ? "引导当前任务" : "发送消息";
     const action = steering ? "本轮回复和工具调用结束后引导下一轮" : "发送消息";
@@ -2437,6 +2614,11 @@ class ProjectChat extends HTMLElement {
   #syncComposerImageState(isLoadingConversation = false) {
     const hasImages = this.#pendingImages.length > 0;
     const unsupported = !this.#activeModelSupportsImages;
+    const bashMode = this.#getActiveBashMode();
+    const bashRunning = this.#session?.state.activeBash !== null;
+    const envTarget = this.#getActiveEnvTarget();
+    const bashMissingEnv =
+      bashMode !== null && envTarget !== undefined && envTarget.grantId === null;
 
     if (this.#attachImageBtn) {
       const atLimit = this.#pendingImages.length >= MAX_PROMPT_IMAGES;
@@ -2452,6 +2634,10 @@ class ProjectChat extends HTMLElement {
       if (this.#compressingImageCount > 0) {
         this.#composerImageNotice.textContent = "正在处理图片…";
         this.#composerImageNotice.dataset.tone = "info";
+        this.#composerImageNotice.hidden = false;
+      } else if (bashMode !== null && hasImages) {
+        this.#composerImageNotice.textContent = "运行命令时不支持附带图片，请先移除图片。";
+        this.#composerImageNotice.dataset.tone = "warning";
         this.#composerImageNotice.hidden = false;
       } else if (hasImages && unsupported) {
         this.#composerImageNotice.textContent =
@@ -2469,9 +2655,231 @@ class ProjectChat extends HTMLElement {
       isLoadingConversation ||
       this.#compressingImageCount > 0 ||
       (hasImages && unsupported) ||
-      this.#activeEnvRevoked;
+      this.#activeEnvRevoked ||
+      (bashMode !== null &&
+        (bashMode.command.length === 0 || hasImages || bashRunning || bashMissingEnv));
     if (this.#sendBtn) this.#sendBtn.disabled = disabled;
     if (this.#followUpBtn) this.#followUpBtn.disabled = disabled;
+  }
+
+  #updateFileAutocomplete() {
+    const input = this.#chatInput;
+    const session = this.#session;
+    if (!input || !session) {
+      this.#closeFileAutocomplete();
+      return;
+    }
+    const envTarget = this.#getActiveEnvTarget();
+    if (!envTarget || envTarget.grantId === null || envTarget.revoked) {
+      this.#closeFileAutocomplete();
+      return;
+    }
+
+    const cursor = input.selectionStart ?? 0;
+    if (cursor !== (input.selectionEnd ?? cursor)) {
+      this.#closeFileAutocomplete();
+      return;
+    }
+
+    const mention = findAtMentionToken(input.value, cursor);
+    if (mention === null) {
+      this.#closeFileAutocomplete();
+      return;
+    }
+
+    const sameQuery = this.#fileMention?.query === mention.query;
+    this.#fileMention = mention;
+    if (sameQuery && this.#filePopover?.matches(":popover-open")) {
+      return;
+    }
+
+    if (this.#fileSearchTimer !== null) {
+      window.clearTimeout(this.#fileSearchTimer);
+      this.#fileSearchTimer = null;
+    }
+    this.#fileSearchLoading = true;
+    this.#renderFilePopover();
+    this.#showFilePopover();
+
+    const token = ++this.#fileSearchToken;
+    const query = mention.query;
+    const draftGrantId =
+      session.state.activeConversationId === null ? (envTarget.grantId ?? undefined) : undefined;
+    const draftCwd = session.state.activeConversationId === null ? envTarget.cwd : undefined;
+
+    this.#fileSearchTimer = window.setTimeout(() => {
+      this.#fileSearchTimer = null;
+      void session
+        .searchFiles({
+          query,
+          limit: FILE_SEARCH_LIMIT,
+          ...(draftGrantId === undefined ? {} : { envGrantId: draftGrantId }),
+          ...(draftCwd === undefined ? {} : { envCwd: draftCwd }),
+        })
+        .then((result) => {
+          if (token !== this.#fileSearchToken || this.#fileMention === null) return;
+          this.#fileSearchLoading = false;
+          this.#fileMatches = result?.matches ?? [];
+          this.#fileActiveIndex = 0;
+          this.#renderFilePopover();
+          this.#showFilePopover();
+        });
+    }, FILE_SEARCH_DEBOUNCE_MS);
+  }
+
+  #showFilePopover() {
+    const popover = this.#filePopover;
+    const input = this.#chatInput;
+    if (!popover || !input) return;
+
+    if (!CSS.supports("position-area", "block-start")) {
+      const box = this.#composerBox;
+      if (box) {
+        const rect = box.getBoundingClientRect();
+        popover.style.inset = "auto";
+        popover.style.left = `${Math.round(rect.left)}px`;
+        popover.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
+        popover.style.width = `${Math.round(Math.min(rect.width, 576))}px`;
+      }
+    } else {
+      popover.style.removeProperty("inset");
+      popover.style.removeProperty("left");
+      popover.style.removeProperty("bottom");
+      popover.style.removeProperty("width");
+    }
+
+    if (!popover.matches(":popover-open")) {
+      popover.showPopover();
+    }
+    input.setAttribute("aria-expanded", "true");
+  }
+
+  #closeFileAutocomplete() {
+    if (this.#fileSearchTimer !== null) {
+      window.clearTimeout(this.#fileSearchTimer);
+      this.#fileSearchTimer = null;
+    }
+    this.#fileSearchToken += 1;
+    this.#fileMention = null;
+    this.#fileMatches = [];
+    this.#fileActiveIndex = 0;
+    this.#fileSearchLoading = false;
+    const popover = this.#filePopover;
+    if (popover?.matches(":popover-open")) {
+      popover.hidePopover();
+    }
+    const input = this.#chatInput;
+    if (input) {
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  #renderFilePopover() {
+    const list = this.#filePopoverList;
+    const empty = this.#filePopoverEmpty;
+    const hint = this.#filePopoverHint;
+    const input = this.#chatInput;
+    if (!list || !empty) return;
+
+    if (hint) {
+      hint.textContent = this.#fileSearchLoading ? "搜索中…" : "↑↓ 选择 · Tab / Enter 补全";
+    }
+
+    if (this.#fileMatches.length === 0) {
+      list.replaceChildren();
+      empty.textContent = this.#fileSearchLoading ? "正在搜索文件…" : "未找到匹配的文件或目录";
+      empty.hidden = false;
+      input?.removeAttribute("aria-activedescendant");
+      return;
+    }
+
+    empty.hidden = true;
+    const clampedIndex = Math.max(0, Math.min(this.#fileActiveIndex, this.#fileMatches.length - 1));
+    this.#fileActiveIndex = clampedIndex;
+
+    const fragment = document.createDocumentFragment();
+    let activeOptionEl: HTMLButtonElement | null = null;
+
+    this.#fileMatches.forEach((match, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = `composer-file-opt-${idx}`;
+      btn.className = "file-option";
+      btn.setAttribute("role", "option");
+      btn.tabIndex = -1;
+      btn.dataset.fileOptionIndex = String(idx);
+      const selected = idx === clampedIndex;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      if (selected) activeOptionEl = btn;
+
+      const pathSpan = document.createElement("span");
+      pathSpan.className = "file-option-path";
+      const displayPath = match.dir ? `${match.path}/` : match.path;
+      const markSet = match.marks && match.marks.length > 0 ? new Set(match.marks) : null;
+      if (markSet === null) {
+        pathSpan.textContent = displayPath;
+      } else {
+        let plain = "";
+        const flushPlain = () => {
+          if (plain.length > 0) {
+            pathSpan.appendChild(document.createTextNode(plain));
+            plain = "";
+          }
+        };
+        for (let i = 0; i < displayPath.length; i += 1) {
+          const ch = displayPath[i] ?? "";
+          if (markSet.has(i)) {
+            flushPlain();
+            const mark = document.createElement("span");
+            mark.className = "file-option-match";
+            mark.textContent = ch;
+            pathSpan.appendChild(mark);
+          } else {
+            plain += ch;
+          }
+        }
+        flushPlain();
+      }
+      btn.appendChild(pathSpan);
+
+      if (match.dir) {
+        const kind = document.createElement("span");
+        kind.className = "file-option-kind";
+        kind.textContent = "目录";
+        btn.appendChild(kind);
+      }
+
+      fragment.appendChild(btn);
+    });
+
+    list.replaceChildren(fragment);
+    if (activeOptionEl !== null) {
+      const selectedEl = activeOptionEl as HTMLButtonElement;
+      input?.setAttribute("aria-activedescendant", selectedEl.id);
+      selectedEl.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  #acceptFileMatch(match: FileSearchMatchItem) {
+    const input = this.#chatInput;
+    const mention = this.#fileMention;
+    if (!input || !mention) return;
+
+    const inserted = formatAtMentionInsert(match.path, match.dir);
+    const nextValue = `${input.value.slice(0, mention.start)}${inserted}${input.value.slice(mention.end)}`;
+    const nextCursor = mention.start + inserted.length;
+    input.value = nextValue;
+    input.setSelectionRange(nextCursor, nextCursor);
+    input.focus();
+
+    this.#syncBashMode();
+    if (match.dir) {
+      this.#fileMention = null;
+      this.#updateFileAutocomplete();
+    } else {
+      this.#closeFileAutocomplete();
+    }
   }
 
   async #addImageFiles(files: readonly File[]) {
@@ -2588,9 +2996,47 @@ class ProjectChat extends HTMLElement {
   }
 
   #onTextareaKeydown(event: KeyboardEvent) {
+    const isComposing = event.isComposing || event.keyCode === 229;
+    if (this.#filePopover?.matches(":popover-open")) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.#closeFileAutocomplete();
+        return;
+      }
+      if (!isComposing && this.#fileMatches.length > 0) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          this.#fileActiveIndex = (this.#fileActiveIndex + 1) % this.#fileMatches.length;
+          this.#renderFilePopover();
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          this.#fileActiveIndex =
+            (this.#fileActiveIndex - 1 + this.#fileMatches.length) % this.#fileMatches.length;
+          this.#renderFilePopover();
+          return;
+        }
+        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+          const selected = this.#fileMatches[this.#fileActiveIndex];
+          if (selected !== undefined) {
+            event.preventDefault();
+            this.#acceptFileMatch(selected);
+            return;
+          }
+        }
+      }
+    }
+
+    if (event.key === "Escape" && !isComposing && this.#session?.state.activeBash !== null) {
+      event.preventDefault();
+      this.#session?.abortBash();
+      return;
+    }
+
     if (event.key === "Enter" && !event.shiftKey) {
       // Safari may fire compositionend before the confirming Enter (keyCode 229).
-      if (event.isComposing || event.keyCode === 229) return;
+      if (isComposing) return;
       if (this.#coarsePointerQuery.matches && !event.altKey) return;
       event.preventDefault();
       this.#composerForm?.requestSubmit(event.altKey ? this.#followUpBtn : this.#sendBtn);
@@ -2609,6 +3055,60 @@ class ProjectChat extends HTMLElement {
 
     const { activeConversationId, pendingConversationId } = this.#session.state;
     if (pendingConversationId !== null && activeConversationId !== pendingConversationId) {
+      return;
+    }
+
+    const bashMode = this.#getActiveBashMode();
+    if (bashMode !== null) {
+      if (bashMode.command.length === 0) return;
+      if (images.length > 0) {
+        this.#localRuntimeError = "运行命令时不支持附带图片，请先移除图片。";
+        this.#renderSession();
+        return;
+      }
+      if (this.#session.state.activeBash !== null) {
+        this.#localRuntimeError = "当前对话已有命令正在执行，请等待完成或先停止。";
+        this.#renderSession();
+        return;
+      }
+      const isDraft = activeConversationId === null;
+      if (!isDraft && this.#activeEnvRevoked) {
+        this.#localRuntimeError =
+          "该对话绑定的执行环境已被撤销，请点击上方按钮分叉为无环境新对话。";
+        this.#renderSession();
+        return;
+      }
+      const envTarget = this.#getActiveEnvTarget();
+      if (!envTarget || envTarget.grantId === null) {
+        this.#localRuntimeError = "当前对话未绑定执行环境，请先选择执行环境后再运行命令。";
+        this.#renderSession();
+        return;
+      }
+      const draftModel = isDraft ? (this.#draftModel ?? this.#resolveFallbackModel()) : undefined;
+      const draftThinkingLevel =
+        isDraft && draftModel !== undefined
+          ? clampThinkingLevelForLevels(
+              getModelThinkingLevels(this.#providers, draftModel),
+              this.#draftThinkingLevel ?? this.#resolveDefaultThinkingLevel(this.#session.state),
+            )
+          : undefined;
+      const draftEnv = isDraft ? this.#resolveDraftEnvSelection() : undefined;
+
+      this.#localRuntimeError = null;
+      if (
+        this.#session.execBash(
+          bashMode.command,
+          bashMode.excludeFromContext,
+          draftModel,
+          draftThinkingLevel,
+          draftEnv,
+        )
+      ) {
+        input.value = "";
+        this.#closeFileAutocomplete();
+        this.#syncBashMode();
+        input.focus();
+      }
       return;
     }
 
@@ -2687,8 +3187,9 @@ class ProjectChat extends HTMLElement {
       )
     ) {
       input.value = "";
+      this.#closeFileAutocomplete();
       this.#clearPendingImages();
-      this.#syncComposerImageState();
+      this.#syncBashMode();
       input.focus();
     }
   }
@@ -3211,7 +3712,12 @@ class ProjectChat extends HTMLElement {
         break;
       }
       case "abort-run":
-        this.#session.abort();
+        if (this.#session.state.activeBash !== null) {
+          this.#session.abortBash();
+        }
+        if (isConversationBusy(this.#session.state.view)) {
+          this.#session.abort();
+        }
         break;
       case "select-env-grant": {
         const rawId = actionEl.dataset.grantId ?? "";

@@ -165,10 +165,23 @@ export class ProjectEnvManager {
     const grantId = envDoc?.grantId;
     if (!grantId) return undefined;
 
+    return this.resolveDetailedEnvByGrant(grantId, target.cwd, context);
+  }
+
+  async resolveDetailedEnvByGrant(
+    grantId: string,
+    cwd: string | undefined,
+    context: Context,
+  ): Promise<ResolvedConversationEnv> {
+    const projectId = this.#getProjectId();
+    if (projectId === undefined) {
+      throw new Error("项目未初始化，无法解析执行环境。");
+    }
+
     if (isBuiltinSandboxEnvId(grantId)) {
       const entry = this.#getOrCreatePoolEntry(BUILTIN_SANDBOX_ENV_ID);
       const resolvedCwd = resolveEnvCwd(
-        target.cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
+        cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
         BUILTIN_SANDBOX_DEFAULT_HOME,
         false,
       );
@@ -238,7 +251,7 @@ export class ProjectEnvManager {
     }
 
     const resolvedCwd = resolveEnvCwd(
-      target.cwd?.trim() || grant.default_cwd.trim(),
+      cwd?.trim() || grant.default_cwd.trim(),
       remoteInfo.home || remoteInfo.cwd,
       remoteInfo.os === "windows" || remoteInfo.separator === "\\",
     );

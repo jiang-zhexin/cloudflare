@@ -4,11 +4,13 @@ import type { ConversationRecord, EntryRecord } from "@earendil-works/pi-durable
 import {
   SCHEDULE_REPORT_ENTRY_KIND,
   SCHEDULE_TRIGGER_ENTRY_KIND,
+  USER_BASH_ENTRY_KIND,
   type ConversationParentRef,
   type ConversationSummary,
   type ConversationTreeNode,
   type ScheduleReportEntryData,
   type ScheduleTriggerEntryData,
+  type UserBashEntryData,
 } from "../shared/protocol.ts";
 
 export interface ConversationMetaEntry {
@@ -357,6 +359,30 @@ export function summarizeEntriesToTreeNodes(
       const message = typeof data?.message === "string" ? data.message : "";
       const prefix = data?.level === "error" ? "[错误] " : "";
       const preview = `${prefix}${extractSingleLinePreview(message) || "定时通知"}`;
+      nodes.push({
+        id: `turn-${entry.id}`,
+        entryId: entry.id,
+        forkAtEntryId: entry.id,
+        conversationId,
+        role: "system",
+        speaker,
+        preview,
+        toolCount: 0,
+        ...(typeof data?.at === "number" ? { timestamp: data.at } : {}),
+      });
+      continue;
+    }
+
+    if (entry.kind === USER_BASH_ENTRY_KIND) {
+      activeTurn = null;
+      const data = entry.data as Partial<UserBashEntryData> | undefined;
+      const speaker =
+        typeof data?.username === "string" && data.username.trim().length > 0
+          ? data.username.trim()
+          : "命令";
+      const command = typeof data?.command === "string" ? data.command : "";
+      const prefix = data?.excludeFromContext ? "!! " : "! ";
+      const preview = `${prefix}${extractSingleLinePreview(command) || "shell"}`;
       nodes.push({
         id: `turn-${entry.id}`,
         entryId: entry.id,

@@ -4,6 +4,7 @@ import {
   DEFAULT_INITIAL_WINDOW_ENTRIES,
   MAX_ENTRY_PAGE,
   type ClientCommand,
+  type FileSearchResultPayload,
   type PromptImageInput,
   type PromptWhenBusy,
   type ServerEvent,
@@ -39,6 +40,10 @@ export class PiSessionClient extends EventTarget {
   #awaitingNewPreviousId: number | null = null;
   #activeWatchId: number | null = null;
   readonly #conversationCache = new Map<number, CachedConversationEntries>();
+  readonly #pendingFileSearches = new Map<
+    string,
+    { readonly resolve: (result: FileSearchResultPayload | null) => void; readonly timer: number }
+  >();
 
   constructor(projectId: string, initialConversationId: number | null = null) {
     super();
@@ -73,7 +78,8 @@ export class PiSessionClient extends EventTarget {
       }
       this.#socket = null;
     }
-    this.#setState({ ...this.#state, connection: "closed" });
+    this.#rejectAllFileSearches();
+    this.#setState({ ...this.#state, connection: "closed", activeBash: null });
   }
 
   #bindLifecycleEvents(): void {
@@ -164,6 +170,7 @@ export class PiSessionClient extends EventTarget {
       loadingOlder: false,
       tree: null,
       treeLoading: false,
+      activeBash: null,
       error: null,
     });
     if (wasWatching && this.#socket?.readyState === WebSocket.OPEN) {
@@ -367,6 +374,103 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
+  execBash(
+    command: string,
+    excludeFromContext: boolean,
+    model?: ModelRef,
+    thinkingLevel?: ThinkingLevel,
+    env?: { readonly grantId: string | null; readonly cwd?: string | null },
+  ): boolean {
+    if (
+      this.#pendingOpenConversationId !== null &&
+      this.#state.activeConversationId !== this.#pendingOpenConversationId
+    ) {
+      return false;
+    }
+    const trimmed = command.trim();
+    if (trimmed.length === 0) return false;
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null) {
+      const requestId = crypto.randomUUID();
+      this.#awaitingNewRequestId = requestId;
+      this.#awaitingNewPreviousId = null;
+      const sent = this.#send({
+        type: "bash.exec",
+        requestId,
+        ...(model === undefined ? {} : { model }),
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        ...(env === undefined ? {} : { envGrantId: env.grantId }),
+        ...(env?.cwd === undefined ? {} : { envCwd: env.cwd }),
+        command: trimmed,
+        excludeFromContext,
+      });
+      if (!sent) {
+        this.#awaitingNewRequestId = null;
+      }
+      return sent;
+    }
+    return this.#send({
+      type: "bash.exec",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      command: trimmed,
+      excludeFromContext,
+    });
+  }
+
+  abortBash(): boolean {
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null) return false;
+    return this.#send({
+      type: "bash.abort",
+      requestId: crypto.randomUUID(),
+      conversationId,
+    });
+  }
+
+  searchFiles(options: {
+    readonly query: string;
+    readonly limit?: number;
+    readonly envGrantId?: string;
+    readonly envCwd?: string | null;
+  }): Promise<FileSearchResultPayload | null> {
+    if (this.#socket?.readyState !== WebSocket.OPEN) {
+      return Promise.resolve(null);
+    }
+    const conversationId = this.#state.activeConversationId;
+    if (conversationId === null && !options.envGrantId) {
+      return Promise.resolve(null);
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (this.#pendingFileSearches.delete(requestId)) {
+          resolve(null);
+        }
+      }, 5_000);
+      this.#pendingFileSearches.set(requestId, { resolve, timer });
+      const payload: ClientCommand = {
+        type: "env.fileSearch",
+        requestId,
+        ...(conversationId === null
+          ? {
+              ...(options.envGrantId === undefined ? {} : { envGrantId: options.envGrantId }),
+              ...(options.envCwd === undefined ? {} : { envCwd: options.envCwd }),
+            }
+          : { conversationId }),
+        query: options.query,
+        ...(options.limit === undefined ? {} : { limit: options.limit }),
+      };
+      try {
+        this.#socket?.send(JSON.stringify(payload));
+      } catch {
+        window.clearTimeout(timer);
+        this.#pendingFileSearches.delete(requestId);
+        resolve(null);
+      }
+    });
+  }
+
   compactConversation(): boolean {
     if (
       this.#pendingOpenConversationId !== null &&
@@ -509,6 +613,15 @@ export class PiSessionClient extends EventTarget {
             this.#activeWatchId = null;
           }
         } else if (parsed.type === "command.result") {
+          if (parsed.command === "env.fileSearch") {
+            const pending = this.#pendingFileSearches.get(parsed.requestId);
+            if (pending !== undefined) {
+              window.clearTimeout(pending.timer);
+              this.#pendingFileSearches.delete(parsed.requestId);
+              pending.resolve(parsed.ok ? (parsed.fileSearch ?? null) : null);
+            }
+            return;
+          }
           if (parsed.command === "conversation.open") {
             if (parsed.requestId !== this.#pendingOpenRequestId) {
               return;
@@ -540,7 +653,11 @@ export class PiSessionClient extends EventTarget {
               });
               return;
             }
-          } else if (parsed.command === "prompt.submit" || parsed.command === "conversation.fork") {
+          } else if (
+            parsed.command === "prompt.submit" ||
+            parsed.command === "conversation.fork" ||
+            parsed.command === "bash.exec"
+          ) {
             const matchesAwaiting = parsed.requestId === this.#awaitingNewRequestId;
             if (matchesAwaiting) {
               this.#awaitingNewRequestId = null;
@@ -576,6 +693,7 @@ export class PiSessionClient extends EventTarget {
     socket.addEventListener("close", (event) => {
       if (this.#socket !== socket) return;
       this.#socket = null;
+      this.#rejectAllFileSearches();
       if (this.#closed) return;
 
       if (PERMANENT_CLOSE_CODES.has(event.code)) {
@@ -646,6 +764,14 @@ export class PiSessionClient extends EventTarget {
       if (oldestKey === undefined) break;
       this.#conversationCache.delete(oldestKey);
     }
+  }
+
+  #rejectAllFileSearches(): void {
+    for (const pending of this.#pendingFileSearches.values()) {
+      window.clearTimeout(pending.timer);
+      pending.resolve(null);
+    }
+    this.#pendingFileSearches.clear();
   }
 
   #send(command: ClientCommand): boolean {
