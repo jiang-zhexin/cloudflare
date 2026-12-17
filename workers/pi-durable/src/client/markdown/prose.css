@@ -163,7 +163,27 @@
   color: var(--fg-muted);
 }
 
+.md-prose .md-code-block[data-lang="artifact"] .md-code-head {
+  flex-wrap: wrap;
+  gap: 0.2rem;
+}
+
+.md-prose .md-code-block[data-lang="artifact"] .md-code-pre {
+  max-block-size: 60dvh;
+  overflow: auto;
+}
+
+.md-prose .md-code-block > iframe:not([hidden]) {
+  display: block;
+  inline-size: 100%;
+  block-size: min(32rem, 65dvh);
+  border: 0;
+  background: var(--bg);
+  color-scheme: inherit;
+}
+
 .md-prose .md-code-lang {
+  margin-inline-end: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   text-transform: lowercase;
   user-select: none;

@@ -402,11 +402,15 @@ function renderInlineTokens(
   }
 }
 
-function createCodeBlockElement(
-  code: string,
-  rawLang: string | undefined,
-  shouldHighlight: boolean,
-): HTMLElement {
+function createCodeButton(label: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "md-copy-btn";
+  button.textContent = label;
+  return button;
+}
+
+function createCodeBlock(code: string, rawLang: string | undefined, shouldHighlight: boolean) {
   const normalizedLang = normalizeLang(rawLang);
   const displayLang = rawLang?.trim().split(/[\s{]/, 1)[0] || "text";
 
@@ -421,12 +425,9 @@ function createCodeBlockElement(
   langLabel.className = "md-code-lang";
   langLabel.textContent = displayLang;
 
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "md-copy-btn";
+  const copyBtn = createCodeButton("复制");
   copyBtn.dataset.action = "copy-code";
   copyBtn.setAttribute("aria-label", `复制 ${displayLang} 代码`);
-  copyBtn.textContent = "复制";
 
   head.appendChild(langLabel);
   head.appendChild(copyBtn);
@@ -449,6 +450,64 @@ function createCodeBlockElement(
     highlightCodeElement(codeEl, code, normalizedLang);
   }
 
+  return { wrapper, head, pre, codeEl };
+}
+
+// Marked also returns a code token for an unterminated fence (e.g. an aborted reply).
+function isClosedArtifact(code: Tokens.Code): boolean {
+  if (code.lang !== "artifact") return false;
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(code.raw)?.[1];
+  const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*\n*$/.exec(code.raw)?.[1];
+  return !!opening && !!closing?.startsWith(opening);
+}
+
+function createArtifactElement(html: string): HTMLElement {
+  const { wrapper, head, pre, codeEl } = createCodeBlock(html, "artifact", false);
+  pre.hidden = true;
+
+  const frame = document.createElement("iframe");
+  frame.title = "交互式预览";
+  frame.sandbox.add("allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  frame.loading = "lazy";
+  frame.srcdoc = `<!doctype html><meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="
+  default-src 'none';
+  script-src 'unsafe-inline' https://esm.sh https://cdn.jsdelivr.net;
+  style-src 'unsafe-inline' https://cdn.jsdelivr.net;
+  font-src data: https://cdn.jsdelivr.net;
+  img-src data:; media-src data:;
+  connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none';
+">
+${html}`;
+  wrapper.appendChild(frame);
+
+  const toggle = createCodeButton("源码");
+  const fullscreen = createCodeButton("全屏");
+  toggle.onclick = () => {
+    pre.hidden = !pre.hidden;
+    frame.hidden = !pre.hidden;
+    toggle.textContent = pre.hidden ? "源码" : "预览";
+    fullscreen.hidden = frame.hidden;
+    if (!pre.hidden) highlightCodeElement(codeEl, html, "html");
+  };
+  head.insertBefore(toggle, head.lastChild);
+
+  const download = createCodeButton("下载");
+  download.onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    link.download = "artifact.html";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  head.appendChild(download);
+
+  if (document.fullscreenEnabled) {
+    fullscreen.onclick = () => void frame.requestFullscreen().catch(() => {});
+    head.appendChild(fullscreen);
+  }
   return wrapper;
 }
 
@@ -520,7 +579,7 @@ function renderBlockToken(
     }
     case "code": {
       const codeToken = token as Tokens.Code;
-      return createCodeBlockElement(codeToken.text, codeToken.lang, !isActiveStreamingBlock);
+      return createCodeBlock(codeToken.text, codeToken.lang, !isActiveStreamingBlock).wrapper;
     }
     case "blockquote": {
       const quote = token as Tokens.Blockquote;
@@ -696,6 +755,7 @@ export interface MarkdownRenderOptions {
 export class MarkdownStreamRenderer {
   readonly #container: HTMLElement;
   readonly #onCommit: (() => void) | undefined;
+  readonly #allowArtifacts: boolean;
   #entries: RenderedBlockEntry[] = [];
   #lastText = "";
   #lastStreaming = false;
@@ -705,9 +765,10 @@ export class MarkdownStreamRenderer {
   #pendingAllowHtml = true;
   #rafId: number | null = null;
 
-  constructor(container: HTMLElement, onCommit?: () => void) {
+  constructor(container: HTMLElement, onCommit?: () => void, allowArtifacts = false) {
     this.#container = container;
     this.#onCommit = onCommit;
+    this.#allowArtifacts = allowArtifacts;
   }
 
   update(text: string, options: MarkdownRenderOptions): void {
@@ -802,19 +863,24 @@ export class MarkdownStreamRenderer {
 
       const isActiveStreamingBlock = streaming && i === blocks.length - 1;
       const finalized = !isActiveStreamingBlock;
-      const lang = block.type === "code" ? normalizeLang((block as Tokens.Code).lang) : "";
+      const code = block.type === "code" ? (block as Tokens.Code) : null;
+      const lang = normalizeLang(code?.lang);
+      // The committed reply replaces the live message. Mount only once, after streaming.
+      const artifact =
+        this.#allowArtifacts && allowHtml && !streaming && code && isClosedArtifact(code);
+      const type = artifact ? "artifact" : block.type;
+      const raw = artifact ? code.text : block.raw;
       const prev = this.#entries[i];
 
-      if (prev && prev.raw === block.raw) {
+      if (prev && prev.type === type && prev.raw === raw) {
         // Block content unchanged. If it just transitioned from streaming -> finalized,
         // trigger deferred Shiki highlight in-place for code blocks.
         if (!prev.finalized && finalized) {
           prev.finalized = true;
-          if (block.type === "code") {
-            const codeToken = block as Tokens.Code;
+          if (code) {
             const codeEl = prev.node.querySelector<HTMLElement>("[data-md-code]");
             if (codeEl && lang) {
-              highlightCodeElement(codeEl, codeToken.text, lang);
+              highlightCodeElement(codeEl, code.text, lang);
             }
           }
         }
@@ -823,27 +889,28 @@ export class MarkdownStreamRenderer {
 
       // Fast path for a growing streaming code block: update <code> text in-place
       // so the wrapper, copy button, and horizontal scroll position remain stable.
-      if (prev && prev.type === "code" && block.type === "code" && prev.lang === lang) {
-        const codeToken = block as Tokens.Code;
+      if (code && !artifact && prev?.type === "code" && prev.lang === lang) {
         const codeEl = prev.node.querySelector<HTMLElement>("[data-md-code]");
         if (codeEl) {
           prev.raw = block.raw;
           prev.finalized = finalized;
           if (finalized && lang) {
-            highlightCodeElement(codeEl, codeToken.text, lang);
-          } else if (codeEl.textContent !== codeToken.text) {
+            highlightCodeElement(codeEl, code.text, lang);
+          } else if (codeEl.textContent !== code.text) {
             codeEl.dataset.highlighted = "false";
             codeEl.dataset.highlightSig = "";
-            codeEl.textContent = codeToken.text;
+            codeEl.textContent = code.text;
           }
           continue;
         }
       }
 
-      const nextNode = renderBlockToken(block, isActiveStreamingBlock, allowHtml);
+      const nextNode = artifact
+        ? createArtifactElement(code.text)
+        : renderBlockToken(block, isActiveStreamingBlock, allowHtml);
       const nextEntry: RenderedBlockEntry = {
-        raw: block.raw,
-        type: block.type,
+        raw,
+        type,
         lang,
         finalized,
         node: nextNode,

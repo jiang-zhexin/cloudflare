@@ -171,6 +171,15 @@ export function buildRulesSection(options: {
       "Authorized MCP servers are exposed to codemode under mcp__<server>_<user> namespaces; prefer the current speaker's namespace unless asked to use another member's server.",
     );
   }
+  addRule(
+    "For interactive previews, use a top-level `artifact` fenced code block containing one HTML page. Use `html` for source-only examples. The iframe is full-width and min(32rem, 65dvh) tall in the chat. Fit the iframe viewport responsively, including on mobile and in fullscreen; avoid unnecessary scrollbars without clipping content.",
+  );
+  addRule(
+    "Prefer inline CSS and JavaScript in artifacts. If needed, pin trusted libraries to exact versions: https://esm.sh (JS) or https://cdn.jsdelivr.net (JS, CSS, fonts). Use data URLs for images and media. Fetch, WebSockets, workers and persistent storage are unavailable. Never include sensitive data.",
+  );
+  addRule(
+    "Unless another style is requested, match the chat's warm paper/charcoal palette in artifacts. Use `:root { color-scheme: light dark }` and `@media (prefers-color-scheme: dark)`. Light/dark colors: background #faf8f4/#1b1916, surface #fffdf9/#23201c, text #2a2621/#f0e9de, muted #665d53/#c4b5a2, accent text #9f4026/#e99c73, terracotta buttons #ad4b2e/#b55234 with #fffdf9 text. Redraw canvas charts on theme changes.",
+  );
   addRule("Be concise in your responses");
   if (options.envKind === "sandbox") {
     addRule(

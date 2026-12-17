@@ -25,6 +25,8 @@ export const prerender = true;
 ---
 
 <Layout title="对话 · Zhexin Cloud" interactiveWidget="resizes-content">
+  <!-- Allow inline srcdoc previews, but block frame navigation to external documents. -->
+  <meta slot="head" http-equiv="Content-Security-Policy" content="frame-src 'none'" />
   <div class="chat-page" data-chat-page>
     <div class="top-controls">
       <button

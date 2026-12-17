@@ -1959,12 +1959,16 @@ class ProjectChat extends HTMLElement {
           bodyEl.classList.add("md-prose");
           let renderer = this.#markdownRenderers.get(item.key);
           if (!renderer) {
-            renderer = new MarkdownStreamRenderer(bodyEl, () => {
-              if (this.#stickToBottom) {
-                const vp = this.#viewport;
-                if (vp) vp.scrollTop = vp.scrollHeight;
-              }
-            });
+            renderer = new MarkdownStreamRenderer(
+              bodyEl,
+              () => {
+                if (this.#stickToBottom) {
+                  const vp = this.#viewport;
+                  if (vp) vp.scrollTop = vp.scrollHeight;
+                }
+              },
+              item.role === "assistant" && item.scheduleReport === undefined,
+            );
             this.#markdownRenderers.set(item.key, renderer);
           }
           const allowHtml = item.role !== "user" || item.scheduleReport !== undefined;

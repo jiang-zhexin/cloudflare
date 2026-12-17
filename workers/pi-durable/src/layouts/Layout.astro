@@ -16,6 +16,7 @@ const viewportContent = interactiveWidget
 <html lang="zh-CN" data-auth-origin={env.AUTH_ORIGIN}>
   <head>
     <meta charset="utf-8" />
+    <slot name="head" />
     <meta name="viewport" content={viewportContent} />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#faf8f4" />
