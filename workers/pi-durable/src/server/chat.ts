@@ -71,7 +71,7 @@ export function createChatHarnessOptions(options: {
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
   readonly envContextStore: ConversationEnvContextStore;
-  readonly getMediaContext: () => ConversationMediaContext;
+  readonly getMediaContext: () => Omit<ConversationMediaContext, "getEnvMeta">;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
@@ -201,7 +201,10 @@ export function createChatHarnessOptions(options: {
   const codemodeExtension = createCodemodeExtension({
     sandbox: options.sandbox,
   });
-  const conversationMediaExtension = createConversationMediaExtension(options.getMediaContext);
+  const conversationMediaExtension = createConversationMediaExtension(() => ({
+    ...options.getMediaContext(),
+    getEnvMeta: options.getEnvMeta,
+  }));
   const fitImagesExtension = createFitImagesExtension(createCloudflarePiImages());
 
   const codingToolsExtension = createProjectCodingToolsExtension();

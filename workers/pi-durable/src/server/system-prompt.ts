@@ -69,8 +69,8 @@ const EXTERNAL_TOOL_PROMPT_CONTRIBUTIONS: Readonly<Record<string, ToolPromptCont
     snippet: "Run JavaScript that calls other tools",
     guidelines: [
       "Use codemode to chain dependent calls, filter large outputs, or access tools only available through codemode. Use Promise.allSettled for independent calls within scripts.",
-      "In codemode, image(block) is only for your own visual inspection and is NOT shown to the user. To display images or share files with the user, call tools.save_to_url(...) to obtain a URL and embed it in your Markdown response (![description](url) for images, [filename](url) for downloads). You may ignore codemode's built-in reminder to call image(block) when you have already saved generated images with save_to_url and do not need to inspect them.",
-      "Use tools.read_conversation(...) in codemode to retrieve media (URLs or base64 for image editing / MCP) or verbatim pre-compaction history from the current conversation.",
+      "In codemode, image(block) is for your own visual inspection (and saves the image to /tmp) and is NOT shown to the user. After inspecting an image, call share_file on its saved path to obtain a shareable HTTPS URL and embed it in your Markdown response (![description](url)).",
+      "Use tools.read_conversation(...) in codemode to retrieve inline images (URLs or base64 for image editing / MCP) or verbatim pre-compaction history from the current conversation.",
     ],
   },
 };

@@ -103,6 +103,33 @@ export interface ResolvedConversationEnv {
   readonly remoteInfo: RemoteInfo;
 }
 
+function wrapMethodsWithActivityTracking<T extends object>(
+  targetObj: T,
+  onStart: () => void,
+  onEnd: () => void,
+): T {
+  return new Proxy(targetObj, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        onStart();
+        try {
+          const result: unknown = Reflect.apply(value, target, args);
+          if (result instanceof Promise) {
+            return result.finally(onEnd);
+          }
+          onEnd();
+          return result;
+        } catch (error) {
+          onEnd();
+          throw error;
+        }
+      };
+    },
+  });
+}
+
 function wrapEnvWithActivityTracking(
   env: ExecutionEnv,
   onStart: () => void,
@@ -117,7 +144,27 @@ function wrapEnvWithActivityTracking(
         try {
           const result: unknown = Reflect.apply(value, target, args);
           if (result instanceof Promise) {
-            return result.finally(onEnd);
+            const tracked =
+              prop === "openBinaryReader"
+                ? result.then((outcome: unknown) => {
+                    if (
+                      typeof outcome === "object" &&
+                      outcome !== null &&
+                      "ok" in outcome &&
+                      outcome.ok === true &&
+                      "value" in outcome &&
+                      typeof outcome.value === "object" &&
+                      outcome.value !== null
+                    ) {
+                      return {
+                        ok: true,
+                        value: wrapMethodsWithActivityTracking(outcome.value, onStart, onEnd),
+                      };
+                    }
+                    return outcome;
+                  })
+                : result;
+            return tracked.finally(onEnd);
           }
           onEnd();
           return result;

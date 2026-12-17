@@ -1,3 +1,6 @@
+import { posix, win32 } from "node:path";
+
+import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
   defineExtension,
@@ -9,21 +12,27 @@ import {
   type JsonObject,
   type ToolExecutionResult,
 } from "@earendil-works/pi-durable";
+import type { BinaryReader, ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { arr, bool, int, lit, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 
+import type { ResolvedConversationEnv } from "./env-client.ts";
 import {
   buildEntryMediaUrl,
-  decodeBase64ToBytes,
-  encodeUtf8ToBase64,
+  buildSharedFileStoredName,
+  buildSharedFileUrl,
+  bytesToHex,
   listEntryMediaBlocks,
-  MAX_SAVED_MEDIA_BASE64_CHARACTERS,
-  MEDIA_ENTRY_KIND,
-  sanitizeMediaFilename,
+  mimeTypeForFilename,
+  sanitizeShareFilename,
+  SHARE_DIR_SEGMENTS,
+  SHARE_HASH_HEX_LENGTH,
 } from "./media.ts";
+import { withToolPrompt } from "./system-prompt.ts";
 
 export interface ConversationMediaContext {
   readonly projectId: string | undefined;
   readonly mediaKey: CryptoKey;
+  readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
 }
 
 const MAX_LIST_LIMIT = 50;
@@ -35,25 +44,24 @@ const DEFAULT_LIST_TEXT_CHARS = 4_000;
 const DEFAULT_SINGLE_TEXT_CHARS = 50_000;
 const MAX_TEXT_CHARS_CAP = 100_000;
 
-const MIME_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
-const DATA_URL_BASE64_RE = /^data:([^;,\s]+)(?:;[^,\s]*)?;base64,([\s\S]+)$/i;
+const SHARE_CHUNK_BYTES = 512 * 1024;
+const SHA256_OUTPUT_RE = /^([0-9a-f]{64})(?:\s|$)/i;
+const POWERSHELL_PROGRAMS = ["pwsh", "powershell"] as const;
+const POWERSHELL_ARGS = [
+  "-NoProfile",
+  "-NonInteractive",
+  "-ExecutionPolicy",
+  "Bypass",
+  "-Command",
+] as const;
 
-type ReadEntryRole = "user" | "assistant" | "tool" | "media" | "system";
+type ReadEntryRole = "user" | "assistant" | "tool" | "system";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function normalizeMimeType(raw: string): string | null {
-  const base = (raw.split(";")[0] ?? "").trim().toLowerCase();
-  if (base.length === 0 || base.length > 128 || !MIME_TYPE_RE.test(base)) {
-    return null;
-  }
-  return base;
-}
-
 function classifyEntryRole(entry: EntryRecord): ReadEntryRole | null {
-  if (entry.kind === MEDIA_ENTRY_KIND) return "media";
   const first = entry.model?.[0];
   if (first !== undefined) {
     if (first.role === "user") {
@@ -144,14 +152,11 @@ const readConversationParameters = obj(
       }),
     ),
     role: opt(
-      oneOf(["all", "user", "assistant", "tool", "media"], {
-        description:
-          "Filter by entry role (default: all). 'media' matches files saved via save_to_url.",
+      oneOf(["all", "user", "assistant", "tool"], {
+        description: "Filter by entry role (default: all).",
       }),
     ),
-    hasMedia: opt(
-      bool({ description: "When true, only return entries that contain images or saved files." }),
-    ),
+    hasMedia: opt(bool({ description: "When true, only return entries that contain images." })),
     mimeTypePrefix: opt(
       str({
         description:
@@ -190,7 +195,7 @@ const readMediaItemSchema = obj({
 const readEntrySchema = obj({
   entryId: int(),
   kind: str(),
-  role: oneOf(["user", "assistant", "tool", "media", "system"]),
+  role: oneOf(["user", "assistant", "tool", "system"]),
   text: opt(str()),
   textTruncated: opt(bool()),
   toolName: opt(str()),
@@ -209,7 +214,7 @@ function createReadConversationTool(getMediaContext: () => ConversationMediaCont
   return defineTool({
     name: "read_conversation",
     description:
-      "Read committed entries and media (images or saved files) from the current conversation's visible history, including verbatim entries before compaction. Returns media as URLs by default, or as base64 image/file objects (mediaFormat: 'base64') ready to pass into models.generateImages(), models.classify(), or MCP tools.",
+      "Read committed entries and inline images from the current conversation's visible history, including verbatim entries before compaction. Returns images as URLs by default, or as base64 image objects (mediaFormat: 'base64') ready to pass into models.generateImages(), models.classify(), or MCP tools.",
     parameters: readConversationParameters,
     structuredOutputSchema: readConversationOutputSchema,
     callers: ["tools"],
@@ -437,186 +442,389 @@ function createReadConversationTool(getMediaContext: () => ConversationMediaCont
   });
 }
 
-// --- save_to_url tool ---
+// --- share_file tool ---
 
-const saveToUrlParameters = obj(
+async function runArgvCommand(
+  env: ExecutionEnv,
+  argv: readonly string[],
+  extraEnv: Record<string, string> | undefined,
+  context: Context,
+): Promise<{ readonly ok: boolean; readonly stdout: string }> {
+  let stdout = "";
+  const result = await env.exec(
+    argv,
+    {
+      inheritEnv: true,
+      ...(extraEnv === undefined ? {} : { env: extraEnv }),
+      onOutput: (chunk, _ctx, info) => {
+        if (info.stream === "stdout" && stdout.length < 4096) {
+          stdout += chunk;
+        }
+      },
+    },
+    context,
+  );
+  return { ok: result.ok && result.value.exitCode === 0, stdout };
+}
+
+async function computeLocalSha256Prefix(
+  env: ExecutionEnv,
+  srcPath: string,
+  os: string,
+  context: Context,
+): Promise<string | null> {
+  const candidates: readonly {
+    readonly argv: readonly string[];
+    readonly extraEnv?: Record<string, string>;
+  }[] =
+    os === "windows"
+      ? POWERSHELL_PROGRAMS.map((program) => ({
+          argv: [
+            program,
+            ...POWERSHELL_ARGS,
+            "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:PI_SHARE_SRC).Hash.ToLowerInvariant()",
+          ],
+          extraEnv: { PI_SHARE_SRC: srcPath },
+        }))
+      : os === "darwin"
+        ? [{ argv: ["shasum", "-a", "256", "--", srcPath] }, { argv: ["sha256sum", "--", srcPath] }]
+        : [
+            { argv: ["sha256sum", "--", srcPath] },
+            { argv: ["shasum", "-a", "256", "--", srcPath] },
+          ];
+
+  for (const candidate of candidates) {
+    const res = await runArgvCommand(env, candidate.argv, candidate.extraEnv, context);
+    if (!res.ok) continue;
+    const match = SHA256_OUTPUT_RE.exec(res.stdout.trim());
+    if (match?.[1] !== undefined) {
+      return match[1].slice(0, SHARE_HASH_HEX_LENGTH).toLowerCase();
+    }
+  }
+  return null;
+}
+
+async function computeStreamingSha256Prefix(
+  reader: BinaryReader,
+  context: Context,
+): Promise<string> {
+  const WorkerDigestStream = (crypto as Crypto & { readonly DigestStream: typeof DigestStream })
+    .DigestStream;
+  const digestStream = new WorkerDigestStream("SHA-256");
+  const writer = digestStream.getWriter();
+  let offset = 0;
+  try {
+    while (true) {
+      const read = await reader.read(offset, SHARE_CHUNK_BYTES, context);
+      if (!read.ok) {
+        throw new Error(read.error.message || "Failed to read file while hashing.");
+      }
+      if (read.value.byteLength === 0) break;
+      await writer.write(read.value);
+      offset += read.value.byteLength;
+    }
+    await writer.close();
+  } catch (error) {
+    await writer.abort(error).catch(() => undefined);
+    throw error;
+  }
+  const digest = new Uint8Array(await digestStream.digest);
+  return bytesToHex(digest, SHARE_HASH_HEX_LENGTH / 2);
+}
+
+async function copyFileLocally(
+  env: ExecutionEnv,
+  srcPath: string,
+  dstPath: string,
+  os: string,
+  context: Context,
+): Promise<boolean> {
+  const candidates: readonly {
+    readonly argv: readonly string[];
+    readonly extraEnv?: Record<string, string>;
+  }[] =
+    os === "windows"
+      ? POWERSHELL_PROGRAMS.map((program) => ({
+          argv: [
+            program,
+            ...POWERSHELL_ARGS,
+            "Copy-Item -LiteralPath $env:PI_SHARE_SRC -Destination $env:PI_SHARE_DST -Force",
+          ],
+          extraEnv: { PI_SHARE_SRC: srcPath, PI_SHARE_DST: dstPath },
+        }))
+      : os === "darwin"
+        ? [{ argv: ["cp", "-c", "--", srcPath, dstPath] }, { argv: ["cp", "--", srcPath, dstPath] }]
+        : [
+            { argv: ["cp", "--reflink=auto", "--", srcPath, dstPath] },
+            { argv: ["cp", "--", srcPath, dstPath] },
+          ];
+
+  for (const candidate of candidates) {
+    const res = await runArgvCommand(env, candidate.argv, candidate.extraEnv, context);
+    if (res.ok) return true;
+  }
+  return false;
+}
+
+async function copyFileStreaming(
+  env: ExecutionEnv,
+  reader: BinaryReader,
+  dstPath: string,
+  context: Context,
+): Promise<void> {
+  const created = await env.writeFile(dstPath, new Uint8Array(0), context);
+  if (!created.ok) {
+    throw new Error(created.error.message || "Failed to create shared file.");
+  }
+  let offset = 0;
+  while (true) {
+    const read = await reader.read(offset, SHARE_CHUNK_BYTES, context);
+    if (!read.ok) {
+      throw new Error(read.error.message || "Failed to read source file while copying.");
+    }
+    if (read.value.byteLength === 0) break;
+    const appended = await env.appendFile(dstPath, read.value, context);
+    if (!appended.ok) {
+      throw new Error(appended.error.message || "Failed to write shared file.");
+    }
+    offset += read.value.byteLength;
+  }
+}
+
+function sameEnvPath(a: string, b: string, isWindows: boolean): boolean {
+  if (isWindows) {
+    return (
+      win32.normalize(a).replace(/\//g, "\\").toLowerCase() ===
+      win32.normalize(b).replace(/\//g, "\\").toLowerCase()
+    );
+  }
+  return posix.normalize(a) === posix.normalize(b);
+}
+
+const shareFileParameters = obj(
   {
-    data: str({
+    path: str({
       description:
-        "Payload to save: base64 string (raw base64 or data:<mime>;base64,... URL) when encoding is 'base64' (default), or plain UTF-8 text when encoding is 'utf8'.",
+        "Path to a regular file in the execution environment (relative to cwd or absolute). Directories and special files are not allowed.",
     }),
-    mimeType: opt(
-      str({
-        description:
-          "MIME type (e.g. 'image/png', 'image/webp', 'text/csv', 'application/pdf'). Optional only if data is a data URL carrying a MIME type.",
-      }),
-    ),
-    encoding: opt(
-      oneOf(["base64", "utf8"], {
-        description:
-          "Encoding of data (default: 'base64'). Use 'utf8' for generated text/CSV/JSON/Markdown files.",
-      }),
-    ),
     filename: opt(
       str({
         description:
-          "Optional filename (e.g. 'result.png', 'report.csv') used for the URL extension and download filename.",
+          "Optional filename for the shared URL and download name (defaults to the source file's basename).",
       }),
     ),
   },
   { open: true },
 );
 
-const saveToUrlOutputSchema = obj({
+const shareFileOutputSchema = obj({
   url: str(),
-  entryId: int(),
-  index: int(),
+  sharePath: str(),
+  filename: str(),
   mimeType: str(),
   bytes: int(),
-  filename: opt(str()),
+  hash: str(),
 });
 
-function createSaveToUrlTool(getMediaContext: () => ConversationMediaContext) {
-  return defineTool({
-    name: "save_to_url",
-    description:
-      "Persist an image, binary payload, or text file into the conversation and return a stable HTTPS URL. Accepts image blocks directly (e.g. from models.generateImages() or fetch) as well as arbitrary files (CSV, JSON, PDF, ZIP, etc.). Use the returned URL in Markdown (![description](url) for images, [filename](url) for downloads) or pass it to MCP tools.",
-    parameters: saveToUrlParameters,
-    structuredOutputSchema: saveToUrlOutputSchema,
-    callers: ["tools"],
-    execute: async (args, api, context): Promise<ToolExecutionResult> => {
-      const mediaCtx = getMediaContext();
-      if (!mediaCtx.projectId) {
-        return {
-          output: [{ type: "text", text: "Project is not initialized." }],
-          isError: true,
-        };
-      }
-
-      const encoding = args.encoding ?? "base64";
-      let rawMimeType = args.mimeType;
-      let cleanBase64: string;
-      let byteLength: number;
-
-      if (encoding === "utf8") {
-        if (args.data.length === 0) {
+function createShareFileTool(getMediaContext: () => ConversationMediaContext) {
+  return withToolPrompt(
+    defineTool({
+      name: "share_file",
+      description:
+        "Copy a regular file from the execution environment into ~/.pi/share/<hash>-<filename> and return a shareable HTTPS URL. Use the returned URL in Markdown (![description](url) for images, [filename](url) for downloads) or pass it to MCP tools.",
+      parameters: shareFileParameters,
+      structuredOutputSchema: shareFileOutputSchema,
+      callers: ["model", "tools"],
+      execute: async (args, api, context): Promise<ToolExecutionResult> => {
+        const mediaCtx = getMediaContext();
+        if (!mediaCtx.projectId) {
           return {
-            output: [{ type: "text", text: "data must not be empty." }],
+            output: [{ type: "text", text: "Project is not initialized." }],
             isError: true,
           };
         }
-        cleanBase64 = encodeUtf8ToBase64(args.data);
-        if (cleanBase64.length > MAX_SAVED_MEDIA_BASE64_CHARACTERS) {
+
+        const env = api.env;
+        if (env === undefined) {
+          return {
+            output: [{ type: "text", text: "No execution environment is available." }],
+            isError: true,
+          };
+        }
+        const meta = mediaCtx.getEnvMeta(env);
+        if (meta === undefined) {
+          return {
+            output: [{ type: "text", text: "Execution environment metadata is unavailable." }],
+            isError: true,
+          };
+        }
+
+        const opened = await env.openBinaryReader(args.path, undefined, context);
+        if (!opened.ok) {
           return {
             output: [
               {
                 type: "text",
-                text: `File exceeds maximum size limit (${Math.floor(((MAX_SAVED_MEDIA_BASE64_CHARACTERS * 3) / 4 / 1024 / 1024) * 10) / 10} MiB).`,
+                text: `Cannot share "${args.path}": ${opened.error.message}`,
               },
             ],
             isError: true,
           };
         }
-        byteLength = new TextEncoder().encode(args.data).byteLength;
-        rawMimeType ??= "text/plain";
-      } else {
-        let base64Input = args.data.trim();
-        const dataUrlMatch = DATA_URL_BASE64_RE.exec(base64Input);
-        if (dataUrlMatch !== null) {
-          rawMimeType ??= dataUrlMatch[1];
-          base64Input = dataUrlMatch[2] ?? "";
-        }
-        cleanBase64 = base64Input.replace(/\s+/g, "");
-        if (cleanBase64.length === 0) {
-          return {
-            output: [{ type: "text", text: "data must not be empty." }],
-            isError: true,
+
+        const reader = opened.value;
+        try {
+          const infoRes = await reader.info(context);
+          if (!infoRes.ok) {
+            return {
+              output: [{ type: "text", text: `Failed to stat file: ${infoRes.error.message}` }],
+              isError: true,
+            };
+          }
+          const info = infoRes.value;
+          if (info.kind !== "file") {
+            return {
+              output: [{ type: "text", text: `Only regular files can be shared: ${args.path}` }],
+              isError: true,
+            };
+          }
+
+          const filename = sanitizeShareFilename(args.filename ?? info.name);
+          if (filename === undefined) {
+            return {
+              output: [{ type: "text", text: "Invalid filename." }],
+              isError: true,
+            };
+          }
+          const mimeType = mimeTypeForFilename(filename);
+
+          const canonicalRes = await env.canonicalPath(args.path, context);
+          const absRes = canonicalRes.ok
+            ? canonicalRes
+            : await env.absolutePath(args.path, context);
+          if (!absRes.ok) {
+            return {
+              output: [
+                { type: "text", text: `Failed to resolve file path: ${absRes.error.message}` },
+              ],
+              isError: true,
+            };
+          }
+          const srcPath = absRes.value;
+
+          const isWindows = meta.remoteInfo.os === "windows" || meta.remoteInfo.separator === "\\";
+          const pathApi = isWindows ? win32 : posix;
+
+          const hash =
+            (await computeLocalSha256Prefix(env, srcPath, meta.remoteInfo.os, context)) ??
+            (await computeStreamingSha256Prefix(reader, context));
+
+          const shareDir = pathApi.join(meta.remoteInfo.home, ...SHARE_DIR_SEGMENTS);
+          const storedName = buildSharedFileStoredName(hash, filename);
+          const sharePath = pathApi.join(shareDir, storedName);
+
+          const alreadyAtDest = sameEnvPath(srcPath, sharePath, isWindows);
+          let needsCopy = !alreadyAtDest;
+          if (needsCopy) {
+            const existing = await env.fileInfo(sharePath, context);
+            if (
+              existing.ok &&
+              existing.value.kind === "file" &&
+              existing.value.size === info.size
+            ) {
+              needsCopy = false;
+            }
+          }
+
+          if (needsCopy) {
+            const createdDir = await env.createDir(shareDir, { recursive: true }, context);
+            if (!createdDir.ok) {
+              return {
+                output: [
+                  {
+                    type: "text",
+                    text: `Failed to create share directory: ${createdDir.error.message}`,
+                  },
+                ],
+                isError: true,
+              };
+            }
+
+            const tmpPath = pathApi.join(
+              shareDir,
+              `.tmp-${hash}-${crypto.randomUUID().slice(0, 8)}`,
+            );
+            try {
+              const copiedLocally = await copyFileLocally(
+                env,
+                srcPath,
+                tmpPath,
+                meta.remoteInfo.os,
+                context,
+              );
+              if (!copiedLocally) {
+                await copyFileStreaming(env, reader, tmpPath, context);
+              }
+              const renamed = await env.renameFile(tmpPath, sharePath, context);
+              if (!renamed.ok) {
+                throw new Error(renamed.error.message || "Failed to finalize shared file.");
+              }
+            } catch (error) {
+              await env.remove(tmpPath, { force: true }, context).catch(() => undefined);
+              return {
+                output: [
+                  {
+                    type: "text",
+                    text: `Failed to copy file to ~/.pi/share: ${error instanceof Error ? error.message : String(error)}`,
+                  },
+                ],
+                isError: true,
+              };
+            }
+          }
+
+          const url = await buildSharedFileUrl({
+            projectId: mediaCtx.projectId,
+            grantId: meta.grantId,
+            hash,
+            filename,
+            mediaKey: mediaCtx.mediaKey,
+          });
+
+          const structured: JsonObject = {
+            url,
+            sharePath,
+            filename,
+            mimeType,
+            bytes: info.size,
+            hash,
           };
-        }
-        if (cleanBase64.length > MAX_SAVED_MEDIA_BASE64_CHARACTERS) {
-          return {
-            output: [
-              {
-                type: "text",
-                text: `File exceeds maximum size limit (~${Math.floor(((MAX_SAVED_MEDIA_BASE64_CHARACTERS * 3) / 4 / 1024 / 1024) * 10) / 10} MiB).`,
-              },
-            ],
-            isError: true,
+
+          const details: JsonValue = {
+            filename,
+            mimeType,
+            bytes: info.size,
+            hash,
+            sharePath,
           };
-        }
-        const decoded = decodeBase64ToBytes(cleanBase64);
-        if (decoded === null || decoded.byteLength === 0) {
+
           return {
-            output: [{ type: "text", text: "Invalid base64 data." }],
-            isError: true,
+            output: [{ type: "text", text: url }],
+            structuredOutput: structured,
+            details,
           };
+        } finally {
+          await reader.close(context).catch(() => undefined);
         }
-        byteLength = decoded.byteLength;
-      }
-
-      if (rawMimeType === undefined) {
-        return {
-          output: [{ type: "text", text: "mimeType is required when data is not a data URL." }],
-          isError: true,
-        };
-      }
-      const mimeType = normalizeMimeType(rawMimeType);
-      if (mimeType === null) {
-        return {
-          output: [{ type: "text", text: `Invalid mimeType: ${rawMimeType}` }],
-          isError: true,
-        };
-      }
-
-      const filename = sanitizeMediaFilename(args.filename);
-      const entryData: JsonObject = {
-        mimeType,
-        data: cleanBase64,
-        bytes: byteLength,
-        ...(filename === undefined ? {} : { filename }),
-      };
-
-      const entry = await api.commit(
-        (tx) =>
-          tx.appendEntry(api.conversationId, {
-            kind: MEDIA_ENTRY_KIND,
-            data: entryData,
-          }),
-        context,
-      );
-
-      const url = await buildEntryMediaUrl({
-        projectId: mediaCtx.projectId,
-        entryId: entry.id,
-        index: 0,
-        mimeType,
-        ...(filename === undefined ? {} : { filename }),
-        mediaKey: mediaCtx.mediaKey,
-      });
-
-      const structured: JsonObject = {
-        url,
-        entryId: entry.id,
-        index: 0,
-        mimeType,
-        bytes: byteLength,
-        ...(filename === undefined ? {} : { filename }),
-      };
-
-      const details: JsonValue = {
-        entryId: entry.id,
-        mimeType,
-        bytes: byteLength,
-        ...(filename === undefined ? {} : { filename }),
-      };
-
-      return {
-        output: [{ type: "text", text: url }],
-        structuredOutput: structured,
-        details,
-      };
+      },
+    }),
+    {
+      snippet: "Copy a file into ~/.pi/share and return a shareable HTTPS URL",
+      guidelines: [
+        "Use share_file to publish images or files from the workspace as HTTPS URLs for Markdown (![description](url) for images, [filename](url) for downloads) or MCP tools.",
+      ],
     },
-  });
+  );
 }
 
 export function createConversationMediaExtension(
@@ -624,6 +832,6 @@ export function createConversationMediaExtension(
 ): Extension {
   return defineExtension({
     name: "conversation-media",
-    tools: [createReadConversationTool(getMediaContext), createSaveToUrlTool(getMediaContext)],
+    tools: [createReadConversationTool(getMediaContext), createShareFileTool(getMediaContext)],
   });
 }

@@ -1,3 +1,5 @@
+import { posix, win32 } from "node:path";
+
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import { OutputBuffer } from "@earendil-works/chord/output";
@@ -96,14 +98,20 @@ import {
 import { generateOpaqueToken, timingSafeEqualHex } from "./env-crypto.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import {
+  buildSharedFileStoredName,
   extractEntryImage,
   extractUserInputImage,
   importMediaSecretKey,
+  isValidShareFilename,
+  mimeTypeForFilename,
   projectConversationView,
   projectEntryRecord,
   projectOps,
+  SHARE_DIR_SEGMENTS,
+  SHARE_HASH_HEX_LENGTH,
   signEntryImageToken,
   signInboxImageToken,
+  signSharedFileToken,
   type ExtractedImageBinary,
 } from "./media.ts";
 import {
@@ -144,6 +152,9 @@ const FILE_SEARCH_TIMEOUT_MS = 4_000;
 const FILE_SEARCH_DEFAULT_LIMIT = 20;
 const FILE_SEARCH_DEFER_DIRS = ["node_modules", ".next", "dist", "target", ".venv", "__pycache__"];
 const ENV_UPLOAD_CHUNK_BYTES = 512 * 1024;
+const SHARED_FILE_STREAM_CHUNK_BYTES = 512 * 1024;
+const SHARED_FILE_OPEN_TIMEOUT_MS = 30_000;
+const SHARED_FILE_CHUNK_TIMEOUT_MS = 30_000;
 const ENV_UPLOAD_TIMEOUT_MS = 5 * 60_000;
 const ENV_UPLOAD_MAX_FILENAME_BYTES = 255;
 const ENV_UPLOAD_MAX_DEDUP_ATTEMPTS = 1_000;
@@ -1433,6 +1444,163 @@ export class Session extends DurableObject<Env> {
       }
       return null;
     }, BACKGROUND_CONTEXT);
+  }
+
+  async getSharedEnvFile(
+    projectId: string,
+    grantId: string,
+    hash: string,
+    token: string,
+    filename: string,
+    headOnly = false,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly mimeType: string;
+        readonly filename: string;
+        readonly size: number;
+        readonly body: ReadableStream<Uint8Array> | null;
+      }
+    | {
+        readonly ok: false;
+        readonly status: 404 | 503 | 504;
+      }
+  > {
+    if (
+      this.#projectId === undefined ||
+      this.#projectId !== projectId ||
+      hash.length !== SHARE_HASH_HEX_LENGTH ||
+      token.length !== 32 ||
+      !isValidShareFilename(filename)
+    ) {
+      return { ok: false, status: 404 };
+    }
+
+    const expected = await signSharedFileToken(this.#mediaKey, grantId, hash, filename);
+    if (!timingSafeEqualHex(token, expected)) {
+      return { ok: false, status: 404 };
+    }
+
+    const openContext = withAbortSignal(
+      AbortSignal.timeout(SHARED_FILE_OPEN_TIMEOUT_MS),
+      BACKGROUND_CONTEXT,
+    );
+    let resolved;
+    try {
+      resolved = await this.#envManager.resolveDetailedEnvByGrant(grantId, undefined, openContext);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.includes("已撤销")) {
+        return { ok: false, status: 404 };
+      }
+      if (message.includes("超时")) {
+        return { ok: false, status: 504 };
+      }
+      return { ok: false, status: 503 };
+    }
+
+    const isWindows =
+      resolved.remoteInfo.os === "windows" || resolved.remoteInfo.separator === "\\";
+    const pathApi = isWindows ? win32 : posix;
+    const sharePath = pathApi.join(
+      resolved.remoteInfo.home,
+      ...SHARE_DIR_SEGMENTS,
+      buildSharedFileStoredName(hash, filename),
+    );
+
+    const opened = await resolved.env.openBinaryReader(sharePath, { noFollow: true }, openContext);
+    if (!opened.ok) {
+      if (
+        opened.error.code === "not_found" ||
+        opened.error.code === "invalid" ||
+        opened.error.code === "is_directory" ||
+        opened.error.code === "not_directory"
+      ) {
+        return { ok: false, status: 404 };
+      }
+      return { ok: false, status: 503 };
+    }
+
+    const reader = opened.value;
+    let fileSize: number;
+    try {
+      const infoRes = await reader.info(openContext);
+      if (!infoRes.ok || infoRes.value.kind !== "file") {
+        await reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
+        return { ok: false, status: 404 };
+      }
+      fileSize = infoRes.value.size;
+    } catch {
+      await reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
+      return { ok: false, status: 503 };
+    }
+
+    const mimeType = mimeTypeForFilename(filename);
+    if (headOnly) {
+      await reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
+      return {
+        ok: true,
+        mimeType,
+        filename,
+        size: fileSize,
+        body: null,
+      };
+    }
+
+    let offset = 0;
+    let closed = false;
+    const closeReader = async () => {
+      if (closed) return;
+      closed = true;
+      await reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
+    };
+
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (offset >= fileSize) {
+          await closeReader();
+          controller.close();
+          return;
+        }
+        try {
+          const chunkContext = withAbortSignal(
+            AbortSignal.timeout(SHARED_FILE_CHUNK_TIMEOUT_MS),
+            BACKGROUND_CONTEXT,
+          );
+          const read = await reader.read(offset, SHARED_FILE_STREAM_CHUNK_BYTES, chunkContext);
+          if (!read.ok) {
+            await closeReader();
+            controller.error(new Error(read.error.message || "Failed to read shared file."));
+            return;
+          }
+          if (read.value.byteLength === 0) {
+            await closeReader();
+            controller.close();
+            return;
+          }
+          offset += read.value.byteLength;
+          controller.enqueue(read.value);
+          if (offset >= fileSize) {
+            await closeReader();
+            controller.close();
+          }
+        } catch (error) {
+          await closeReader();
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        await closeReader();
+      },
+    });
+
+    return {
+      ok: true,
+      mimeType,
+      filename,
+      size: fileSize,
+      body,
+    };
   }
 
   async uploadEnvFile(

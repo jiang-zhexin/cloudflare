@@ -8,11 +8,11 @@ import type {
 } from "@earendil-works/pi-durable";
 import { env } from "cloudflare:workers";
 
-import type { MediaImageRef } from "../shared/protocol.ts";
+import { BUILTIN_SANDBOX_ENV_ID, type MediaImageRef } from "../shared/protocol.ts";
 
-export const MEDIA_ENTRY_KIND = "app.media";
-/** Keeps a single app.media entry safely below Durable Object SQLite's 8 MB row limit (~3.75 MiB raw binary). */
-export const MAX_SAVED_MEDIA_BASE64_CHARACTERS = 5_000_000;
+export const SHARE_HASH_HEX_LENGTH = 16;
+export const SHARE_SANDBOX_ENV_SLUG = "sandbox";
+export const SHARE_DIR_SEGMENTS = [".pi", "share"] as const;
 
 export const INLINE_SAFE_IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -20,13 +20,6 @@ export const INLINE_SAFE_IMAGE_MIME_TYPES = new Set([
   "image/gif",
   "image/webp",
 ]);
-
-export interface SavedMediaEntryData {
-  readonly mimeType: string;
-  readonly data: string;
-  readonly filename?: string;
-  readonly bytes?: number;
-}
 
 export interface ExtractedImageBinary {
   readonly mimeType: string;
@@ -85,8 +78,64 @@ const MIME_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
 };
 
 const SAFE_EXTENSION_RE = /^[a-z0-9]{1,10}$/;
+const UUID_LOWERCASE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+/** Reserve room for `<16-char hash>-` prefix within the 255-byte NAME_MAX filesystem limit. */
+const MAX_SHARE_FILENAME_BYTES = 255 - (SHARE_HASH_HEX_LENGTH + 1);
 
-function bytesToHex(bytes: Uint8Array, byteLength = bytes.length): string {
+const EXTENSION_MIME_TYPES: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  pdf: "application/pdf",
+  json: "application/json",
+  jsonl: "application/x-ndjson",
+  zip: "application/zip",
+  gz: "application/gzip",
+  tar: "application/x-tar",
+  "7z": "application/x-7z-compressed",
+  rar: "application/vnd.rar",
+  xml: "application/xml",
+  wasm: "application/wasm",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  epub: "application/epub+zip",
+  txt: "text/plain; charset=utf-8",
+  log: "text/plain; charset=utf-8",
+  md: "text/markdown; charset=utf-8",
+  markdown: "text/markdown; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+  tsv: "text/tab-separated-values; charset=utf-8",
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  ts: "text/plain; charset=utf-8",
+  yaml: "text/yaml; charset=utf-8",
+  yml: "text/yaml; charset=utf-8",
+  toml: "text/plain; charset=utf-8",
+  sql: "text/plain; charset=utf-8",
+  typ: "text/plain; charset=utf-8",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  weba: "audio/webm",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+};
+
+export function bytesToHex(bytes: Uint8Array, byteLength = bytes.length): string {
   const limit = Math.min(byteLength, bytes.length);
   let out = "";
   for (let i = 0; i < limit; i++) {
@@ -94,6 +143,128 @@ function bytesToHex(bytes: Uint8Array, byteLength = bytes.length): string {
     out += HEX[byte >> 4]! + HEX[byte & 0x0f]!;
   }
   return out;
+}
+
+function utf8ByteLength(value: string): number {
+  return TEXT_ENCODER.encode(value).byteLength;
+}
+
+function clampUtf8(value: string, maxBytes: number): string {
+  if (maxBytes <= 0 || value.length === 0) return "";
+  if (utf8ByteLength(value) <= maxBytes) return value;
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function getLowercaseExtension(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  if (dot <= 0 || dot >= filename.length - 1) return "";
+  return filename.slice(dot + 1).toLowerCase();
+}
+
+export function mimeTypeForFilename(filename: string): string {
+  return EXTENSION_MIME_TYPES[getLowercaseExtension(filename)] ?? "application/octet-stream";
+}
+
+export function envSlugForGrantId(grantId: string): string {
+  return grantId === BUILTIN_SANDBOX_ENV_ID ? SHARE_SANDBOX_ENV_SLUG : grantId;
+}
+
+export function grantIdForEnvSlug(slug: string): string | null {
+  if (slug === SHARE_SANDBOX_ENV_SLUG) return BUILTIN_SANDBOX_ENV_ID;
+  if (UUID_LOWERCASE_RE.test(slug)) return slug;
+  return null;
+}
+
+export function sanitizeShareFilename(raw: string | undefined): string | undefined {
+  const cleaned = sanitizeMediaFilename(raw);
+  if (cleaned === undefined) return undefined;
+  let safe = cleaned.replace(/[<>:"|?*]/g, "_").replace(/[. ]+$/, "");
+  if (safe.length === 0 || safe === "." || safe === "..") return undefined;
+
+  const dot = safe.lastIndexOf(".");
+  const rawStem = dot > 0 ? safe.slice(0, dot) : safe;
+  const rawExt = dot > 0 ? safe.slice(dot) : "";
+  const stem = WINDOWS_RESERVED_FILENAME_RE.test(rawStem) ? `_${rawStem}` : rawStem;
+  safe = `${stem}${rawExt}`;
+
+  if (utf8ByteLength(safe) > MAX_SHARE_FILENAME_BYTES) {
+    const extBytes = utf8ByteLength(rawExt);
+    if (extBytes > 0 && extBytes < MAX_SHARE_FILENAME_BYTES - 1) {
+      const clampedStem = clampUtf8(stem, MAX_SHARE_FILENAME_BYTES - extBytes);
+      safe = `${clampedStem || "file"}${rawExt}`;
+    } else {
+      safe = clampUtf8(safe, MAX_SHARE_FILENAME_BYTES);
+    }
+  }
+  return safe.length > 0 && isValidShareFilename(safe) ? safe : undefined;
+}
+
+export function isValidShareFilename(name: string): boolean {
+  if (name.length === 0 || name === "." || name === "..") return false;
+  if (utf8ByteLength(name) > MAX_SHARE_FILENAME_BYTES) return false;
+  if (name.startsWith(".") || name.endsWith(".") || name.endsWith(" ")) return false;
+  for (const ch of name) {
+    const code = ch.charCodeAt(0);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      ch === "/" ||
+      ch === "\\" ||
+      ch === '"' ||
+      ch === "'" ||
+      ch === ";" ||
+      ch === "<" ||
+      ch === ">" ||
+      ch === ":" ||
+      ch === "|" ||
+      ch === "?" ||
+      ch === "*"
+    ) {
+      return false;
+    }
+  }
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  if (WINDOWS_RESERVED_FILENAME_RE.test(stem)) return false;
+  return true;
+}
+
+export function buildSharedFileStoredName(hash: string, filename: string): string {
+  return `${hash}-${filename}`;
+}
+
+export function signSharedFileToken(
+  key: CryptoKey,
+  grantId: string,
+  hash: string,
+  filename: string,
+): Promise<string> {
+  return signMediaToken(key, `f:${grantId}:${hash}:${filename}`);
+}
+
+export async function buildSharedFileUrl(options: {
+  readonly projectId: string;
+  readonly grantId: string;
+  readonly hash: string;
+  readonly filename: string;
+  readonly mediaKey: CryptoKey;
+}): Promise<string> {
+  const token = await signSharedFileToken(
+    options.mediaKey,
+    options.grantId,
+    options.hash,
+    options.filename,
+  );
+  const envSlug = envSlugForGrantId(options.grantId);
+  return `${env.PI_ORIGIN}/media/${encodeURIComponent(options.projectId)}/f/${encodeURIComponent(envSlug)}/${options.hash}/${token}/${encodeURIComponent(options.filename)}`;
 }
 
 export function sanitizeMediaFilename(raw: string | undefined): string | undefined {
@@ -141,20 +312,6 @@ export async function buildEntryMediaUrl(options: {
   return `${env.PI_ORIGIN}/media/${encodeURIComponent(options.projectId)}/e/${options.entryId}/${options.index}/${token}.${ext}`;
 }
 
-export function encodeBytesToBase64(bytes: Uint8Array): string {
-  const CHUNK_SIZE = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
-export function encodeUtf8ToBase64(text: string): string {
-  return encodeBytesToBase64(TEXT_ENCODER.encode(text));
-}
-
 export async function importMediaSecretKey(hexSecret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     "raw",
@@ -196,15 +353,6 @@ function isRawImageBlock(value: unknown): value is RawImageBlock {
     isRecord(value) &&
     value.type === "image" &&
     typeof value.mimeType === "string" &&
-    typeof value.data === "string"
-  );
-}
-
-function isSavedMediaEntryData(value: unknown): value is SavedMediaEntryData {
-  return (
-    isRecord(value) &&
-    typeof value.mimeType === "string" &&
-    value.mimeType.length > 0 &&
     typeof value.data === "string"
   );
 }
@@ -279,21 +427,6 @@ export async function projectEntryRecord(
   entry: EntryRecord,
   mediaKey: CryptoKey,
 ): Promise<EntryRecord> {
-  if (entry.kind === MEDIA_ENTRY_KIND) {
-    const mediaData = entry.data;
-    if (isSavedMediaEntryData(mediaData) && mediaData.data.length > 0) {
-      return {
-        ...entry,
-        data: {
-          mimeType: mediaData.mimeType,
-          data: "",
-          ...(mediaData.filename === undefined ? {} : { filename: mediaData.filename }),
-          ...(mediaData.bytes === undefined ? {} : { bytes: mediaData.bytes }),
-        },
-      };
-    }
-  }
-
   const model = entry.model;
   if (!Array.isArray(model) || model.length === 0) return entry;
 
@@ -698,27 +831,9 @@ export async function projectOps(
 }
 
 /**
- * Lists all media blocks (inline images in model messages or saved app.media payloads) inside an EntryRecord.
+ * Lists all inline image blocks inside an EntryRecord.
  */
 export function listEntryMediaBlocks(entry: EntryRecord): readonly EntryMediaBlock[] {
-  if (entry.kind === MEDIA_ENTRY_KIND && isSavedMediaEntryData(entry.data)) {
-    if (entry.data.data.length === 0) return [];
-    const filename = sanitizeMediaFilename(entry.data.filename);
-    const bytes =
-      typeof entry.data.bytes === "number" && Number.isFinite(entry.data.bytes)
-        ? entry.data.bytes
-        : estimateBase64ByteLength(entry.data.data);
-    return [
-      {
-        index: 0,
-        mimeType: entry.data.mimeType,
-        data: entry.data.data,
-        ...(filename === undefined ? {} : { filename }),
-        bytes,
-      },
-    ];
-  }
-
   const model = entry.model;
   if (!Array.isArray(model)) return [];
 
@@ -742,27 +857,13 @@ export function listEntryMediaBlocks(entry: EntryRecord): readonly EntryMediaBlo
 }
 
 /**
- * Extracts raw binary bytes for the Nth media block inside an EntryRecord (either an inline model image or an app.media entry).
+ * Extracts raw binary bytes for the Nth inline image block inside an EntryRecord.
  */
 export function extractEntryImage(
   entry: EntryRecord,
   targetIndex: number,
 ): ExtractedImageBinary | null {
   if (!Number.isSafeInteger(targetIndex) || targetIndex < 0) return null;
-
-  if (entry.kind === MEDIA_ENTRY_KIND) {
-    if (targetIndex !== 0 || !isSavedMediaEntryData(entry.data) || entry.data.data.length === 0) {
-      return null;
-    }
-    const bytes = decodeBase64ToBytes(entry.data.data);
-    if (bytes === null) return null;
-    const filename = sanitizeMediaFilename(entry.data.filename);
-    return {
-      mimeType: entry.data.mimeType,
-      bytes,
-      ...(filename === undefined ? {} : { filename }),
-    };
-  }
 
   const model = entry.model;
   if (!Array.isArray(model)) return null;

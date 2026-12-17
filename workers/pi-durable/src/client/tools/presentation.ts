@@ -161,21 +161,14 @@ const readConversation: Renderer = (args) => {
   };
 };
 
-const saveToUrl: Renderer = ({ data, mimeType, filename, encoding, ...extra }) => {
-  if (typeof data !== "string") return;
+const shareFile: Renderer = ({ path, filename, ...extra }) => {
+  if (typeof path !== "string") return;
   const label = typeof filename === "string" && filename.length > 0 ? filename : undefined;
-  const mime = typeof mimeType === "string" && mimeType.length > 0 ? mimeType : undefined;
-  const sanitized: Args = {
-    ...(mime === undefined ? {} : { mimeType: mime }),
-    ...(label === undefined ? {} : { filename: label }),
-    ...(encoding === undefined ? {} : { encoding }),
-    data: data.length > 200 ? `<${data.length} chars>` : data,
-    ...extra,
-  };
   return {
-    summary: label ?? mime ?? "保存文件",
-    meta: `${data.length} chars`,
-    inputs: () => [json("参数", sanitized)],
+    summary: path,
+    ...(label === undefined ? {} : { meta: label }),
+    extra,
+    inputs: () => [],
   };
 };
 
@@ -190,7 +183,7 @@ const renderers = new Map<string, Renderer>([
   ["fetch", fetchRequest],
   ["codemode", script("code", "javascript")],
   ["read_conversation", readConversation],
-  ["save_to_url", saveToUrl],
+  ["share_file", shareFile],
 ]);
 
 export function presentTool({ name, args }: ToolCallView): Presentation {
