@@ -53,6 +53,7 @@ workers/
 
 ### 4. 数据库与 Reylo 规范
 
+- Session DO 的数据管理全权交给 Harness，不手动读写 this.ctx.storage。
 - 使用 Cloudflare D1 + **Reylo** 管理 Schema、迁移与强类型查询：
   - Schema 定义：`reylo/schema.sql`
   - 迁移目录：`reylo/migrations/`
