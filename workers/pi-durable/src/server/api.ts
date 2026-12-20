@@ -86,7 +86,11 @@ import {
   startDeviceOAuthFlow,
 } from "./device-oauth.ts";
 import { generateEnrollmentCode, sha256Hex } from "./env-crypto.ts";
-import type { EnvHostLiveStatus } from "./env-relay.ts";
+import {
+  INTERNAL_ENV_CHANNEL_ID_HEADER,
+  INTERNAL_ENV_HOST_ID_HEADER,
+  type EnvHostLiveStatus,
+} from "./env-relay.ts";
 import {
   buildCimdDocument,
   buildMcpOAuthClientOptions,
@@ -2252,6 +2256,8 @@ const api = baseApp
     }
 
     const headers = new Headers(c.req.raw.headers);
+    headers.delete(INTERNAL_ENV_CHANNEL_ID_HEADER);
+    headers.delete(INTERNAL_ENV_HOST_ID_HEADER);
     headers.set(INTERNAL_PROJECT_ID_HEADER, projectId);
     headers.set(INTERNAL_USER_ID_HEADER, user.id);
     headers.set(INTERNAL_USER_NAME_HEADER, user.name || user.email);

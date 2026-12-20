@@ -3,12 +3,12 @@ import { DurableObject } from "cloudflare:workers";
 export const ENV_HOST_SUBPROTOCOL = "pi-server.host.v5";
 export const ENV_CHANNEL_SUBPROTOCOL = "pi-server.channel.v1";
 
-export const INTERNAL_ENV_RELAY_ROLE_HEADER = "x-pi-env-relay-role";
 export const INTERNAL_ENV_CHANNEL_ID_HEADER = "x-pi-env-channel-id";
+export const INTERNAL_ENV_HOST_ID_HEADER = "x-pi-env-host-id";
 
 const HOST_SOCKET_TAG = "host";
 const PROTOCOL_VERSION = 2;
-const CHANNEL_OPEN_TIMEOUT_MS = 20_000;
+const PENDING_ROUTE_TTL_MS = 25_000;
 
 const PING_REQUEST = JSON.stringify({ type: "ping", version: PROTOCOL_VERSION });
 const PONG_RESPONSE = JSON.stringify({ version: PROTOCOL_VERSION, type: "pong" });
@@ -24,32 +24,12 @@ interface HostSocketAttachment {
   readonly name?: string;
 }
 
-function safeCloseWebSocket(socket: WebSocket, code?: number, reason = ""): void {
-  const truncatedReason = reason.slice(0, 120);
-  try {
-    if (
-      code !== undefined &&
-      code !== 1005 &&
-      code !== 1006 &&
-      code !== 1015 &&
-      (code === 1000 || (code >= 3000 && code <= 4999))
-    ) {
-      socket.close(code, truncatedReason);
-    } else if (code === 1001 || code === 1008 || code === 1011 || code === 1012) {
-      socket.close(code, truncatedReason);
-    } else {
-      socket.close();
-    }
-  } catch {
-    try {
-      socket.close();
-    } catch {
-      // Socket may already be closed.
-    }
-  }
+interface PendingChannelRoute {
+  readonly projectId: string;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
 
-function formatHostRejectMessage(code?: number): string {
+export function formatHostRejectMessage(code?: number): string {
   return code === 1008
     ? "远端执行机器拒绝了连接（权限或策略校验未通过）。"
     : `远端执行机器关闭了通道连接${code === undefined ? "" : ` (${code})`}。`;
@@ -83,8 +63,7 @@ function hasSubprotocol(request: Request, target: string): boolean {
 }
 
 export class EnvRelay extends DurableObject<Env> {
-  readonly #pendingChannels = new Map<string, PromiseWithResolvers<WebSocket>>();
-  readonly #activeBridges = new Set<(code: number, reason: string) => void>();
+  readonly #pendingRoutes = new Map<string, PendingChannelRoute>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -114,18 +93,6 @@ export class EnvRelay extends DurableObject<Env> {
         { status: 426, headers: { Upgrade: "websocket" } },
       );
     }
-
-    const role = request.headers.get(INTERNAL_ENV_RELAY_ROLE_HEADER);
-    if (role === "host-channel") {
-      return this.#handleHostChannel(request);
-    }
-    if (role === "host-control" || role === null) {
-      return this.#handleHostControl(request);
-    }
-    return Response.json({ error: "Invalid relay role" }, { status: 400 });
-  }
-
-  #handleHostControl(request: Request): Response {
     if (!hasSubprotocol(request, ENV_HOST_SUBPROTOCOL)) {
       return Response.json(
         { error: `Missing required WebSocket subprotocol: ${ENV_HOST_SUBPROTOCOL}` },
@@ -171,27 +138,24 @@ export class EnvRelay extends DurableObject<Env> {
     });
   }
 
-  /** The external agent connects back over WebSocket; the session only sees stdio. */
-  async openChannel(principalId: string, token: string, stdin: ReadableStream<Uint8Array>) {
-    if (!principalId.trim() || !/^[a-f0-9]{32}$/.test(token))
+  /** Signal the connected host agent to open a reverse channel directly to the requesting Session. */
+  requestChannelOpen(principalId: string, projectId: string, connectionId: string): void {
+    if (!principalId.trim() || !projectId.trim() || !connectionId.trim()) {
       throw new Error("Invalid pi-env channel");
+    }
     const host = this.#getActiveHostSocket();
-    if (!host) throw new Error("执行机器当前离线，请确认远端 pi-env agent 正在运行。");
+    if (!host) {
+      throw new Error("执行机器当前离线，请确认远端 pi-env agent 正在运行。");
+    }
 
-    const connectionId = crypto.randomUUID();
-    const reader = stdin.getReader();
-    const pending = Promise.withResolvers<WebSocket>();
-    this.#pendingChannels.set(connectionId, pending);
+    const existing = this.#pendingRoutes.get(connectionId);
+    if (existing !== undefined) {
+      clearTimeout(existing.timer);
+    }
     const timer = setTimeout(() => {
-      pending.reject(new Error("连接远端执行机器超时，请检查机器是否在线。"));
-    }, CHANNEL_OPEN_TIMEOUT_MS);
-
-    // Pull immediately: a transferred stream won't report EOF until read.
-    // Keep the first chunk in case it arrives before the reverse connection.
-    const first = reader.read();
-    void first.then(({ done }) => {
-      if (done) pending.reject(new Error("连接远端执行机器已取消。"));
-    }, pending.reject);
+      this.#pendingRoutes.delete(connectionId);
+    }, PENDING_ROUTE_TTL_MS);
+    this.#pendingRoutes.set(connectionId, { projectId, timer });
 
     try {
       host.send(
@@ -204,70 +168,19 @@ export class EnvRelay extends DurableObject<Env> {
         }),
       );
     } catch {
-      pending.reject(new Error("向执行机器发送建连指令失败，请稍后重试。"));
+      this.#takePendingRoute(connectionId);
+      throw new Error("向执行机器发送建连指令失败，请稍后重试。");
     }
-
-    let socket: WebSocket;
-    try {
-      socket = await pending.promise;
-    } catch (error) {
-      void reader.cancel().catch(() => undefined);
-      throw error;
-    } finally {
-      this.#pendingChannels.delete(connectionId);
-      clearTimeout(timer);
-    }
-
-    const output = new IdentityTransformStream();
-    const writer = output.writable.getWriter();
-    const close = (code = 1000, reason = "") => {
-      if (!this.#activeBridges.delete(close)) return;
-      safeCloseWebSocket(socket, code, reason);
-      void reader.cancel().catch(() => undefined);
-      void writer.close().catch(() => undefined);
-    };
-    this.#activeBridges.add(close);
-    const fail = () => close(1011, "Channel relay error");
-    socket.binaryType = "arraybuffer";
-    socket.addEventListener("message", ({ data }) => {
-      if (!(data instanceof ArrayBuffer)) return fail();
-      void writer.write(data).catch(fail);
-    });
-    socket.addEventListener("close", ({ code, reason }) => close(code, reason));
-    socket.addEventListener("error", fail);
-    socket.accept();
-
-    const forward = async () => {
-      socket.send(JSON.stringify({ type: "pi-env", token }));
-      for (let chunk = await first; !chunk.done; chunk = await reader.read()) {
-        socket.send(chunk.value);
-      }
-    };
-    this.ctx.waitUntil(forward().then(() => close(), fail));
-    return { stdout: output.readable, stderr: null };
   }
 
-  #handleHostChannel(request: Request): Response {
-    const connectionId = request.headers.get(INTERNAL_ENV_CHANNEL_ID_HEADER)?.trim();
-    if (!connectionId) {
-      return Response.json({ error: "Missing connection_id" }, { status: 400 });
-    }
+  /** One-time consume-on-read route lookup used by env-gateway to hand off the channel to Session. */
+  claimChannel(connectionId: string): { readonly projectId: string } | null {
+    const pending = this.#takePendingRoute(connectionId);
+    return pending === null ? null : { projectId: pending.projectId };
+  }
 
-    const pending = this.#pendingChannels.get(connectionId);
-    if (pending === undefined) {
-      return Response.json({ error: "Unknown or expired channel" }, { status: 404 });
-    }
-    this.#pendingChannels.delete(connectionId);
-    const { 0: hostClient, 1: hostServer } = new WebSocketPair();
-    pending.resolve(hostServer);
-
-    return new Response(null, {
-      status: 101,
-      webSocket: hostClient,
-      headers: {
-        "Sec-WebSocket-Protocol": ENV_CHANNEL_SUBPROTOCOL,
-      },
-    });
+  cancelChannelOpen(connectionId: string): void {
+    this.#takePendingRoute(connectionId);
   }
 
   getStatus(): EnvHostLiveStatus {
@@ -284,8 +197,7 @@ export class EnvRelay extends DurableObject<Env> {
   }
 
   disconnect(reason = "Host revoked"): void {
-    this.#rejectPending(1008);
-    for (const close of this.#activeBridges) close(1008, reason);
+    this.#rejectAllPending(1008);
     for (const socket of this.ctx.getWebSockets(HOST_SOCKET_TAG)) {
       try {
         socket.close(1008, reason);
@@ -318,8 +230,11 @@ export class EnvRelay extends DurableObject<Env> {
 
     if (type === "connection_close" && typeof record.connection_id === "string") {
       const connectionId = record.connection_id;
-      const code = typeof record.code === "number" ? record.code : undefined;
-      this.#pendingChannels.get(connectionId)?.reject(new Error(formatHostRejectMessage(code)));
+      const code = typeof record.code === "number" ? record.code : null;
+      const pending = this.#takePendingRoute(connectionId);
+      if (pending !== null) {
+        this.ctx.waitUntil(this.#notifyRejected(pending.projectId, connectionId, code));
+      }
     }
   }
 
@@ -343,19 +258,41 @@ export class EnvRelay extends DurableObject<Env> {
     this.#rejectAllPendingIfOffline(socket);
   }
 
+  #takePendingRoute(connectionId: string): PendingChannelRoute | null {
+    const pending = this.#pendingRoutes.get(connectionId);
+    if (pending === undefined) return null;
+    this.#pendingRoutes.delete(connectionId);
+    clearTimeout(pending.timer);
+    return pending;
+  }
+
   #rejectAllPendingIfOffline(closedSocket: WebSocket): void {
     const remaining = this.ctx
       .getWebSockets(HOST_SOCKET_TAG)
       .filter((ws) => ws !== closedSocket && ws.readyState === WebSocket.OPEN);
     if (remaining.length > 0) return;
 
-    this.#rejectPending(1006);
+    this.#rejectAllPending(1006);
   }
 
-  #rejectPending(code: number): void {
-    for (const pending of this.#pendingChannels.values()) {
-      pending.reject(new Error(formatHostRejectMessage(code)));
+  #rejectAllPending(code: number): void {
+    if (this.#pendingRoutes.size === 0) return;
+    const notifications: Promise<void>[] = [];
+    for (const [connectionId, pending] of this.#pendingRoutes) {
+      clearTimeout(pending.timer);
+      notifications.push(this.#notifyRejected(pending.projectId, connectionId, code));
     }
-    this.#pendingChannels.clear();
+    this.#pendingRoutes.clear();
+    this.ctx.waitUntil(Promise.allSettled(notifications));
+  }
+
+  async #notifyRejected(
+    projectId: string,
+    connectionId: string,
+    code: number | null,
+  ): Promise<void> {
+    await this.env.SESSIONS.getByName(projectId)
+      .rejectEnvChannel(connectionId, code)
+      .catch(() => undefined);
   }
 }

@@ -96,6 +96,7 @@ import {
   type createProjectPowerShellToolExtension,
 } from "./env-client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env-crypto.ts";
+import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env-relay.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import {
   buildSharedFileStoredName,
@@ -1073,6 +1074,10 @@ export class Session extends DurableObject<Env> {
     await this.#syncMcpExtensions(true);
   }
 
+  rejectEnvChannel(connectionId: string, code: number | null): void {
+    this.#envManager.rejectPendingChannel(connectionId, code);
+  }
+
   async syncEnvGrants(projectId: string, closedHostIds?: readonly string[]): Promise<void> {
     await this.#ensureProjectId(projectId);
     if (closedHostIds !== undefined) {
@@ -1831,6 +1836,10 @@ export class Session extends DurableObject<Env> {
     }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
+    }
+
+    if (request.headers.has(INTERNAL_ENV_CHANNEL_ID_HEADER)) {
+      return this.#envManager.acceptHostChannel(request);
     }
 
     const projectId = request.headers.get(INTERNAL_PROJECT_ID_HEADER);

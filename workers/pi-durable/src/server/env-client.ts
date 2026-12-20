@@ -22,6 +22,12 @@ import {
 } from "../shared/protocol.ts";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import updateEnvHostInfo from "../sql/update_env_host_info.sql";
+import {
+  ENV_CHANNEL_SUBPROTOCOL,
+  formatHostRejectMessage,
+  INTERNAL_ENV_CHANNEL_ID_HEADER,
+  INTERNAL_ENV_HOST_ID_HEADER,
+} from "./env-relay.ts";
 
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
 
@@ -55,10 +61,36 @@ export function createBuiltinSandboxSummary(): ProjectEnvGrantSummary {
   };
 }
 
-const CHANNEL_OPEN_TIMEOUT_MS = 25_000;
+const SANDBOX_OPEN_TIMEOUT_MS = 25_000;
+const REMOTE_OPEN_TIMEOUT_MS = 20_000;
 const SANDBOX_IDLE_TIMEOUT_MS = 10_000;
 const REMOTE_IDLE_TIMEOUT_MS = 30_000;
 const HOST_INFO_PROBE_TIMEOUT_MS = 5_000;
+
+function safeCloseWebSocket(socket: WebSocket, code?: number, reason = ""): void {
+  const truncatedReason = reason.slice(0, 120);
+  try {
+    if (
+      code !== undefined &&
+      code !== 1005 &&
+      code !== 1006 &&
+      code !== 1015 &&
+      (code === 1000 || (code >= 3000 && code <= 4999))
+    ) {
+      socket.close(code, truncatedReason);
+    } else if (code === 1001 || code === 1008 || code === 1011 || code === 1012) {
+      socket.close(code, truncatedReason);
+    } else {
+      socket.close();
+    }
+  } catch {
+    try {
+      socket.close();
+    } catch {
+      // Socket may already be closed.
+    }
+  }
+}
 
 export type ConversationEnvState = {
   grantId?: string;
@@ -177,10 +209,16 @@ function wrapEnvWithActivityTracking(
   });
 }
 
+interface PendingHostChannel {
+  readonly hostId: string;
+  readonly deferred: PromiseWithResolvers<WebSocket>;
+}
+
 export class ProjectEnvManager {
   readonly #env: Env;
   readonly #getProjectId: () => string | undefined;
   readonly #pool = new Map<string, HostConnectionPoolEntry>();
+  readonly #pendingChannels = new Map<string, PendingHostChannel>();
   readonly #resolvedMeta = new WeakMap<ExecutionEnv, ResolvedConversationEnv>();
 
   constructor(env: Env, getProjectId: () => string | undefined) {
@@ -359,7 +397,44 @@ export class ProjectEnvManager {
     }
   }
 
+  acceptHostChannel(request: Request): Response {
+    const hostId = request.headers.get(INTERNAL_ENV_HOST_ID_HEADER)?.trim();
+    const connectionId = request.headers.get(INTERNAL_ENV_CHANNEL_ID_HEADER)?.trim();
+    if (!hostId || !connectionId) {
+      return Response.json({ error: "Missing host or connection_id" }, { status: 400 });
+    }
+
+    const pending = this.#pendingChannels.get(connectionId);
+    if (pending === undefined || pending.hostId !== hostId) {
+      return Response.json({ error: "Unknown or expired channel" }, { status: 404 });
+    }
+    this.#pendingChannels.delete(connectionId);
+
+    const { 0: hostClient, 1: hostServer } = new WebSocketPair();
+    pending.deferred.resolve(hostServer);
+
+    return new Response(null, {
+      status: 101,
+      webSocket: hostClient,
+      headers: {
+        "Sec-WebSocket-Protocol": ENV_CHANNEL_SUBPROTOCOL,
+      },
+    });
+  }
+
+  rejectPendingChannel(connectionId: string, code: number | null): void {
+    const pending = this.#pendingChannels.get(connectionId);
+    if (pending === undefined) return;
+    this.#pendingChannels.delete(connectionId);
+    pending.deferred.reject(new Error(formatHostRejectMessage(code ?? undefined)));
+  }
+
   closeHost(hostId: string): void {
+    for (const [connectionId, pending] of this.#pendingChannels) {
+      if (pending.hostId !== hostId) continue;
+      this.#pendingChannels.delete(connectionId);
+      pending.deferred.reject(new Error("执行环境连接已关闭。"));
+    }
     const entry = this.#pool.get(hostId);
     if (entry !== undefined) {
       this.#evictPoolEntry(entry);
@@ -367,6 +442,10 @@ export class ProjectEnvManager {
   }
 
   closeAll(): void {
+    for (const [connectionId, pending] of this.#pendingChannels) {
+      this.#pendingChannels.delete(connectionId);
+      pending.deferred.reject(new Error("执行环境连接已关闭。"));
+    }
     const entries = Array.from(this.#pool.values());
     for (const entry of entries) {
       this.#evictPoolEntry(entry);
@@ -458,7 +537,18 @@ export class ProjectEnvManager {
     if (!projectId) {
       throw new Error("项目未初始化，无法建立执行环境连接。");
     }
+    if (principalId === undefined) {
+      return this.#openSandboxTransport(projectId, token, events, signal);
+    }
+    return this.#openRemoteTransport(projectId, hostId, principalId, token, events, signal);
+  }
 
+  async #openSandboxTransport(
+    projectId: string,
+    token: string,
+    events: TransportEvents,
+    signal: AbortSignal,
+  ): Promise<Transport> {
     // Each side transfers its readable streams over RPC and keeps its writers.
     const input = new IdentityTransformStream();
     const writer = input.writable.getWriter();
@@ -466,19 +556,18 @@ export class ProjectEnvManager {
     const onAbort = () => cancelled.reject(new Error("执行环境连接已取消。"));
     const timer = setTimeout(() => {
       cancelled.reject(new Error("连接执行环境超时，请稍后重试。"));
-    }, CHANNEL_OPEN_TIMEOUT_MS);
+    }, SANDBOX_OPEN_TIMEOUT_MS);
 
     signal.addEventListener("abort", onAbort, { once: true });
     let channel;
     try {
       signal.throwIfAborted();
-      const opening =
-        principalId === undefined
-          ? this.#env.UNKERNEL_SANDBOX.getByName(projectId).openChannel(token, input.readable)
-          : this.#env.ENV_RELAYS.getByName(hostId).openChannel(principalId, token, input.readable);
+      const opening = this.#env.UNKERNEL_SANDBOX.getByName(projectId).openChannel(
+        token,
+        input.readable,
+      );
       channel = await Promise.race([opening, cancelled.promise]);
     } catch (error) {
-      // Closing the input also cancels a pending reverse connection in EnvRelay.
       void writer.close().catch(() => undefined);
       throw error;
     } finally {
@@ -493,11 +582,7 @@ export class ProjectEnvManager {
       events.end(reason);
     };
     const fail = (error: unknown) => {
-      if (
-        principalId === undefined &&
-        error instanceof Error &&
-        error.message.includes("disconnected")
-      ) {
+      if (error instanceof Error && error.message.includes("disconnected")) {
         finish(
           "Sandbox terminated unexpectedly, possibly due to out-of-memory (OOM). Do not retry this command. Use a less memory-intensive approach.",
         );
@@ -527,6 +612,123 @@ export class ProjectEnvManager {
       async close() {
         ended = true;
         await Promise.allSettled([writer.close(), drained]);
+      },
+    };
+  }
+
+  async #openRemoteTransport(
+    projectId: string,
+    hostId: string,
+    principalId: string,
+    token: string,
+    events: TransportEvents,
+    signal: AbortSignal,
+  ): Promise<Transport> {
+    if (!principalId.trim() || !/^[a-f0-9]{32}$/.test(token)) {
+      throw new Error("Invalid pi-env channel");
+    }
+    signal.throwIfAborted();
+
+    const connectionId = crypto.randomUUID();
+    const deferred = Promise.withResolvers<WebSocket>();
+    void deferred.promise.catch(() => undefined);
+    this.#pendingChannels.set(connectionId, { hostId, deferred });
+
+    const failPending = (error: Error) => {
+      if (!this.#pendingChannels.delete(connectionId)) return;
+      deferred.reject(error);
+    };
+    const onAbort = () => failPending(new Error("执行环境连接已取消。"));
+    const timer = setTimeout(() => {
+      failPending(new Error("连接远端执行机器超时，请检查机器是否在线。"));
+    }, REMOTE_OPEN_TIMEOUT_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    let socket: WebSocket;
+    let openRequested = false;
+    let cancelled = false;
+    const cancelRelayRoute = () => {
+      void this.#env.ENV_RELAYS.getByName(hostId)
+        .cancelChannelOpen(connectionId)
+        .catch(() => undefined);
+    };
+    try {
+      void this.#env.ENV_RELAYS.getByName(hostId)
+        .requestChannelOpen(principalId, projectId, connectionId)
+        .then(
+          () => {
+            openRequested = true;
+            if (cancelled) cancelRelayRoute();
+          },
+          (error: unknown) => {
+            failPending(
+              error instanceof Error
+                ? error
+                : new Error("向执行机器发送建连指令失败，请稍后重试。"),
+            );
+          },
+        );
+      socket = await deferred.promise;
+    } catch (error) {
+      cancelled = true;
+      this.#pendingChannels.delete(connectionId);
+      void deferred.promise.then(
+        (ws) => safeCloseWebSocket(ws, 1000, "Channel cancelled"),
+        () => undefined,
+      );
+      if (openRequested) cancelRelayRoute();
+      throw error;
+    } finally {
+      this.#pendingChannels.delete(connectionId);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    }
+
+    let ended = false;
+    const finish = (reason: string, code?: number) => {
+      if (ended) return;
+      ended = true;
+      safeCloseWebSocket(socket, code, reason);
+      events.end(reason);
+    };
+
+    socket.binaryType = "arraybuffer";
+    socket.addEventListener("message", ({ data }) => {
+      if (ended) return;
+      if (!(data instanceof ArrayBuffer)) {
+        finish("pi-env channel protocol error", 1011);
+        return;
+      }
+      events.data(new Uint8Array(data));
+    });
+    socket.addEventListener("close", ({ code, reason }) => {
+      finish(reason || `pi-env channel closed (${code})`);
+    });
+    socket.addEventListener("error", () => {
+      finish("pi-env channel error", 1011);
+    });
+    socket.accept();
+    try {
+      socket.send(JSON.stringify({ type: "pi-env", token }));
+    } catch (error) {
+      ended = true;
+      safeCloseWebSocket(socket, 1011, "Handshake send failed");
+      throw error;
+    }
+
+    return {
+      write(data) {
+        if (ended) return;
+        try {
+          socket.send(data);
+        } catch (error) {
+          finish(error instanceof Error ? error.message : "pi-env channel write failed", 1011);
+        }
+      },
+      async close() {
+        if (ended) return;
+        ended = true;
+        safeCloseWebSocket(socket, 1000, "Channel closed");
       },
     };
   }
