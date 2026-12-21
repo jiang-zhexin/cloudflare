@@ -10,15 +10,16 @@ import type {
   OAuthCredential,
 } from "@earendil-works/pi-ai";
 
+import { KeyedSerialQueue } from "@/server/serial.ts";
+
 import getProjectProviderCredential, {
   type Row as StoredCredentialRow,
-} from "../sql/get_project_provider_credential.sql";
-import getProjectProviderModelsCache from "../sql/get_project_provider_models_cache.sql";
-import getUserCredential from "../sql/get_user_credential.sql";
-import listProjectCredentials from "../sql/list_project_credentials.sql";
-import refreshUserCredentialOAuth from "../sql/refresh_user_credential_oauth.sql";
-import updateUserCredentialModelsCache from "../sql/update_user_credential_models_cache.sql";
-import { KeyedSerialQueue } from "./serial.ts";
+} from "../../sql/get_project_provider_credential.sql";
+import getProjectProviderModelsCache from "../../sql/get_project_provider_models_cache.sql";
+import getUserCredential from "../../sql/get_user_credential.sql";
+import listProjectCredentials from "../../sql/list_project_credentials.sql";
+import refreshUserCredentialOAuth from "../../sql/refresh_user_credential_oauth.sql";
+import updateUserCredentialModelsCache from "../../sql/update_user_credential_models_cache.sql";
 
 export function maskApiKey(apiKey: string): string {
   const trimmed = apiKey.trim();

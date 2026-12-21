@@ -5,7 +5,7 @@ import {
   type Usage,
 } from "@earendil-works/pi-ai";
 
-import { agyEndpoint, AGY_PROJECT_HEADER, AGY_USER_AGENT } from "./agy.ts";
+import { agyEndpoint, AGY_PROJECT_HEADER, AGY_USER_AGENT } from "./core.ts";
 
 type GeminiResponse = {
   responseId: string;

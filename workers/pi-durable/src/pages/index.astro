@@ -8,7 +8,7 @@ import SettingsIcon from "@/assets/icons/settings.svg";
 import "@/client/markdown/prose.css";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
-import { listProviderSummaries } from "@/server/providers.ts";
+import { listProviderSummaries } from "@/server/providers/registry.ts";
 
 const providers = listProviderSummaries();
 

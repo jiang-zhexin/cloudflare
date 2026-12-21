@@ -15,7 +15,9 @@ import {
 import type { BinaryReader, ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { arr, bool, int, lit, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 
-import type { ResolvedConversationEnv } from "./env-client.ts";
+import { withToolPrompt } from "@/server/agent/system-prompt.ts";
+import type { ResolvedConversationEnv } from "@/server/env/client.ts";
+
 import {
   buildEntryMediaUrl,
   buildSharedFileStoredName,
@@ -26,8 +28,7 @@ import {
   sanitizeShareFilename,
   SHARE_DIR_SEGMENTS,
   SHARE_HASH_HEX_LENGTH,
-} from "./media.ts";
-import { withToolPrompt } from "./system-prompt.ts";
+} from "./core.ts";
 
 export interface ConversationMediaContext {
   readonly projectId: string | undefined;

@@ -41,7 +41,8 @@ import {
   type ScheduleReportEntryData,
   type ScheduleReportLevel,
   type ScheduleTriggerEntryData,
-} from "../shared/protocol.ts";
+} from "@/shared/protocol.ts";
+
 import { withToolPrompt } from "./system-prompt.ts";
 
 export const SCHEDULE_TOOL_NAME = "schedule";

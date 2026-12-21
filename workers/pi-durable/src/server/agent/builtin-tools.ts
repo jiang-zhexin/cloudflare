@@ -14,7 +14,8 @@ import {
   type BuiltinToolConfig,
   type BuiltinToolExposure,
   type BuiltinToolId,
-} from "../shared/builtin-tools.ts";
+} from "@/shared/builtin-tools.ts";
+
 import { createScheduleTool, type createScheduleRuntimeExtension } from "./schedule.ts";
 import { withToolPrompt } from "./system-prompt.ts";
 

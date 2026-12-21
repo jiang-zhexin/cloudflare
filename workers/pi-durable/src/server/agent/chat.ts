@@ -19,25 +19,26 @@ import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit"
 import { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
 
 import {
-  BUILTIN_SANDBOX_DEFAULT_CWD,
-  BUILTIN_SANDBOX_ENV_ID,
-  normalizeScopedModelType,
-  type ScopedModelRef,
-} from "../shared/protocol.ts";
-import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
-import {
-  createConversationMediaExtension,
-  type ConversationMediaContext,
-} from "./conversation-media-tools.ts";
-import {
   ConversationEnvDoc,
   createProjectCodingToolsExtension,
   createProjectPowerShellToolExtension,
   isBuiltinSandboxEnvId,
   POWERSHELL_TOOL_EXTENSION_NAME,
   type ResolvedConversationEnv,
-} from "./env-client.ts";
-import { MCP_EXTENSION_PREFIX } from "./mcp.ts";
+} from "@/server/env/client.ts";
+import { MCP_EXTENSION_PREFIX } from "@/server/mcp.ts";
+import {
+  createConversationMediaExtension,
+  type ConversationMediaContext,
+} from "@/server/media/tools.ts";
+import {
+  BUILTIN_SANDBOX_DEFAULT_CWD,
+  BUILTIN_SANDBOX_ENV_ID,
+  normalizeScopedModelType,
+  type ScopedModelRef,
+} from "@/shared/protocol.ts";
+
+import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
 import { loadRemotePromptContext, type LockedEnvPromptContext } from "./remote-context.ts";
 import { createScheduleRuntimeExtension } from "./schedule.ts";
 import {

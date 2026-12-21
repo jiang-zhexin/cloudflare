@@ -7,7 +7,7 @@ import {
   INLINE_SAFE_IMAGE_MIME_TYPES,
   isValidShareFilename,
   sanitizeMediaFilename,
-} from "./media.ts";
+} from "./core.ts";
 
 const SIGNED_FILE_RE = /^([0-9a-f]{32})(?:\.[a-z0-9]{1,10})?$/;
 const SIGNED_IMAGE_FILE_RE = /^([0-9a-f]{32})\.(?:png|jpe?g|gif|webp)$/;

@@ -8,7 +8,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import { env } from "cloudflare:workers";
 
-import { BUILTIN_SANDBOX_ENV_ID, type MediaImageRef } from "../shared/protocol.ts";
+import { BUILTIN_SANDBOX_ENV_ID, type MediaImageRef } from "@/shared/protocol.ts";
 
 export const SHARE_HASH_HEX_LENGTH = 16;
 export const SHARE_SANDBOX_ENV_SLUG = "sandbox";

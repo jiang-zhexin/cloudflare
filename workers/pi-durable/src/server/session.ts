@@ -50,7 +50,7 @@ import {
   isBuiltinToolId,
   type BuiltinToolConfig,
   type BuiltinToolId,
-} from "../shared/builtin-tools.ts";
+} from "@/shared/builtin-tools.ts";
 import {
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
@@ -77,16 +77,25 @@ import {
   type ServerEvent,
   type ThinkingLevel,
   type UserBashEntryData,
-} from "../shared/protocol.ts";
+} from "@/shared/protocol.ts";
+
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
 import {
   buildProjectBuiltinExtensions,
   normalizeBuiltinToolOverrides,
   resolveAllBuiltinToolSettings,
-} from "./builtin-tools.ts";
-import { createChatHarnessOptions, type ProjectAgentSettings } from "./chat.ts";
-import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./credentials.ts";
+} from "./agent/builtin-tools.ts";
+import { createChatHarnessOptions, type ProjectAgentSettings } from "./agent/chat.ts";
+import type { LockedEnvPromptContext } from "./agent/remote-context.ts";
+import type { createScheduleRuntimeExtension } from "./agent/schedule.ts";
+import type { ConversationEnvContextStore } from "./agent/system-prompt.ts";
+import {
+  collectCascadeDeleteIds,
+  resolveTreeTopology,
+  summarizeEntriesToTreeNodes,
+  type ConversationMetaEntry,
+} from "./agent/tree.ts";
 import {
   ConversationEnvDoc,
   createBuiltinSandboxSummary,
@@ -94,9 +103,9 @@ import {
   POWERSHELL_TOOL_EXTENSION_NAME,
   ProjectEnvManager,
   type createProjectPowerShellToolExtension,
-} from "./env-client.ts";
-import { generateOpaqueToken, timingSafeEqualHex } from "./env-crypto.ts";
-import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env-relay.ts";
+} from "./env/client.ts";
+import { generateOpaqueToken, timingSafeEqualHex } from "./env/crypto.ts";
+import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env/relay.ts";
 import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
 import {
   buildSharedFileStoredName,
@@ -114,7 +123,8 @@ import {
   signInboxImageToken,
   signSharedFileToken,
   type ExtractedImageBinary,
-} from "./media.ts";
+} from "./media/core.ts";
+import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./providers/credentials.ts";
 import {
   createProjectModels,
   createRegisteredProvider,
@@ -122,17 +132,8 @@ import {
   isSupportedProviderId,
   serializeProviderCatalogEntry,
   type ProviderCatalogEntry,
-} from "./providers.ts";
-import type { LockedEnvPromptContext } from "./remote-context.ts";
-import type { createScheduleRuntimeExtension } from "./schedule.ts";
+} from "./providers/registry.ts";
 import { KeyedSerialQueue } from "./serial.ts";
-import type { ConversationEnvContextStore } from "./system-prompt.ts";
-import {
-  collectCascadeDeleteIds,
-  resolveTreeTopology,
-  summarizeEntriesToTreeNodes,
-  type ConversationMetaEntry,
-} from "./tree.ts";
 
 export const INTERNAL_PROJECT_ID_HEADER = "x-pi-project-id";
 export const INTERNAL_USER_ID_HEADER = "x-pi-user-id";

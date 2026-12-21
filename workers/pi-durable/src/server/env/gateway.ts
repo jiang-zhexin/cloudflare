@@ -1,24 +1,25 @@
 import { Hono } from "hono";
 
-import consumeEnvEnrollmentCode from "../sql/consume_env_enrollment_code.sql";
-import createUserEnvHost from "../sql/create_user_env_host.sql";
-import deleteExpiredEnvEnrollmentCodes from "../sql/delete_expired_env_enrollment_codes.sql";
-import getEnvEnrollmentCode from "../sql/get_env_enrollment_code.sql";
-import getEnvHostById from "../sql/get_env_host_by_id.sql";
-import getEnvHostByRefreshHash from "../sql/get_env_host_by_refresh_hash.sql";
-import rotateEnvHostTokens from "../sql/rotate_env_host_tokens.sql";
-import updateEnvHostConnected from "../sql/update_env_host_connected.sql";
-import { generateOpaqueToken, sha256Hex, timingSafeEqualHex } from "./env-crypto.ts";
-import {
-  ENV_CHANNEL_SUBPROTOCOL,
-  INTERNAL_ENV_CHANNEL_ID_HEADER,
-  INTERNAL_ENV_HOST_ID_HEADER,
-} from "./env-relay.ts";
 import {
   INTERNAL_PROJECT_ID_HEADER,
   INTERNAL_USER_ID_HEADER,
   INTERNAL_USER_NAME_HEADER,
-} from "./session.ts";
+} from "@/server/session.ts";
+
+import consumeEnvEnrollmentCode from "../../sql/consume_env_enrollment_code.sql";
+import createUserEnvHost from "../../sql/create_user_env_host.sql";
+import deleteExpiredEnvEnrollmentCodes from "../../sql/delete_expired_env_enrollment_codes.sql";
+import getEnvEnrollmentCode from "../../sql/get_env_enrollment_code.sql";
+import getEnvHostById from "../../sql/get_env_host_by_id.sql";
+import getEnvHostByRefreshHash from "../../sql/get_env_host_by_refresh_hash.sql";
+import rotateEnvHostTokens from "../../sql/rotate_env_host_tokens.sql";
+import updateEnvHostConnected from "../../sql/update_env_host_connected.sql";
+import { generateOpaqueToken, sha256Hex, timingSafeEqualHex } from "./crypto.ts";
+import {
+  ENV_CHANNEL_SUBPROTOCOL,
+  INTERNAL_ENV_CHANNEL_ID_HEADER,
+  INTERNAL_ENV_HOST_ID_HEADER,
+} from "./relay.ts";
 
 export const ENV_ENROLLMENT_GRANT_TYPE = "urn:radius:params:oauth:grant-type:enrollment_code";
 export const ENV_ACCESS_TOKEN_TTL_SECONDS = 3600;

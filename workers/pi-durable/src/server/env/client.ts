@@ -19,15 +19,16 @@ import {
   BUILTIN_SANDBOX_ENV_ID,
   BUILTIN_SANDBOX_HOST_NAME,
   type ProjectEnvGrantSummary,
-} from "../shared/protocol.ts";
-import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
-import updateEnvHostInfo from "../sql/update_env_host_info.sql";
+} from "@/shared/protocol.ts";
+
+import getProjectEnvGrant from "../../sql/get_project_env_grant.sql";
+import updateEnvHostInfo from "../../sql/update_env_host_info.sql";
 import {
   ENV_CHANNEL_SUBPROTOCOL,
   formatHostRejectMessage,
   INTERNAL_ENV_CHANNEL_ID_HEADER,
   INTERNAL_ENV_HOST_ID_HEADER,
-} from "./env-relay.ts";
+} from "./relay.ts";
 
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
 

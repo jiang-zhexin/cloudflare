@@ -6,7 +6,7 @@ import {
   agyJsonRequest,
   onboardAgy,
   type AgyOAuthCredential,
-} from "./agy.ts";
+} from "./core.ts";
 
 const CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const CLIENT_SECRET = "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";

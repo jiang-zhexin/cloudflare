@@ -49,8 +49,8 @@ import listProjectMcpGrants from "../sql/list_project_mcp_grants.sql";
 import updateUserMcpServerOAuth from "../sql/update_user_mcp_server_oauth.sql";
 import updateUserMcpServerOAuthChallenge from "../sql/update_user_mcp_server_oauth_challenge.sql";
 import updateUserMcpServerTools from "../sql/update_user_mcp_server_tools.sql";
-import { createOwnerCredentialStore } from "./credentials.ts";
-import { createRegisteredProvider } from "./providers.ts";
+import { createOwnerCredentialStore } from "./providers/credentials.ts";
+import { createRegisteredProvider } from "./providers/registry.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 
 const MCP_OAUTH_BASE_URL = `${env.PI_ORIGIN}/api/mcp/oauth`;

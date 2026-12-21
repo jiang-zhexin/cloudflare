@@ -6,7 +6,7 @@ import { prettyJSON } from "hono/pretty-json";
 import { batch } from "reylo";
 import * as v from "valibot";
 
-import { isBuiltinToolId } from "../shared/builtin-tools.ts";
+import { isBuiltinToolId } from "@/shared/builtin-tools.ts";
 import {
   BUILTIN_SANDBOX_ALIAS,
   BUILTIN_SANDBOX_DEFAULT_CWD,
@@ -16,7 +16,8 @@ import {
   MAX_ENV_UPLOAD_FILENAME_CHARACTERS,
   SCOPED_MODEL_TYPES,
   thinkingLevelSchema,
-} from "../shared/protocol.ts";
+} from "@/shared/protocol.ts";
+
 import addProjectMember from "../sql/add_project_member.sql";
 import bindProjectCredential from "../sql/bind_project_credential.sql";
 import clearUserMcpServerOAuth from "../sql/clear_user_mcp_server_oauth.sql";
@@ -71,26 +72,12 @@ import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserEnvHostName from "../sql/update_user_env_host_name.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
-import {
-  AgyOAuthCallbackError,
-  buildAgyAuthorizationStart,
-  exchangeAgyAuthorizationCode,
-  parseAgyCallbackUrl,
-} from "./agy-oauth.ts";
-import { extractOAuthMetaJson, formatCredentialHint } from "./credentials.ts";
-import {
-  DEVICE_OAUTH_PROVIDER_IDS,
-  DeviceOAuthInputError,
-  isDeviceOAuthProviderId,
-  pollDeviceOAuthFlow,
-  startDeviceOAuthFlow,
-} from "./device-oauth.ts";
-import { generateEnrollmentCode, sha256Hex } from "./env-crypto.ts";
+import { generateEnrollmentCode, sha256Hex } from "./env/crypto.ts";
 import {
   INTERNAL_ENV_CHANNEL_ID_HEADER,
   INTERNAL_ENV_HOST_ID_HEADER,
   type EnvHostLiveStatus,
-} from "./env-relay.ts";
+} from "./env/relay.ts";
 import {
   buildCimdDocument,
   buildMcpOAuthClientOptions,
@@ -115,20 +102,34 @@ import {
   type McpSignInRedirect,
 } from "./mcp.ts";
 import {
+  AgyOAuthCallbackError,
+  buildAgyAuthorizationStart,
+  exchangeAgyAuthorizationCode,
+  parseAgyCallbackUrl,
+} from "./providers/agy/oauth.ts";
+import { extractOAuthMetaJson, formatCredentialHint } from "./providers/credentials.ts";
+import {
+  DEVICE_OAUTH_PROVIDER_IDS,
+  DeviceOAuthInputError,
+  isDeviceOAuthProviderId,
+  pollDeviceOAuthFlow,
+  startDeviceOAuthFlow,
+} from "./providers/device-oauth.ts";
+import {
   buildOpenAIChatGPTAuthorizationStart,
   createAgentHostId,
   exchangeOpenAIChatGPTAuthorizationCode,
   OPENAI_PROVIDER_ID,
   OpenAIChatGPTCallbackError,
   parseOpenAIChatGPTCallbackUrl,
-} from "./openai-chatgpt-oauth.ts";
+} from "./providers/openai-chatgpt-oauth.ts";
 import {
   API_KEY_PROVIDER_IDS,
   CALLBACK_OAUTH_PROVIDER_IDS,
   isSupportedProviderId,
   SUPPORTED_PROVIDER_IDS,
   type CallbackOAuthProviderId,
-} from "./providers.ts";
+} from "./providers/registry.ts";
 import {
   INTERNAL_PROJECT_ID_HEADER,
   INTERNAL_USER_ID_HEADER,

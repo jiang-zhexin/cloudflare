@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/compat";
 
-import { agyEndpoint, AGY_PROJECT_HEADER, AGY_USER_AGENT } from "./agy.ts";
+import { agyEndpoint, AGY_PROJECT_HEADER, AGY_USER_AGENT } from "./core.ts";
 
 const STREAM_PATH = /^\/models\/([^/]+):streamGenerateContent$/;
 const DEFAULT_TIMEOUT_MS = 300_000;

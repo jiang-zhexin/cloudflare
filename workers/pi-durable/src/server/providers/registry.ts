@@ -75,10 +75,10 @@ import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiao
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
 
-import { agyApi } from "./agy-api.ts";
-import { agyImagesApi } from "./agy-images.ts";
-import { createWorkersAgyOAuth } from "./agy-oauth.ts";
-import { agyCredential, fetchAgyModels, AGY_IMAGE_API, AGY_PROVIDER_ID } from "./agy.ts";
+import { agyApi } from "./agy/api.ts";
+import { agyCredential, fetchAgyModels, AGY_IMAGE_API, AGY_PROVIDER_ID } from "./agy/core.ts";
+import { agyImagesApi } from "./agy/images.ts";
+import { createWorkersAgyOAuth } from "./agy/oauth.ts";
 import {
   createWorkersGitHubCopilotOAuth,
   createWorkersKimiCodingOAuth,

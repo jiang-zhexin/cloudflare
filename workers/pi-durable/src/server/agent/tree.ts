@@ -11,7 +11,7 @@ import {
   type ScheduleReportEntryData,
   type ScheduleTriggerEntryData,
   type UserBashEntryData,
-} from "../shared/protocol.ts";
+} from "@/shared/protocol.ts";
 
 export interface ConversationMetaEntry {
   readonly title?: string;
