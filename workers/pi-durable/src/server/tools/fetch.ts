@@ -1,27 +1,11 @@
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
-import {
-  defineExtension,
-  defineTool,
-  type Extension,
-  type ToolExecutionResult,
-} from "@earendil-works/pi-durable";
+import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { bool, int, lit, map, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 
-import {
-  BUILTIN_TOOLS_CATALOG,
-  isBuiltinToolExposure,
-  type BuiltinToolConfig,
-  type BuiltinToolExposure,
-  type BuiltinToolId,
-} from "@/shared/builtin-tools.ts";
+import { withToolPrompt } from "@/server/agent/system-prompt.ts";
+import type { BuiltinToolExposure } from "@/shared/builtin-tools.ts";
 
-import { createScheduleTool, type createScheduleRuntimeExtension } from "./schedule.ts";
-import { withToolPrompt } from "./system-prompt.ts";
-
-export type BuiltinToolSettingsMap = Readonly<Record<string, BuiltinToolConfig>>;
-
-export const BUILTIN_EXTENSION_PREFIX = "builtin:";
+import { callersForExposure } from "./shared.ts";
 
 const FETCH_TIMEOUT_MS = 15_000;
 
@@ -41,68 +25,6 @@ const TEXT_APPLICATION_MIME_TYPES = new Set([
   "application/graphql",
   "application/sql",
 ]);
-
-export function defaultBuiltinToolConfig(id: BuiltinToolId): BuiltinToolConfig {
-  const item = BUILTIN_TOOLS_CATALOG.find((tool) => tool.id === id);
-  if (item === undefined) {
-    return { enabled: false, exposure: "direct" };
-  }
-  return { enabled: item.defaultEnabled, exposure: item.defaultExposure };
-}
-
-export function resolveBuiltinToolConfig(
-  id: BuiltinToolId,
-  overrides?: BuiltinToolSettingsMap,
-): BuiltinToolConfig {
-  const override = overrides?.[id];
-  const defaults = defaultBuiltinToolConfig(id);
-  if (override === undefined) return defaults;
-  return {
-    enabled: typeof override.enabled === "boolean" ? override.enabled : defaults.enabled,
-    exposure: isBuiltinToolExposure(override.exposure) ? override.exposure : defaults.exposure,
-  };
-}
-
-export function resolveAllBuiltinToolSettings(
-  overrides?: BuiltinToolSettingsMap,
-): Record<BuiltinToolId, BuiltinToolConfig> {
-  const resolved = {} as Record<BuiltinToolId, BuiltinToolConfig>;
-  for (const item of BUILTIN_TOOLS_CATALOG) {
-    resolved[item.id] = resolveBuiltinToolConfig(item.id, overrides);
-  }
-  return resolved;
-}
-
-/**
- * Normalize stored built-in tool overrides into a sparse map containing only valid IDs
- * whose values differ from defaults. Returns `undefined` when all tools match defaults.
- */
-export function normalizeBuiltinToolOverrides(
-  raw: Readonly<Record<string, Partial<BuiltinToolConfig>>> | undefined,
-): BuiltinToolSettingsMap | undefined {
-  if (raw === undefined) return undefined;
-  const normalized: Record<string, BuiltinToolConfig> = {};
-  for (const item of BUILTIN_TOOLS_CATALOG) {
-    const entry = raw[item.id];
-    if (entry === undefined) continue;
-    const enabled = typeof entry.enabled === "boolean" ? entry.enabled : item.defaultEnabled;
-    const exposure = isBuiltinToolExposure(entry.exposure) ? entry.exposure : item.defaultExposure;
-    if (enabled !== item.defaultEnabled || exposure !== item.defaultExposure) {
-      normalized[item.id] = { enabled, exposure };
-    }
-  }
-  return Object.keys(normalized).length > 0 ? normalized : undefined;
-}
-
-export function buildBuiltinExtensionName(id: BuiltinToolId): string {
-  return `${BUILTIN_EXTENSION_PREFIX}${id}`;
-}
-
-function callersForExposure(exposure: BuiltinToolExposure): readonly ("model" | "tools")[] {
-  return exposure === "direct" ? ["model", "tools"] : ["tools"];
-}
-
-// --- fetch tool ---
 
 const fetchParameters = obj(
   {
@@ -611,50 +533,4 @@ export function createFetchTool(exposure: BuiltinToolExposure) {
       snippet: "Fetch web pages, APIs, or images over HTTP(S)",
     },
   );
-}
-
-export interface ProjectBuiltinExtensionDeps {
-  readonly schedule?: {
-    readonly sandbox: CodemodeSandboxBase;
-    readonly runnerTask: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
-  };
-}
-
-export function buildProjectBuiltinExtensions(
-  overrides?: BuiltinToolSettingsMap,
-  deps?: ProjectBuiltinExtensionDeps,
-): readonly Extension[] {
-  const extensions: Extension[] = [];
-  for (const item of BUILTIN_TOOLS_CATALOG) {
-    const config = resolveBuiltinToolConfig(item.id, overrides);
-    if (!config.enabled) continue;
-
-    switch (item.id) {
-      case "fetch":
-        extensions.push(
-          defineExtension({
-            name: buildBuiltinExtensionName(item.id),
-            tools: [createFetchTool(config.exposure)],
-          }),
-        );
-        break;
-      case "schedule":
-        if (deps?.schedule !== undefined) {
-          extensions.push(
-            defineExtension({
-              name: buildBuiltinExtensionName(item.id),
-              tools: [
-                createScheduleTool({
-                  exposure: config.exposure,
-                  sandbox: deps.schedule.sandbox,
-                  runnerTask: deps.schedule.runnerTask,
-                }),
-              ],
-            }),
-          );
-        }
-        break;
-    }
-  }
-  return extensions;
 }

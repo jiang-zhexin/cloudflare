@@ -172,6 +172,27 @@ const shareFile: Renderer = ({ path, filename, ...extra }) => {
   };
 };
 
+const scheduleTool: Renderer = ({ action, name, id, script: code, ...extra }) => {
+  if (typeof action !== "string") return;
+  const target =
+    typeof name === "string" && name.length > 0
+      ? name
+      : typeof id === "string" && id.length > 0
+        ? id
+        : undefined;
+  return {
+    summary: target ? `${action} · ${target}` : action,
+    extra,
+    inputs: () => {
+      const sections: Section[] = [];
+      if (typeof code === "string" && code.length > 0) {
+        sections.push({ label: "脚本", content: code, language: "javascript" });
+      }
+      return sections;
+    },
+  };
+};
+
 const powershell = script("command", "powershell");
 const renderers = new Map<string, Renderer>([
   ["read", read],
@@ -181,6 +202,7 @@ const renderers = new Map<string, Renderer>([
   ["powershell", powershell],
   ["pwsh", powershell],
   ["fetch", fetchRequest],
+  ["schedule", scheduleTool],
   ["codemode", script("code", "javascript")],
   ["read_conversation", readConversation],
   ["share_file", shareFile],

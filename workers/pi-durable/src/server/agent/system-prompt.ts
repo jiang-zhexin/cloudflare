@@ -7,14 +7,24 @@ export interface ConversationEnvContextStore {
   set(conversationId: ConversationId, snapshot: LockedEnvPromptContext): Promise<void>;
 }
 
+export interface ToolPromptGuidelineContext {
+  readonly exposure: "direct" | "codemode";
+  readonly declaredNames: ReadonlySet<string>;
+  readonly callableNames: ReadonlySet<string>;
+}
+
+export type ToolPromptGuidelines =
+  | readonly string[]
+  | ((context: ToolPromptGuidelineContext) => readonly string[]);
+
 export interface ToolPromptContribution {
   readonly snippet?: string;
-  readonly guidelines?: readonly string[];
+  readonly guidelines?: ToolPromptGuidelines;
 }
 
 export type PromptAnnotatedTool<T extends ToolRegistration = ToolRegistration> = T & {
   readonly promptSnippet?: string;
-  readonly promptGuidelines?: readonly string[];
+  readonly promptGuidelines?: ToolPromptGuidelines;
 };
 
 /** Attach system-prompt metadata (`<tools>` snippet and `<rules>` guidelines) to a custom tool. */
@@ -69,8 +79,6 @@ const EXTERNAL_TOOL_PROMPT_CONTRIBUTIONS: Readonly<Record<string, ToolPromptCont
     snippet: "Run JavaScript that calls other tools",
     guidelines: [
       "Use codemode to chain dependent calls, filter large outputs, or access tools only available through codemode. Use Promise.allSettled for independent calls within scripts.",
-      "In codemode, image(block) is for your own visual inspection (and saves the image to /tmp) and is NOT shown to the user. After inspecting an image, call share_file on its saved path to obtain a shareable HTTPS URL and embed it in your Markdown response (![description](url)).",
-      "Use tools.read_conversation(...) in codemode to retrieve inline images (URLs or base64 for image editing / MCP) or verbatim pre-compaction history from the current conversation.",
     ],
   },
 };
@@ -85,12 +93,15 @@ function getToolPromptSnippet(tool: ToolRegistration): string | undefined {
   );
 }
 
-function getToolPromptGuidelines(tool: ToolRegistration): readonly string[] {
+function getToolPromptGuidelines(
+  tool: ToolRegistration,
+  context: ToolPromptGuidelineContext,
+): readonly string[] {
   const annotated = tool as PromptAnnotatedTool;
-  if (Array.isArray(annotated.promptGuidelines)) {
-    return annotated.promptGuidelines;
-  }
-  return EXTERNAL_TOOL_PROMPT_CONTRIBUTIONS[tool.name]?.guidelines ?? [];
+  const source =
+    annotated.promptGuidelines ?? EXTERNAL_TOOL_PROMPT_CONTRIBUTIONS[tool.name]?.guidelines;
+  if (source === undefined) return [];
+  return typeof source === "function" ? source(context) : source;
 }
 
 function firstLineSnippet(description: string | undefined): string | undefined {
@@ -124,6 +135,7 @@ export function buildToolsSection(declaredTools: readonly ToolRegistration[]): s
 
 export function buildRulesSection(options: {
   readonly declaredTools: readonly ToolRegistration[];
+  readonly callableTools: readonly ToolRegistration[];
   readonly envKind: PromptEnvKind;
   readonly hasMcp: boolean;
 }): string {
@@ -137,6 +149,7 @@ export function buildRulesSection(options: {
   };
 
   const declaredNames = new Set(options.declaredTools.map((tool) => tool.name));
+  const callableNames = new Set(options.callableTools.map((tool) => tool.name));
   const hasBash = declaredNames.has("bash");
   const hasPowerShell = declaredNames.has("powershell");
   const hasGrep = declaredNames.has("grep");
@@ -157,9 +170,28 @@ export function buildRulesSection(options: {
 
   addRule("Call independent tools directly in parallel in a single response.");
 
+  const directContext: ToolPromptGuidelineContext = {
+    exposure: "direct",
+    declaredNames,
+    callableNames,
+  };
   for (const tool of options.declaredTools) {
-    for (const rule of getToolPromptGuidelines(tool)) {
+    for (const rule of getToolPromptGuidelines(tool, directContext)) {
       addRule(rule);
+    }
+  }
+
+  if (declaredNames.has("codemode")) {
+    const codemodeContext: ToolPromptGuidelineContext = {
+      exposure: "codemode",
+      declaredNames,
+      callableNames,
+    };
+    for (const tool of options.callableTools) {
+      if (declaredNames.has(tool.name)) continue;
+      for (const rule of getToolPromptGuidelines(tool, codemodeContext)) {
+        addRule(rule);
+      }
     }
   }
 

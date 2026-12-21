@@ -19,14 +19,28 @@ export const BUILTIN_TOOLS_CATALOG = [
     name: "fetch",
     description: "发起 HTTP 请求",
     defaultEnabled: true,
-    defaultExposure: "direct",
+    defaultExposure: "codemode",
   },
   {
     id: "schedule",
     name: "schedule",
     description: "定时唤醒与条件监控",
     defaultEnabled: true,
-    defaultExposure: "direct",
+    defaultExposure: "codemode",
+  },
+  {
+    id: "read_conversation",
+    name: "read_conversation",
+    description: "读取当前会话历史与内联媒体",
+    defaultEnabled: true,
+    defaultExposure: "codemode",
+  },
+  {
+    id: "share_file",
+    name: "share_file",
+    description: "发布工作区文件为可分享链接",
+    defaultEnabled: true,
+    defaultExposure: "codemode",
   },
 ] as const satisfies readonly BuiltinToolDefinition[];
 

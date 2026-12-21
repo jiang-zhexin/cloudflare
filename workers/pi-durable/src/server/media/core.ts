@@ -79,7 +79,7 @@ const MIME_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
 
 const SAFE_EXTENSION_RE = /^[a-z0-9]{1,10}$/;
 const UUID_LOWERCASE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+export const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 /** Reserve room for `<16-char hash>-` prefix within the 255-byte NAME_MAX filesystem limit. */
 const MAX_SHARE_FILENAME_BYTES = 255 - (SHARE_HASH_HEX_LENGTH + 1);
 

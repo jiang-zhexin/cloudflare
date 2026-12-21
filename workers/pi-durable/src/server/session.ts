@@ -81,14 +81,8 @@ import {
 
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
-import {
-  buildProjectBuiltinExtensions,
-  normalizeBuiltinToolOverrides,
-  resolveAllBuiltinToolSettings,
-} from "./agent/builtin-tools.ts";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./agent/chat.ts";
 import type { LockedEnvPromptContext } from "./agent/remote-context.ts";
-import type { createScheduleRuntimeExtension } from "./agent/schedule.ts";
 import type { ConversationEnvContextStore } from "./agent/system-prompt.ts";
 import {
   collectCascadeDeleteIds,
@@ -122,6 +116,7 @@ import {
   signEntryImageToken,
   signInboxImageToken,
   signSharedFileToken,
+  WINDOWS_RESERVED_FILENAME_RE,
   type ExtractedImageBinary,
 } from "./media/core.ts";
 import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./providers/credentials.ts";
@@ -134,6 +129,12 @@ import {
   type ProviderCatalogEntry,
 } from "./providers/registry.ts";
 import { KeyedSerialQueue } from "./serial.ts";
+import {
+  buildProjectBuiltinExtensions,
+  normalizeBuiltinToolOverrides,
+  resolveAllBuiltinToolSettings,
+} from "./tools/index.ts";
+import type { ScheduleRunnerTaskType } from "./tools/schedule/index.ts";
 
 export const INTERNAL_PROJECT_ID_HEADER = "x-pi-project-id";
 export const INTERNAL_USER_ID_HEADER = "x-pi-user-id";
@@ -160,7 +161,6 @@ const SHARED_FILE_CHUNK_TIMEOUT_MS = 30_000;
 const ENV_UPLOAD_TIMEOUT_MS = 5 * 60_000;
 const ENV_UPLOAD_MAX_FILENAME_BYTES = 255;
 const ENV_UPLOAD_MAX_DEDUP_ATTEMPTS = 1_000;
-const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const UTF8_ENCODER = new TextEncoder();
 const USER_BASH_MAX_LINES = 2_000;
 const USER_BASH_MAX_BYTES = 50 * 1024;
@@ -564,7 +564,7 @@ export class Session extends DurableObject<Env> {
   #mcpClients!: McpClientManager;
   #envManager!: ProjectEnvManager;
   #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
-  #scheduleRunnerTask!: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
+  #scheduleRunnerTask!: ScheduleRunnerTaskType;
   #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
   readonly #installedMcpExtensions = new Set<string>();
@@ -788,10 +788,6 @@ export class Session extends DurableObject<Env> {
           resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
           getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
           envContextStore,
-          getMediaContext: () => ({
-            projectId: this.#projectId,
-            mediaKey: this.#mediaKey,
-          }),
         });
       this.#powershellToolExtension = powershellToolExtension;
       this.#scheduleRunnerTask = scheduleRunnerTask;
@@ -968,6 +964,11 @@ export class Session extends DurableObject<Env> {
       schedule: {
         sandbox: this.#sandbox,
         runnerTask: this.#scheduleRunnerTask,
+      },
+      media: {
+        getProjectId: () => this.#projectId,
+        mediaKey: this.#mediaKey,
+        getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
       },
     });
     const nextNames = new Set(nextExtensions.map((extension) => extension.name));

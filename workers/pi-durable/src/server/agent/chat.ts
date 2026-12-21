@@ -27,10 +27,8 @@ import {
   type ResolvedConversationEnv,
 } from "@/server/env/client.ts";
 import { MCP_EXTENSION_PREFIX } from "@/server/mcp.ts";
-import {
-  createConversationMediaExtension,
-  type ConversationMediaContext,
-} from "@/server/media/tools.ts";
+import type { BuiltinToolSettingsMap } from "@/server/tools/index.ts";
+import { createScheduleRuntimeExtension } from "@/server/tools/schedule/index.ts";
 import {
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
@@ -38,9 +36,7 @@ import {
   type ScopedModelRef,
 } from "@/shared/protocol.ts";
 
-import type { BuiltinToolSettingsMap } from "./builtin-tools.ts";
 import { loadRemotePromptContext, type LockedEnvPromptContext } from "./remote-context.ts";
-import { createScheduleRuntimeExtension } from "./schedule.ts";
 import {
   buildPreamble,
   buildRulesSection,
@@ -72,7 +68,6 @@ export function createChatHarnessOptions(options: {
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
   readonly envContextStore: ConversationEnvContextStore;
-  readonly getMediaContext: () => Omit<ConversationMediaContext, "getEnvMeta">;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
@@ -160,6 +155,7 @@ export function createChatHarnessOptions(options: {
           );
           return buildRulesSection({
             declaredTools: input.agent.tools,
+            callableTools: input.agent.callable,
             envKind,
             hasMcp,
           });
@@ -202,10 +198,6 @@ export function createChatHarnessOptions(options: {
   const codemodeExtension = createCodemodeExtension({
     sandbox: options.sandbox,
   });
-  const conversationMediaExtension = createConversationMediaExtension(() => ({
-    ...options.getMediaContext(),
-    getEnvMeta: options.getEnvMeta,
-  }));
   const fitImagesExtension = createFitImagesExtension(createCloudflarePiImages());
 
   const codingToolsExtension = createProjectCodingToolsExtension();
@@ -216,7 +208,6 @@ export function createChatHarnessOptions(options: {
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
   registry.install(codemodeExtension);
-  registry.install(conversationMediaExtension);
   registry.install(fitImagesExtension);
   registry.install(codingToolsExtension);
   registry.install(powershellToolExtension);
