@@ -861,13 +861,11 @@ export class MarkdownStreamRenderer {
       const block = blocks[i];
       if (!block) continue;
 
-      const isActiveStreamingBlock = streaming && i === blocks.length - 1;
-      const finalized = !isActiveStreamingBlock;
       const code = block.type === "code" ? (block as Tokens.Code) : null;
       const lang = normalizeLang(code?.lang);
-      // The committed reply replaces the live message. Mount only once, after streaming.
-      const artifact =
-        this.#allowArtifacts && allowHtml && !streaming && code && isClosedArtifact(code);
+      const artifact = this.#allowArtifacts && allowHtml && code && isClosedArtifact(code);
+      const isActiveStreamingBlock = streaming && i === blocks.length - 1 && !artifact;
+      const finalized = !isActiveStreamingBlock;
       const type = artifact ? "artifact" : block.type;
       const raw = artifact ? code.text : block.raw;
       const prev = this.#entries[i];

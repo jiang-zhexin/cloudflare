@@ -1216,15 +1216,18 @@ export const prerender = true;
     font-weight: 600;
   }
 
+  .messages-viewport,
+  .composer {
+    scrollbar-gutter: stable both-edges;
+    padding-inline: max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-left, 0px))
+      max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
+  }
   .messages-viewport {
     flex: 1 1 0;
     min-block-size: 0;
     overflow-y: auto;
-    scrollbar-gutter: stable;
     overscroll-behavior: contain;
     padding-block: calc(1.5rem + env(safe-area-inset-top, 0px)) 1.5rem;
-    padding-inline: max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-left, 0px))
-      max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
   }
   @container chat-main (inline-size < 65rem) {
     .messages-viewport {
@@ -1826,20 +1829,10 @@ export const prerender = true;
     max-inline-size: 42%;
     text-align: end;
     font-variant-numeric: tabular-nums;
+    margin-inline-start: auto;
   }
   .tool-call[open] > summary > :is(.tool-call-name, .tool-call-preview, .tool-call-meta) {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
     user-select: text;
-  }
-  .tool-call[open] > summary {
-    flex-wrap: wrap;
-  }
-  .tool-call[open] > summary > .tool-call-preview:not(:empty) {
-    flex-basis: 10rem;
-  }
-  .tool-call-meta {
-    margin-inline-start: auto;
   }
   .tool-call-status {
     flex: none;
@@ -1915,9 +1908,8 @@ export const prerender = true;
 
   .composer {
     flex: none;
+    overflow: hidden;
     padding-block: 0.5rem max(1.25rem, env(safe-area-inset-bottom, 0px));
-    padding-inline: max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-left, 0px))
-      max(clamp(0.85rem, 3vw, 2rem), env(safe-area-inset-right, 0px));
     background: var(--bg);
   }
   .composer-box {

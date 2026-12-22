@@ -722,7 +722,11 @@ function entryToChatMessage(
     });
 
     return {
-      key: `entry-${entry.id}`,
+      // Reuse the live row and its iframes. Retried attempts can share a task ID.
+      key:
+        entry.byTaskId !== undefined && !isError && firstModelMessage.stopReason !== "aborted"
+          ? `assistant-${entry.byTaskId}`
+          : `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId,
       sourceConversationId: entry.conversationId,
@@ -1304,7 +1308,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       partial?.model ?? activeModel?.modelId,
     );
     items.push({
-      key: `live-stream-${live.run.taskId}`,
+      key: `assistant-${live.run.taskId}`,
       role: "assistant",
       speaker,
       text: hasVisibleLiveContent

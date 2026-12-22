@@ -65,9 +65,13 @@ function updateCall(
   const nested = call.nestedCalls ?? [];
   details.dataset.status = call.status;
   setText(summary.querySelector(".tool-call-name")!, call.name);
-  const preview = summary.querySelector(".tool-call-preview")!;
+  const preview = summary.querySelector<HTMLElement>(".tool-call-preview")!;
   preview.toggleAttribute("data-collapsed-only", Boolean(view.collapsedSummaryOnly));
-  setText(preview, view.summary || (nested.length ? `${nested.length} 次子调用` : ""));
+  const previewText = view.summary || (nested.length ? `${nested.length} 次子调用` : "");
+  if (preview.textContent !== previewText) {
+    preview.textContent = previewText;
+    preview.title = previewText;
+  }
   setText(summary.querySelector(".tool-call-meta")!, meta.filter(Boolean).join(" · "));
   setText(summary.querySelector(".tool-call-status")!, statuses[call.status]);
 
