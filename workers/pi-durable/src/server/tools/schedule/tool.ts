@@ -6,6 +6,7 @@ import {
   type ConversationId,
   type JsonObject,
   type ToolExecutionApi,
+  type ToolExecutionResult,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, int, map, obj, oneOf, opt, str, union, unknown } from "@earendil-works/pi-schema";
@@ -145,27 +146,27 @@ function formatScheduleSummary(record: ScheduleRecord): JsonObject {
       status: record.status,
       mode: record.mode,
       delivery: resolveDelivery(record.delivery),
-      ...(record.prompt === undefined ? {} : { prompt: record.prompt }),
-      ...(record.intervalMs === undefined ? {} : { intervalMs: record.intervalMs }),
+      prompt: record.prompt,
+      intervalMs: record.intervalMs,
       pauseOnTrigger: record.pauseOnTrigger,
       hasScript: record.script !== undefined && record.script.length > 0,
-      ...(record.script === undefined ? {} : { script: record.script }),
+      script: record.script,
       store: record.store,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
-      ...(record.nextRunAt === undefined
-        ? {}
-        : { nextRunAt: record.nextRunAt, nextRunAtIso: new Date(record.nextRunAt).toISOString() }),
-      ...(record.expiresAt === undefined
-        ? {}
-        : { expiresAt: record.expiresAt, expiresAtIso: new Date(record.expiresAt).toISOString() }),
-      ...(record.maxTriggers === undefined ? {} : { maxTriggers: record.maxTriggers }),
+      nextRunAt: record.nextRunAt,
+      nextRunAtIso:
+        record.nextRunAt === undefined ? undefined : new Date(record.nextRunAt).toISOString(),
+      expiresAt: record.expiresAt,
+      expiresAtIso:
+        record.expiresAt === undefined ? undefined : new Date(record.expiresAt).toISOString(),
+      maxTriggers: record.maxTriggers,
       checkCount: record.checkCount,
       triggerCount: record.triggerCount,
       consecutiveErrors: record.consecutiveErrors,
-      ...(record.lastCheckAt === undefined ? {} : { lastCheckAt: record.lastCheckAt }),
-      ...(record.lastTriggerAt === undefined ? {} : { lastTriggerAt: record.lastTriggerAt }),
-      ...(record.lastError === undefined ? {} : { lastError: record.lastError }),
+      lastCheckAt: record.lastCheckAt,
+      lastTriggerAt: record.lastTriggerAt,
+      lastError: record.lastError,
       recentLogs: record.recentLogs,
     },
     { omitUndefinedProperties: true },
@@ -196,7 +197,7 @@ async function runToolVerifyScript(
     store,
     scheduleInfo,
     now: () => api.now(),
-    ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
+    signal: context.abortSignal,
     callTool: async (tool, callId, args) => {
       const key = `test-${callId}`;
       return api.executeTool(tool.name, args, context, { key, progress: false });
@@ -235,7 +236,7 @@ async function ensureRunnerTask(
     { scheduleId: record.id },
     {
       ownership: { kind: "conversation" },
-      ...(ownerConversationId === undefined ? {} : { conversationId: ownerConversationId }),
+      conversationId: ownerConversationId,
       background: true,
     },
   );
@@ -262,7 +263,7 @@ export function createScheduleTool(options: {
       structuredOutputSchema: scheduleStructuredOutputSchema,
       callers: callersForExposure(options.exposure),
       replay: "unsafe",
-      execute: async (args, api, context) => {
+      execute: async (args, api, context): Promise<ToolExecutionResult> => {
         const now = api.now();
 
         try {
@@ -319,19 +320,11 @@ export function createScheduleTool(options: {
                   name: args.name?.trim() || existing?.name || "test",
                   mode: existing?.mode ?? args.mode ?? "interval",
                   delivery: args.delivery ?? resolveDelivery(existing?.delivery),
-                  ...(existing?.intervalMs !== undefined
-                    ? { intervalMs: existing.intervalMs }
-                    : args.intervalMs !== undefined
-                      ? { intervalMs: args.intervalMs }
-                      : {}),
+                  intervalMs: existing?.intervalMs ?? args.intervalMs,
                   checkCount: existing?.checkCount ?? 0,
                   triggerCount: existing?.triggerCount ?? 0,
-                  ...(existing?.lastCheckAt === undefined
-                    ? {}
-                    : { lastCheckAt: existing.lastCheckAt }),
-                  ...(existing?.lastTriggerAt === undefined
-                    ? {}
-                    : { lastTriggerAt: existing.lastTriggerAt }),
+                  lastCheckAt: existing?.lastCheckAt,
+                  lastTriggerAt: existing?.lastTriggerAt,
                   now,
                 },
                 context,
@@ -445,7 +438,7 @@ export function createScheduleTool(options: {
                     name,
                     mode,
                     delivery,
-                    ...(intervalMs === undefined ? {} : { intervalMs }),
+                    intervalMs,
                     checkCount: 0,
                     triggerCount: 0,
                     now,
@@ -613,15 +606,11 @@ export function createScheduleTool(options: {
                     name: args.name?.trim() || existing.name,
                     mode: nextMode,
                     delivery: nextDelivery,
-                    ...(nextIntervalMs === undefined ? {} : { intervalMs: nextIntervalMs }),
+                    intervalMs: nextIntervalMs,
                     checkCount: existing.checkCount,
                     triggerCount: existing.triggerCount,
-                    ...(existing.lastCheckAt === undefined
-                      ? {}
-                      : { lastCheckAt: existing.lastCheckAt }),
-                    ...(existing.lastTriggerAt === undefined
-                      ? {}
-                      : { lastTriggerAt: existing.lastTriggerAt }),
+                    lastCheckAt: existing.lastCheckAt,
+                    lastTriggerAt: existing.lastTriggerAt,
                     now,
                   },
                   context,

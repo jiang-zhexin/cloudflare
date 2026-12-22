@@ -417,10 +417,10 @@ export function createFetchTool(exposure: BuiltinToolExposure) {
 
         const init: RequestInit = {
           signal,
-          ...(args.method === undefined ? {} : { method: args.method }),
-          ...(args.headers === undefined ? {} : { headers: args.headers }),
-          ...(args.body === undefined ? {} : { body: args.body }),
-          ...(args.redirect === undefined ? {} : { redirect: args.redirect }),
+          method: args.method,
+          headers: args.headers,
+          body: args.body,
+          redirect: args.redirect,
         };
 
         let response: Response;

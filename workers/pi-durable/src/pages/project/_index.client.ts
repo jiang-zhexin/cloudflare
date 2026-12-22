@@ -2788,8 +2788,8 @@ class ProjectChat extends HTMLElement {
         .searchFiles({
           query,
           limit: FILE_SEARCH_LIMIT,
-          ...(draftGrantId === undefined ? {} : { envGrantId: draftGrantId }),
-          ...(draftCwd === undefined ? {} : { envCwd: draftCwd }),
+          envGrantId: draftGrantId,
+          envCwd: draftCwd,
         })
         .then((result) => {
           if (token !== this.#fileSearchToken || this.#fileMention === null) return;
@@ -3212,9 +3212,9 @@ class ProjectChat extends HTMLElement {
         try {
           const uploaded = await apiClient.uploadProjectEnvFile(projectId, {
             file,
-            ...(targetConversationId === null ? {} : { conversationId: targetConversationId }),
-            ...(draftGrantId === undefined ? {} : { envGrantId: draftGrantId }),
-            ...(draftCwd === undefined ? {} : { envCwd: draftCwd }),
+            conversationId: targetConversationId ?? undefined,
+            envGrantId: draftGrantId,
+            envCwd: draftCwd,
             signal: upload.controller.signal,
             onProgress: ({ loaded, total, phase }) => {
               if (!this.#activeUploads.has(upload.id)) return;
@@ -3548,8 +3548,8 @@ class ProjectChat extends HTMLElement {
           conversationId: pending.conversationId,
           beforeEntryId: pending.beforeEntryId,
           mode: "branch",
-          ...(content ? { initialPrompt: content } : {}),
-          ...(imagePayloads.length > 0 ? { initialImages: imagePayloads } : {}),
+          initialPrompt: content || undefined,
+          initialImages: imagePayloads,
         })
       ) {
         this.#setPendingForkEdit(null);
@@ -4193,8 +4193,8 @@ class ProjectChat extends HTMLElement {
         grantedBy: item.grantedBy,
         grantedByName: item.grantedByName,
         online: item.online,
-        ...(item.os ? { os: item.os } : {}),
-        ...(item.arch ? { arch: item.arch } : {}),
+        os: item.os || undefined,
+        arch: item.arch || undefined,
       })),
     ];
   }

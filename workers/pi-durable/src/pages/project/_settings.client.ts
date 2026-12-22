@@ -2670,7 +2670,7 @@ class ProjectSettings extends HTMLElement {
       const { grant } = await apiClient.grantProjectEnv(this.#projectId, {
         hostId,
         alias,
-        ...(defaultCwd.length > 0 ? { defaultCwd } : {}),
+        defaultCwd: defaultCwd || undefined,
       });
       if (this.#detail) {
         this.#detail = {

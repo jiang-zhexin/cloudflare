@@ -125,7 +125,7 @@ export class EnvRelay extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [HOST_SOCKET_TAG]);
     const attachment: HostSocketAttachment = {
       connectedAt: Date.now(),
-      ...(nameParam && nameParam.length > 0 ? { name: nameParam.slice(0, 128) } : {}),
+      name: nameParam?.slice(0, 128) || undefined,
     };
     server.serializeAttachment(attachment);
 
@@ -191,8 +191,8 @@ export class EnvRelay extends DurableObject<Env> {
     const attachment = getAttachment(socket);
     return {
       online: true,
-      ...(attachment?.connectedAt === undefined ? {} : { connectedAt: attachment.connectedAt }),
-      ...(attachment?.name === undefined ? {} : { name: attachment.name }),
+      connectedAt: attachment?.connectedAt,
+      name: attachment?.name,
     };
   }
 

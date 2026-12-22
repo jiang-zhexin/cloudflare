@@ -349,20 +349,16 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
         ? objVal.message.trim()
         : undefined;
 
+    const fireOptions = { data, level, nextDelayMs, pause, stop };
     const notifyRaw = objVal.notify !== undefined ? objVal.notify : objVal.report;
     const notifyText =
       typeof notifyRaw === "string" && notifyRaw.trim().length > 0 ? notifyRaw.trim() : undefined;
     if (notifyText !== undefined || notifyRaw === true) {
-      const message = notifyText ?? baseMessage;
       return {
         kind: "fire",
         delivery: "notify",
-        ...(message === undefined ? {} : { message }),
-        ...(data === undefined ? {} : { data }),
-        ...(level === undefined ? {} : { level }),
-        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
-        ...(pause === undefined ? {} : { pause }),
-        ...(stop === undefined ? {} : { stop }),
+        message: notifyText ?? baseMessage,
+        ...fireOptions,
       };
     }
 
@@ -371,17 +367,7 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
         ? objVal.wake.trim()
         : undefined;
     if (wakeText !== undefined || objVal.wake === true) {
-      const message = wakeText ?? baseMessage;
-      return {
-        kind: "fire",
-        delivery: "wake",
-        ...(message === undefined ? {} : { message }),
-        ...(data === undefined ? {} : { data }),
-        ...(level === undefined ? {} : { level }),
-        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
-        ...(pause === undefined ? {} : { pause }),
-        ...(stop === undefined ? {} : { stop }),
-      };
+      return { kind: "fire", delivery: "wake", message: wakeText ?? baseMessage, ...fireOptions };
     }
 
     const deliveryHint = parseDeliveryHint(objVal.delivery);
@@ -389,16 +375,7 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
       objVal.trigger === true ||
       (deliveryHint !== undefined && objVal.trigger !== false && objVal.wake !== false)
     ) {
-      return {
-        kind: "fire",
-        ...(deliveryHint === undefined ? {} : { delivery: deliveryHint }),
-        ...(baseMessage === undefined ? {} : { message: baseMessage }),
-        ...(data === undefined ? {} : { data }),
-        ...(level === undefined ? {} : { level }),
-        ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
-        ...(pause === undefined ? {} : { pause }),
-        ...(stop === undefined ? {} : { stop }),
-      };
+      return { kind: "fire", delivery: deliveryHint, message: baseMessage, ...fireOptions };
     }
 
     if (stop === true) {
@@ -408,7 +385,7 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
           : typeof objVal.summary === "string" && objVal.summary.trim().length > 0
             ? objVal.summary.trim()
             : undefined;
-      return { kind: "stop", ...(reason === undefined ? {} : { reason }) };
+      return { kind: "stop", reason };
     }
 
     const summary =
@@ -419,8 +396,8 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
           : undefined;
     return {
       kind: "sleep",
-      ...(summary === undefined ? {} : { summary }),
-      ...(nextDelayMs === undefined ? {} : { nextDelayMs }),
+      summary,
+      nextDelayMs,
     };
   }
   return { kind: "fire", data: toJsonValueSafe(value) };
@@ -559,7 +536,7 @@ export async function runWatchdogScript(options: {
       return {
         ok: false,
         error: truncateText(errorText, 500),
-        ...(outputPreview === undefined ? {} : { outputPreview }),
+        outputPreview,
         callsCount,
         durationMs,
       };
@@ -599,7 +576,7 @@ export async function runWatchdogScript(options: {
         set: setEntries,
         delete: result.storeWrites.delete,
       },
-      ...(outputPreview === undefined ? {} : { outputPreview }),
+      outputPreview,
       callsCount,
       durationMs,
     };
@@ -766,7 +743,7 @@ async function admitScheduleNotification(
     scheduleName: options.scheduleName,
     level: options.level,
     message: trimmed,
-    ...(options.runSeq === undefined ? {} : { runSeq: options.runSeq }),
+    runSeq: options.runSeq,
     at: options.at,
   };
   const modelText = formatNotificationModelText({
@@ -808,8 +785,8 @@ async function admitScheduleWake(
   const wakeText = formatTriggerPrompt({
     record: options.record,
     runSeq: options.runSeq,
-    ...(options.message === undefined ? {} : { message: options.message }),
-    ...(options.data === undefined ? {} : { data: options.data }),
+    message: options.message,
+    data: options.data,
   });
   const triggerData: ScheduleTriggerEntryData = {
     scheduleId: options.record.id,
@@ -1012,17 +989,11 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
                 name: recSnapshot.name,
                 mode: recSnapshot.mode,
                 delivery: resolveDelivery(recSnapshot.delivery),
-                ...(recSnapshot.intervalMs === undefined
-                  ? {}
-                  : { intervalMs: recSnapshot.intervalMs }),
+                intervalMs: recSnapshot.intervalMs,
                 checkCount: recSnapshot.checkCount,
                 triggerCount: recSnapshot.triggerCount,
-                ...(recSnapshot.lastCheckAt === undefined
-                  ? {}
-                  : { lastCheckAt: recSnapshot.lastCheckAt }),
-                ...(recSnapshot.lastTriggerAt === undefined
-                  ? {}
-                  : { lastTriggerAt: recSnapshot.lastTriggerAt }),
+                lastCheckAt: recSnapshot.lastCheckAt,
+                lastTriggerAt: recSnapshot.lastTriggerAt,
                 now: nowAtStart,
               },
               now: () => runtime.now(),
@@ -1212,8 +1183,8 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
             if (delivery === "notify") {
               const message = formatNotificationText({
                 record: rec,
-                ...(fireDecision?.message === undefined ? {} : { message: fireDecision.message }),
-                ...(fireDecision?.data === undefined ? {} : { data: fireDecision.data }),
+                message: fireDecision?.message,
+                data: fireDecision?.data,
               });
               await admitScheduleNotification(conv, tx, {
                 scheduleId: rec.id,
@@ -1228,8 +1199,8 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
               await admitScheduleWake(conv, tx, {
                 record: rec,
                 runSeq,
-                ...(fireDecision?.message === undefined ? {} : { message: fireDecision.message }),
-                ...(fireDecision?.data === undefined ? {} : { data: fireDecision.data }),
+                message: fireDecision?.message,
+                data: fireDecision?.data,
                 at: finishedAt,
                 requestId: `schedule-wake:${scheduleId}:${runSeq}`,
               });

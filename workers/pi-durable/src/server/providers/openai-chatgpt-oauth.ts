@@ -224,7 +224,7 @@ async function requestToken(
       "content-type": "application/x-www-form-urlencoded",
     },
     body,
-    ...(signal === undefined ? {} : { signal }),
+    signal,
   });
 
   if (!response.ok) {
@@ -269,7 +269,7 @@ function credentialFromTokenResponse(
     expires: Date.now() + expiresIn * 1000 - EXPIRY_MARGIN_MS,
     clientId,
     scopes,
-    ...(accountId === undefined ? {} : { accountId }),
+    accountId,
   };
 }
 

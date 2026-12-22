@@ -58,7 +58,7 @@ oauth.get(BANGUMI_CALLBACK_PATH, async (c) => {
   const state = c.req.query("state");
   const token = await exchangeBgmAuthorizationCode({
     code,
-    ...(state !== undefined ? { state } : {}),
+    state,
     clientId: c.env.BGM_CLIENT_ID,
     clientSecret: c.env.BGM_CLIENT_SECRET,
     redirectUri: BANGUMI_REDIRECT_URI,

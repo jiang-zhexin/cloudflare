@@ -215,7 +215,7 @@ export async function exchangeAgyAuthorizationCode(input: {
     expires: Date.now() + token.expires_in * 1000 - EXPIRY_MARGIN_MS,
     project: backend.project,
     endpoint: backend.endpoint,
-    ...(accountId === undefined ? {} : { accountId }),
+    accountId,
   };
 }
 

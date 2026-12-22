@@ -57,7 +57,7 @@ export async function exchangeBgmAuthorizationCode({
       client_secret: clientSecret.trim(),
       code,
       redirect_uri: redirectUri,
-      ...(state !== undefined ? { state } : {}),
+      state,
     }),
   });
 

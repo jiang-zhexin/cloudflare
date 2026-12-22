@@ -14,7 +14,6 @@
     "skipLibCheck": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
     "composite": true,
     "declaration": true,
     "emitDeclarationOnly": true,

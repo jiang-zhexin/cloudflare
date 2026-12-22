@@ -68,7 +68,7 @@ export async function loadPendingImageFromUrl(
 ): Promise<PendingPromptImage> {
   const response = await fetch(url, {
     credentials: "omit",
-    ...(signal === undefined ? {} : { signal }),
+    signal,
   });
   if (!response.ok) {
     throw new Error(`无法加载历史图片 ${index + 1}（HTTP ${response.status}）`);
@@ -128,11 +128,7 @@ export async function compressPromptImage(
     mimeType: prepared.mimeType,
     data: prepared.data,
     previewUrl: createImageDataUrl(prepared.mimeType, prepared.data),
-    ...(prepared.resized === undefined
-      ? {}
-      : {
-          width: prepared.resized.to.width,
-          height: prepared.resized.to.height,
-        }),
+    width: prepared.resized?.to.width,
+    height: prepared.resized?.to.height,
   };
 }

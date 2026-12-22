@@ -272,7 +272,7 @@ export function deriveSidebarTrees(
       branchCount: ordered.length,
       latestBranchId: latest.id,
       isActive,
-      ...(parentLabel === undefined ? {} : { parentLabel }),
+      parentLabel,
     });
   }
 
@@ -319,17 +319,9 @@ function extractUserContent(content: UserMessage["content"]): {
   for (const block of content) {
     if (block.type === "text") {
       textParts.push(block.text);
-    } else if (block.type === "image" && isSupportedPromptImageMimeType(block.mimeType)) {
-      const rawRef = (block as { readonly mediaRef?: unknown }).mediaRef;
-      const mediaRef = isValidMediaImageRef(rawRef) ? rawRef : undefined;
-      const data = typeof block.data === "string" && block.data.length > 0 ? block.data : undefined;
-      if (mediaRef !== undefined || data !== undefined) {
-        images.push({
-          mimeType: block.mimeType,
-          ...(data === undefined ? {} : { data }),
-          ...(mediaRef === undefined ? {} : { mediaRef }),
-        });
-      }
+    } else if (block.type === "image") {
+      const image = extractImageBlock(block);
+      if (image) images.push(image);
     }
   }
   return { rawText: textParts.join("\n"), images };
@@ -351,8 +343,8 @@ function extractImageBlock(block: {
   if (mediaRef === undefined && data === undefined) return null;
   return {
     mimeType: block.mimeType,
-    ...(data === undefined ? {} : { data }),
-    ...(mediaRef === undefined ? {} : { mediaRef }),
+    data,
+    mediaRef,
   };
 }
 
@@ -449,10 +441,10 @@ function extractAssistantContent(
     reasoningTokens !== undefined
       ? {
           text: thinkingText,
-          ...(hasRedactedThinking ? { redacted: true } : {}),
-          ...(isThinkingActive ? { active: true } : {}),
-          ...(reasoningTokens === undefined ? {} : { tokens: reasoningTokens }),
-          ...(recordedLevel === undefined ? {} : { level: recordedLevel }),
+          redacted: hasRedactedThinking || undefined,
+          active: isThinkingActive || undefined,
+          tokens: reasoningTokens,
+          level: recordedLevel,
         }
       : undefined;
 
@@ -461,30 +453,13 @@ function extractAssistantContent(
     const formatted = formatErrorMessage(message.errorMessage);
     return {
       text: text.length > 0 ? `${text}\n\n[错误] ${formatted.summary}` : formatted.summary,
-      ...(thinking === undefined ? {} : { thinking }),
-      ...(formatted.detail === undefined ? {} : { errorDetail: formatted.detail }),
+      thinking,
+      errorDetail: formatted.detail,
       toolCalls,
     };
   }
-  if (text.length > 0) {
-    return {
-      text,
-      ...(thinking === undefined ? {} : { thinking }),
-      toolCalls,
-    };
-  }
-  if (message.stopReason === "aborted" && toolCalls.length === 0) {
-    return {
-      text: "（已停止生成）",
-      ...(thinking === undefined ? {} : { thinking }),
-      toolCalls,
-    };
-  }
-  return {
-    text: "",
-    ...(thinking === undefined ? {} : { thinking }),
-    toolCalls,
-  };
+  const stopped = message.stopReason === "aborted" && toolCalls.length === 0;
+  return { text: text || (stopped ? "（已停止生成）" : ""), thinking, toolCalls };
 }
 
 function isUserMessage(message: Message | undefined): message is UserMessage {
@@ -530,15 +505,17 @@ function extractCodemodeDetailsCalls(details: unknown): readonly ToolCallView[] 
     result.push({
       callId: `c${call.id}`,
       name: call.name,
-      ...(typeof call.subject === "object" && call.subject !== null && !Array.isArray(call.subject)
-        ? { subject: call.subject }
-        : {}),
-      ...(typeof call.args === "string" && call.args.length > 0
-        ? { args: parseNestedArgs(call.args) }
-        : {}),
+      subject:
+        typeof call.subject === "object" && call.subject !== null && !Array.isArray(call.subject)
+          ? call.subject
+          : undefined,
+      args:
+        typeof call.args === "string" && call.args.length > 0
+          ? parseNestedArgs(call.args)
+          : undefined,
       status,
-      ...(typeof call.durationMs === "number" ? { durationMs: call.durationMs } : {}),
-      ...(typeof call.error === "string" && call.error.length > 0 ? { error: call.error } : {}),
+      durationMs: typeof call.durationMs === "number" ? call.durationMs : undefined,
+      error: typeof call.error === "string" && call.error.length > 0 ? call.error : undefined,
     });
   }
   return result.length > 0 ? result : undefined;
@@ -555,10 +532,10 @@ function mapLiveNestedSlots(
       callId: slot.callId.slice(slot.parentCallId.length + 1),
       name: slot.name,
       args: slot.arguments,
-      ...(slot.output ? { output: slot.output } : {}),
+      output: slot.output || undefined,
       status,
-      ...(slot.summary?.durationMs === undefined ? {} : { durationMs: slot.summary.durationMs }),
-      ...(slot.summary?.error === undefined ? {} : { error: slot.summary.error }),
+      durationMs: slot.summary?.durationMs,
+      error: slot.summary?.error,
     };
   });
 }
@@ -576,10 +553,10 @@ function buildToolCallView(
     return {
       ...base,
       status: result.isError ? "error" : "ok",
-      ...(output.length > 0 ? { output } : {}),
-      ...(images.length > 0 ? { images } : {}),
-      ...(result.isError ? { isError: true } : {}),
-      ...(nestedCalls === undefined ? {} : { nestedCalls }),
+      output: output || undefined,
+      images: images.length > 0 ? images : undefined,
+      isError: result.isError || undefined,
+      nestedCalls,
     };
   }
 
@@ -589,10 +566,8 @@ function buildToolCallView(
     return {
       ...base,
       status,
-      ...(liveSlot.output !== undefined && liveSlot.output.length > 0
-        ? { output: liveSlot.output }
-        : {}),
-      ...(nestedCalls === undefined ? {} : { nestedCalls }),
+      output: liveSlot.output || undefined,
+      nestedCalls,
     };
   }
 
@@ -675,7 +650,7 @@ function extractCompactionView(entry: EntryRecord): CompactionView | undefined {
     source,
     sourceLabel,
     summary,
-    ...(preview === undefined ? {} : { preview }),
+    preview,
   };
 }
 
@@ -706,10 +681,9 @@ function entryToChatMessage(
       role: "user",
       speaker,
       text,
-      ...(images.length > 0 ? { images } : {}),
-      ...(typeof firstModelMessage.timestamp === "number"
-        ? { timestamp: firstModelMessage.timestamp }
-        : {}),
+      images: images.length > 0 ? images : undefined,
+      timestamp:
+        typeof firstModelMessage.timestamp === "number" ? firstModelMessage.timestamp : undefined,
     };
   }
 
@@ -756,12 +730,11 @@ function entryToChatMessage(
       role: "assistant",
       speaker,
       text: text || (toolCallViews.length > 0 || thinking !== undefined ? "" : "（空回复）"),
-      ...(thinking === undefined ? {} : { thinking }),
-      ...(toolCallViews.length > 0 ? { toolCalls: toolCallViews } : {}),
-      ...(errorDetail === undefined ? {} : { errorDetail }),
-      ...(typeof firstModelMessage.timestamp === "number"
-        ? { timestamp: firstModelMessage.timestamp }
-        : {}),
+      thinking,
+      toolCalls: toolCallViews.length > 0 ? toolCallViews : undefined,
+      errorDetail,
+      timestamp:
+        typeof firstModelMessage.timestamp === "number" ? firstModelMessage.timestamp : undefined,
       isError,
     };
   }
@@ -785,11 +758,12 @@ function entryToChatMessage(
       speaker: scheduleName,
       meta: runMeta,
       text: cleanedText || rawText,
-      ...(typeof firstModelMessage.timestamp === "number"
-        ? { timestamp: firstModelMessage.timestamp }
-        : typeof data?.at === "number"
-          ? { timestamp: data.at }
-          : {}),
+      timestamp:
+        typeof firstModelMessage.timestamp === "number"
+          ? firstModelMessage.timestamp
+          : typeof data?.at === "number"
+            ? data.at
+            : undefined,
     };
   }
 
@@ -836,9 +810,9 @@ function entryToChatMessage(
         scheduleName,
         level,
         message,
-        ...(runSeq === undefined ? {} : { runSeq }),
+        runSeq,
       },
-      ...(timestamp === undefined ? {} : { timestamp }),
+      timestamp,
     };
   }
 
@@ -866,7 +840,7 @@ function entryToChatMessage(
       speaker: "上下文压缩",
       text: "",
       compaction,
-      ...(timestamp === undefined ? {} : { timestamp }),
+      timestamp,
     };
   }
 
@@ -1012,7 +986,7 @@ export function deriveConversationUsage(view: ConversationView | null): Conversa
     },
     models,
     hasUsage: totalTokens > 0 || costTotal > 0,
-    ...(cacheHitRate === undefined ? {} : { cacheHitRate }),
+    cacheHitRate,
   };
 }
 
@@ -1036,10 +1010,10 @@ export function deriveContextUsage(
   if (view === null) {
     return {
       tokens: 0,
-      ...(validWindow === undefined ? {} : { contextWindow: validWindow }),
+      contextWindow: validWindow,
       compacted: false,
       compacting,
-      ...(compactionFailure === undefined ? {} : { compactionFailure }),
+      compactionFailure,
     };
   }
 
@@ -1086,11 +1060,11 @@ export function deriveContextUsage(
 
   return {
     tokens,
-    ...(validWindow === undefined ? {} : { contextWindow: validWindow }),
-    ...(ratio === undefined ? {} : { ratio }),
+    contextWindow: validWindow,
+    ratio,
     compacted,
     compacting,
-    ...(compactionFailure === undefined ? {} : { compactionFailure }),
+    compactionFailure,
   };
 }
 
@@ -1183,13 +1157,13 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
             callId: first.toolCallId,
             name: first.toolName,
             status: first.isError ? "error" : "ok",
-            ...(output.length > 0 ? { output } : {}),
-            ...(images.length > 0 ? { images } : {}),
-            ...(first.isError ? { isError: true } : {}),
-            ...(nestedCalls === undefined ? {} : { nestedCalls }),
+            output: output || undefined,
+            images: images.length > 0 ? images : undefined,
+            isError: first.isError || undefined,
+            nestedCalls,
           },
         ],
-        ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+        timestamp: typeof first.timestamp === "number" ? first.timestamp : undefined,
       });
     }
   }
@@ -1338,8 +1312,8 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
         : live.generation?.retry
           ? "正在重试模型请求…"
           : "正在思考…",
-      ...(partialThinking === undefined ? {} : { thinking: partialThinking }),
-      ...(partialToolCalls && partialToolCalls.length > 0 ? { toolCalls: partialToolCalls } : {}),
+      thinking: partialThinking,
+      toolCalls: partialToolCalls?.length ? partialToolCalls : undefined,
       streaming: true,
     });
   }
@@ -1377,7 +1351,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
         role: "user",
         speaker,
         text,
-        ...(images.length > 0 ? { images } : {}),
+        images: images.length > 0 ? images : undefined,
         queueMode: queued.mode,
       });
     }
@@ -1400,7 +1374,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
           name: "bash",
           status: "running",
           args: { command: active.command },
-          ...(output.length > 0 ? { output } : {}),
+          output: output || undefined,
         },
       ],
     });
@@ -1449,27 +1423,24 @@ function userBashDataToChatMessage(
 
   return {
     key,
-    ...(options?.entryId === undefined
-      ? {}
-      : { entryId: options.entryId, turnEndEntryId: options.entryId }),
-    ...(options?.sourceConversationId === undefined
-      ? {}
-      : { sourceConversationId: options.sourceConversationId }),
+    entryId: options?.entryId,
+    turnEndEntryId: options?.entryId,
+    sourceConversationId: options?.sourceConversationId,
     role: "user",
     speaker: username,
     text: "",
-    ...(typeof data.at === "number" ? { timestamp: data.at } : {}),
-    ...(typeof data.requestId === "string" ? { userBashRequestId: data.requestId } : {}),
+    timestamp: typeof data.at === "number" ? data.at : undefined,
+    userBashRequestId: typeof data.requestId === "string" ? data.requestId : undefined,
     toolCalls: [
       {
         callId: `user-bash-${data.requestId ?? key}`,
         name: "bash",
         status,
         args: { command: data.command },
-        ...(durationMs === undefined ? {} : { durationMs }),
-        ...(output.length > 0 ? { output } : {}),
-        ...(errorDetail === undefined ? {} : { error: errorDetail }),
-        ...(isError ? { isError: true } : {}),
+        durationMs,
+        output: output || undefined,
+        error: errorDetail,
+        isError: isError || undefined,
       },
     ],
   };

@@ -112,9 +112,9 @@ export function resolveTreeTopology(
     const summary: ConversationTopologySummary = {
       id: record.id,
       rootId,
-      ...(meta?.title === undefined ? {} : { title: meta.title }),
-      ...(effectiveParent === undefined ? {} : { parent: effectiveParent }),
-      ...(meta?.standalone ? { standalone: true } : {}),
+      title: meta?.title,
+      parent: effectiveParent,
+      standalone: meta?.standalone || undefined,
     };
     summaries.push(summary);
     summaryById.set(summary.id, summary);
@@ -234,7 +234,7 @@ function extractAssistantSummary(message: AssistantMessage): {
   return {
     text: preview,
     toolCount,
-    ...(model === undefined ? {} : { model }),
+    model,
   };
 }
 
@@ -283,7 +283,7 @@ export function summarizeEntriesToTreeNodes(
         speaker,
         preview,
         toolCount: 0,
-        ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+        timestamp: typeof first.timestamp === "number" ? first.timestamp : undefined,
       };
       nodes.push(node);
       activeTurn = node;
@@ -308,8 +308,8 @@ export function summarizeEntriesToTreeNodes(
           speaker: "Assistant",
           preview: summary.text,
           toolCount: summary.toolCount,
-          ...(summary.model === undefined ? {} : { model: summary.model }),
-          ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+          model: summary.model,
+          timestamp: typeof first.timestamp === "number" ? first.timestamp : undefined,
         };
         nodes.push(node);
         activeTurn = node;
@@ -344,7 +344,7 @@ export function summarizeEntriesToTreeNodes(
         speaker,
         preview,
         toolCount: 0,
-        ...(typeof first.timestamp === "number" ? { timestamp: first.timestamp } : {}),
+        timestamp: typeof first.timestamp === "number" ? first.timestamp : undefined,
       };
       nodes.push(node);
       activeTurn = node;
@@ -370,7 +370,7 @@ export function summarizeEntriesToTreeNodes(
         speaker,
         preview,
         toolCount: 0,
-        ...(typeof data?.at === "number" ? { timestamp: data.at } : {}),
+        timestamp: typeof data?.at === "number" ? data.at : undefined,
       });
       continue;
     }
@@ -394,7 +394,7 @@ export function summarizeEntriesToTreeNodes(
         speaker,
         preview,
         toolCount: 0,
-        ...(typeof data?.at === "number" ? { timestamp: data.at } : {}),
+        timestamp: typeof data?.at === "number" ? data.at : undefined,
       });
       continue;
     }
@@ -430,19 +430,9 @@ export function summarizeEntriesToTreeNodes(
       }
     }
     return {
-      id: node.id,
-      entryId: node.entryId,
-      forkAtEntryId: node.forkAtEntryId,
-      conversationId: node.conversationId,
-      role: node.role,
-      speaker: node.speaker,
-      preview: node.preview,
-      ...(node.replyPreview === undefined ? {} : { replyPreview: node.replyPreview }),
-      ...(node.replyEntryId === undefined ? {} : { replyEntryId: node.replyEntryId }),
-      ...(node.toolCount > 0 ? { toolCount: node.toolCount } : {}),
-      ...(node.model === undefined ? {} : { model: node.model }),
-      ...(node.timestamp === undefined ? {} : { timestamp: node.timestamp }),
-      ...(isForkPoint ? { isForkPoint: true } : {}),
+      ...node,
+      toolCount: node.toolCount > 0 ? node.toolCount : undefined,
+      isForkPoint: isForkPoint || undefined,
     };
   });
 }

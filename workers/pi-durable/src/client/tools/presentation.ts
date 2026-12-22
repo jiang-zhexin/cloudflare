@@ -166,7 +166,7 @@ const shareFile: Renderer = ({ path, filename, ...extra }) => {
   const label = typeof filename === "string" && filename.length > 0 ? filename : undefined;
   return {
     summary: path,
-    ...(label === undefined ? {} : { meta: label }),
+    meta: label,
     extra,
     inputs: () => [],
   };

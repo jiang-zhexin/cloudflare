@@ -209,12 +209,12 @@ export class PiSessionClient extends EventTarget {
         type: "prompt.submit",
         requestId,
         whenBusy,
-        ...(model === undefined ? {} : { model }),
-        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-        ...(env === undefined ? {} : { envGrantId: env.grantId }),
-        ...(env?.cwd === undefined ? {} : { envCwd: env.cwd }),
-        ...(trimmed.length > 0 ? { content: trimmed } : {}),
-        ...(imageList === undefined ? {} : { images: imageList }),
+        model,
+        thinkingLevel,
+        envGrantId: env?.grantId,
+        envCwd: env?.cwd,
+        content: trimmed || undefined,
+        images: imageList,
       });
       if (!sent) {
         this.#awaitingNewRequestId = null;
@@ -226,8 +226,8 @@ export class PiSessionClient extends EventTarget {
       requestId: crypto.randomUUID(),
       whenBusy,
       conversationId,
-      ...(trimmed.length > 0 ? { content: trimmed } : {}),
-      ...(imageList === undefined ? {} : { images: imageList }),
+      content: trimmed || undefined,
+      images: imageList,
     });
   }
 
@@ -245,7 +245,7 @@ export class PiSessionClient extends EventTarget {
       requestId: crypto.randomUUID(),
       conversationId,
       envGrantId,
-      ...(envCwd === undefined ? {} : { envCwd }),
+      envCwd,
     });
   }
 
@@ -272,7 +272,7 @@ export class PiSessionClient extends EventTarget {
       type: "conversation.delete",
       requestId: crypto.randomUUID(),
       conversationId,
-      ...(cascade ? { cascade: true } : {}),
+      cascade: cascade || undefined,
     });
   }
 
@@ -303,13 +303,13 @@ export class PiSessionClient extends EventTarget {
       type: "conversation.fork",
       requestId,
       conversationId: options.conversationId,
-      ...(options.atEntryId === undefined ? {} : { atEntryId: options.atEntryId }),
-      ...(options.beforeEntryId === undefined ? {} : { beforeEntryId: options.beforeEntryId }),
+      atEntryId: options.atEntryId,
+      beforeEntryId: options.beforeEntryId,
       mode: options.mode,
-      ...(options.title === undefined ? {} : { title: options.title }),
-      ...(options.initialPrompt === undefined ? {} : { initialPrompt: options.initialPrompt }),
-      ...(initialImages === undefined ? {} : { initialImages }),
-      ...(options.resetEnv ? { resetEnv: true } : {}),
+      title: options.title,
+      initialPrompt: options.initialPrompt,
+      initialImages,
+      resetEnv: options.resetEnv || undefined,
     });
     if (!sent) {
       this.#awaitingNewRequestId = null;
@@ -397,10 +397,10 @@ export class PiSessionClient extends EventTarget {
       const sent = this.#send({
         type: "bash.exec",
         requestId,
-        ...(model === undefined ? {} : { model }),
-        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-        ...(env === undefined ? {} : { envGrantId: env.grantId }),
-        ...(env?.cwd === undefined ? {} : { envCwd: env.cwd }),
+        model,
+        thinkingLevel,
+        envGrantId: env?.grantId,
+        envCwd: env?.cwd,
         command: trimmed,
         excludeFromContext,
       });
@@ -451,12 +451,12 @@ export class PiSessionClient extends EventTarget {
         requestId,
         ...(conversationId === null
           ? {
-              ...(options.envGrantId === undefined ? {} : { envGrantId: options.envGrantId }),
-              ...(options.envCwd === undefined ? {} : { envCwd: options.envCwd }),
+              envGrantId: options.envGrantId,
+              envCwd: options.envCwd,
             }
           : { conversationId }),
         query: options.query,
-        ...(options.limit === undefined ? {} : { limit: options.limit }),
+        limit: options.limit,
       };
       try {
         this.#socket?.send(JSON.stringify(payload));
@@ -726,7 +726,7 @@ export class PiSessionClient extends EventTarget {
       requestId,
       conversationId,
       windowMin: DEFAULT_INITIAL_WINDOW_ENTRIES,
-      ...(afterEntryId === undefined ? {} : { afterEntryId }),
+      afterEntryId,
     };
   }
 

@@ -1,8 +1,5 @@
 {
   "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "exactOptionalPropertyTypes": false
-  },
   "references": [{ "path": "../auth" }],
   "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src"],
   "contentMappers": [

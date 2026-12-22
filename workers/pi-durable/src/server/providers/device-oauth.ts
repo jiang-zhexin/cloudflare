@@ -313,7 +313,7 @@ async function exchangeGitHubForCopilotToken(
     refresh: githubAccessToken,
     access: token,
     expires: expiresAt * 1000 - REFRESH_SKEW_MS,
-    ...(enterpriseDomain === undefined ? {} : { enterpriseUrl: enterpriseDomain }),
+    enterpriseUrl: enterpriseDomain,
   };
 }
 
@@ -354,7 +354,7 @@ async function startGitHubCopilotDevice(
     verificationUri,
     intervalSeconds: clampPollInterval(body.interval),
     expiresInSeconds: positiveSeconds(body.expires_in, DEFAULT_DEVICE_EXPIRY_SECONDS),
-    ...(enterpriseDomain === undefined ? {} : { meta: { enterpriseDomain } }),
+    meta: enterpriseDomain === undefined ? undefined : { enterpriseDomain },
   };
 }
 
@@ -416,13 +416,13 @@ async function pollGitHubCopilotDevice(
     }
     const credential: OAuthCredential = {
       ...baseCred,
-      ...(availableModelIds === undefined ? {} : { availableModelIds }),
-      ...(availableClassifierModelIds === undefined ? {} : { availableClassifierModelIds }),
+      availableModelIds,
+      availableClassifierModelIds,
     };
     return {
       status: "complete",
       credential,
-      ...(enterpriseDomain === undefined ? {} : { accountId: enterpriseDomain }),
+      accountId: enterpriseDomain,
     };
   }
 
@@ -814,7 +814,7 @@ function parseRadiusTokenResponse(body: Record<string, unknown>): OAuthCredentia
     refresh,
     expires: Date.now() + expiresIn * 1000 - RADIUS_EXPIRY_SKEW_MS,
     gateway: new URL(DEFAULT_RADIUS_GATEWAY).origin,
-    ...(scope === undefined ? {} : { scope }),
+    scope,
   };
 }
 

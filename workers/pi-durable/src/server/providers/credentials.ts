@@ -277,10 +277,10 @@ function parseModelsStoreEntry(raw: string | null): ModelsStoreEntry | undefined
   if (!Array.isArray(obj.models)) return undefined;
   return {
     models: obj.models as readonly AnyModel[],
-    ...(typeof obj.source === "string" ? { source: obj.source } : {}),
-    ...(typeof obj.lastModified === "number" ? { lastModified: obj.lastModified } : {}),
-    ...(typeof obj.checkedAt === "number" ? { checkedAt: obj.checkedAt } : {}),
-    ...(typeof obj.etag === "string" ? { etag: obj.etag } : {}),
+    source: typeof obj.source === "string" ? obj.source : undefined,
+    lastModified: typeof obj.lastModified === "number" ? obj.lastModified : undefined,
+    checkedAt: typeof obj.checkedAt === "number" ? obj.checkedAt : undefined,
+    etag: typeof obj.etag === "string" ? obj.etag : undefined,
   };
 }
 

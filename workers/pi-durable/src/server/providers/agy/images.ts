@@ -82,7 +82,7 @@ export const agyImagesApi: ProviderImages = {
             },
           }),
           redirect: "error",
-          ...(signal === undefined ? {} : { signal }),
+          signal,
         },
       );
 

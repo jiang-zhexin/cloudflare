@@ -138,10 +138,10 @@ export function validateRemoteMcpConfig(name: string, raw: unknown): RemoteMcpCo
   }
   const config: RemoteMcpConfig = {
     url,
-    ...(description ? { description } : {}),
-    ...(headers === undefined ? {} : { headers }),
-    ...(oauth === undefined ? {} : { oauth }),
-    ...(auth === undefined ? {} : { auth }),
+    description: description || undefined,
+    headers,
+    oauth,
+    auth,
   };
   return { ok: true, config };
 }
@@ -163,18 +163,14 @@ function normalizeHeaders(
 function normalizeOAuthConfig(oauth: McpOAuthConfig | undefined): McpOAuthConfig | undefined {
   if (!oauth) return undefined;
   const cleaned: McpOAuthConfig = {
-    ...(oauth.clientId?.trim() ? { clientId: oauth.clientId.trim() } : {}),
-    ...(oauth.clientSecret?.trim() ? { clientSecret: oauth.clientSecret.trim() } : {}),
-    ...(oauth.scope?.trim() ? { scope: oauth.scope.trim() } : {}),
-    ...(oauth.clientName?.trim() ? { clientName: oauth.clientName.trim() } : {}),
-    ...(oauth.clientRegistration === undefined
-      ? {}
-      : { clientRegistration: oauth.clientRegistration }),
-    ...(oauth.authServerMetadataUrl?.trim()
-      ? { authServerMetadataUrl: oauth.authServerMetadataUrl.trim() }
-      : {}),
+    clientId: oauth.clientId?.trim() || undefined,
+    clientSecret: oauth.clientSecret?.trim() || undefined,
+    scope: oauth.scope?.trim() || undefined,
+    clientName: oauth.clientName?.trim() || undefined,
+    clientRegistration: oauth.clientRegistration,
+    authServerMetadataUrl: oauth.authServerMetadataUrl?.trim() || undefined,
   };
-  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+  return Object.values(cleaned).some((value) => value !== undefined) ? cleaned : undefined;
 }
 
 export function parseStoredMcpConfig(raw: string): RemoteMcpConfig {
@@ -207,16 +203,13 @@ export function getAdditionalMcpHeaders(config: McpHttpServerConfig) {
 export function toMcpOAuthSettings(oauth: McpOAuthConfig | undefined): McpOAuthSettings {
   if (!oauth) return {};
   return {
-    ...(oauth.clientId === undefined ? {} : { clientId: oauth.clientId }),
-    ...(oauth.clientSecret === undefined ? {} : { clientSecret: oauth.clientSecret }),
-    ...(oauth.scope === undefined ? {} : { scope: oauth.scope }),
-    ...(oauth.clientName === undefined ? {} : { clientName: oauth.clientName }),
-    ...(oauth.clientRegistration === undefined
-      ? {}
-      : { clientRegistration: oauth.clientRegistration }),
-    ...(oauth.authServerMetadataUrl === undefined
-      ? {}
-      : { authServerMetadataUrl: new URL(oauth.authServerMetadataUrl) }),
+    clientId: oauth.clientId,
+    clientSecret: oauth.clientSecret,
+    scope: oauth.scope,
+    clientName: oauth.clientName,
+    clientRegistration: oauth.clientRegistration,
+    authServerMetadataUrl:
+      oauth.authServerMetadataUrl === undefined ? undefined : new URL(oauth.authServerMetadataUrl),
   };
 }
 
@@ -384,7 +377,7 @@ export function buildMcpOAuthClientOptions(options: McpOAuthOptions): McpOAuthCl
     store: new D1McpOAuthServerStore(options.db, options.mcpServerId, options.refreshQueue),
     settings: toMcpOAuthSettings(options.config.oauth),
     clientName: MCP_OAUTH_CLIENT_NAME,
-    ...(clientMetadataDocuments === undefined ? {} : { clientMetadataDocuments }),
+    clientMetadataDocuments,
   };
 }
 
@@ -408,12 +401,9 @@ function createD1McpAuthProvider(options: McpOAuthOptions): McpAuthProvider {
     },
   });
 
-  const onUnauthorized = provider.onUnauthorized;
   return {
     token: () => provider.token(),
-    ...(onUnauthorized === undefined
-      ? {}
-      : { onUnauthorized: (context) => onUnauthorized(context) }),
+    onUnauthorized: provider.onUnauthorized,
     settled: async () => {
       await Promise.allSettled([provider.settled(), pendingChallengeWrite]);
     },
@@ -512,7 +502,7 @@ export class McpClientManager {
     const invoke = async (): Promise<CallToolResult> => {
       const conn = await this.#acquire(mcpServerId);
       try {
-        return await conn.client.callTool(toolName, args, signal === undefined ? {} : { signal });
+        return await conn.client.callTool(toolName, args, { signal });
       } catch (error) {
         throw normalizeMcpAuthError(error, conn.authentication);
       }
@@ -620,8 +610,8 @@ export class McpClientManager {
     const transport = new StreamableHttpTransport({
       url: config.url,
       openGetStream: false,
-      ...(config.headers === undefined ? {} : { headers: config.headers }),
-      ...(authProvider === undefined ? {} : { authProvider }),
+      headers: config.headers,
+      authProvider,
       fetch: (url, init) => {
         if (new URL(url).origin === env.MCP_ORIGIN) {
           return this.#mcp.fetch(url, { ...init, redirect: "error" });
@@ -799,7 +789,7 @@ function buildGrantNamespace(grant: {
   return {
     name: mcpNamespace(grant.alias),
     description,
-    ...(instructions === undefined ? {} : { instructions }),
+    instructions,
   };
 }
 

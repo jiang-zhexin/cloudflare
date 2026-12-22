@@ -257,15 +257,15 @@ export interface ProjectSettingsSnapshot {
 export interface ScopedModelRefPatch {
   readonly provider: string;
   readonly modelId: string;
-  readonly type?: ScopedModelType | undefined;
+  readonly type?: ScopedModelType;
 }
 
 export interface ProjectSettingsPatch {
-  readonly defaultModel?: ModelRef | null | undefined;
-  readonly defaultThinkingLevel?: ThinkingLevel | null | undefined;
-  readonly enabledModels?: readonly ScopedModelRefPatch[] | null | undefined;
-  readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null | undefined;
-  readonly defaultEnvGrantId?: string | undefined;
+  readonly defaultModel?: ModelRef | null;
+  readonly defaultThinkingLevel?: ThinkingLevel | null;
+  readonly enabledModels?: readonly ScopedModelRefPatch[] | null;
+  readonly builtinTools?: Readonly<Record<string, BuiltinToolConfig>> | null;
+  readonly defaultEnvGrantId?: string;
 }
 
 const scopedModelRefKey = (model: ScopedModelRefPatch): string =>
@@ -746,15 +746,11 @@ export class Session extends DurableObject<Env> {
     }
 
     const normalizedSettings: ProjectAgentSettings = {
-      ...(cleanedDefaultModel === undefined ? {} : { defaultModel: cleanedDefaultModel }),
-      ...(cleanedDefaultThinkingLevel === undefined
-        ? {}
-        : { defaultThinkingLevel: cleanedDefaultThinkingLevel }),
-      ...(cleanedEnabledModels === undefined ? {} : { enabledModels: cleanedEnabledModels }),
-      ...(cleanedBuiltinTools === undefined ? {} : { builtinTools: cleanedBuiltinTools }),
-      ...(cleanedDefaultEnvGrantId === undefined
-        ? {}
-        : { defaultEnvGrantId: cleanedDefaultEnvGrantId }),
+      defaultModel: cleanedDefaultModel,
+      defaultThinkingLevel: cleanedDefaultThinkingLevel,
+      enabledModels: cleanedEnabledModels,
+      builtinTools: cleanedBuiltinTools,
+      defaultEnvGrantId: cleanedDefaultEnvGrantId,
     };
     if (settingsChanged) {
       await this.ctx.storage.put(SETTINGS_STORAGE_KEY, normalizedSettings);
@@ -1096,20 +1092,7 @@ export class Session extends DurableObject<Env> {
         project_id: projectId,
       });
       if (existing === null) {
-        const nextSettings: ProjectAgentSettings = {
-          ...(this.#settings.defaultModel === undefined
-            ? {}
-            : { defaultModel: this.#settings.defaultModel }),
-          ...(this.#settings.defaultThinkingLevel === undefined
-            ? {}
-            : { defaultThinkingLevel: this.#settings.defaultThinkingLevel }),
-          ...(this.#settings.enabledModels === undefined
-            ? {}
-            : { enabledModels: this.#settings.enabledModels }),
-          ...(this.#settings.builtinTools === undefined
-            ? {}
-            : { builtinTools: this.#settings.builtinTools }),
-        };
+        const { defaultEnvGrantId: _removed, ...nextSettings } = this.#settings;
         await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
         this.#settings = nextSettings;
       }
@@ -1202,15 +1185,7 @@ export class Session extends DurableObject<Env> {
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
     if (projectId !== undefined) await this.#ensureProjectId(projectId);
     return {
-      ...(this.#settings.defaultModel === undefined
-        ? {}
-        : { defaultModel: this.#settings.defaultModel }),
-      ...(this.#settings.defaultThinkingLevel === undefined
-        ? {}
-        : { defaultThinkingLevel: this.#settings.defaultThinkingLevel }),
-      ...(this.#settings.enabledModels === undefined
-        ? {}
-        : { enabledModels: this.#settings.enabledModels }),
+      ...this.#settings,
       builtinTools: resolveAllBuiltinToolSettings(this.#settings.builtinTools),
       defaultEnvGrantId: this.#resolveEffectiveDefaultEnvGrantId(),
     };
@@ -1344,13 +1319,11 @@ export class Session extends DurableObject<Env> {
     }
 
     const nextSettings: ProjectAgentSettings = {
-      ...(nextDefaultModel === undefined ? {} : { defaultModel: nextDefaultModel }),
-      ...(nextDefaultThinkingLevel === undefined
-        ? {}
-        : { defaultThinkingLevel: nextDefaultThinkingLevel }),
-      ...(nextEnabledModels === undefined ? {} : { enabledModels: nextEnabledModels }),
-      ...(nextBuiltinTools === undefined ? {} : { builtinTools: nextBuiltinTools }),
-      ...(nextDefaultEnvGrantId === undefined ? {} : { defaultEnvGrantId: nextDefaultEnvGrantId }),
+      defaultModel: nextDefaultModel,
+      defaultThinkingLevel: nextDefaultThinkingLevel,
+      enabledModels: nextEnabledModels,
+      builtinTools: nextBuiltinTools,
+      defaultEnvGrantId: nextDefaultEnvGrantId,
     };
 
     await this.ctx.storage.put(SETTINGS_STORAGE_KEY, nextSettings);
@@ -2032,12 +2005,13 @@ export class Session extends DurableObject<Env> {
           input.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
         );
         await configure(tx, conv.id, {
-          ...(input.model === undefined ? {} : { model: input.model }),
-          ...(input.model === undefined && input.thinkingLevel === undefined
-            ? {}
-            : { thinkingLevel: clampedThinking }),
-          ...(resolvedPowerShell ? { extensions: { add: [this.#powershellToolExtension] } } : {}),
-          ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
+          model: input.model,
+          thinkingLevel:
+            input.model === undefined && input.thinkingLevel === undefined
+              ? undefined
+              : clampedThinking,
+          extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
+          cwd: resolvedCwd,
         });
         const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
         envDoc.grantId = resolvedEnvGrant.id;
@@ -2250,10 +2224,10 @@ export class Session extends DurableObject<Env> {
           ownership: { kind: "ownerless" },
         });
         await configure(tx, forkedRecord.id, {
-          ...(copiedModel === undefined ? {} : { model: copiedModel }),
-          ...(copiedThinking === undefined ? {} : { thinkingLevel: copiedThinking }),
-          ...(copiedHasPowerShell ? { extensions: { add: [this.#powershellToolExtension] } } : {}),
-          ...(copiedCwd === undefined ? {} : { cwd: copiedCwd }),
+          model: copiedModel,
+          thinkingLevel: copiedThinking,
+          extensions: copiedHasPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
+          cwd: copiedCwd,
         });
         const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
         forkedEnv.grantId = copiedGrantId;
@@ -2316,7 +2290,7 @@ export class Session extends DurableObject<Env> {
     return {
       conversationId: forkResult.conversationId,
       created: forkResult.created,
-      ...(submissionId === undefined ? {} : { submissionId }),
+      submissionId,
     };
   }
 
@@ -2391,8 +2365,8 @@ export class Session extends DurableObject<Env> {
           socket,
           command.conversationId as ConversationId,
           {
-            ...(command.afterEntryId === undefined ? {} : { afterEntryId: command.afterEntryId }),
-            ...(command.windowMin === undefined ? {} : { windowMin: command.windowMin }),
+            afterEntryId: command.afterEntryId,
+            windowMin: command.windowMin,
           },
         );
         this.#send(socket, {
@@ -2401,7 +2375,7 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: command.conversationId,
-          ...(watchId === undefined ? {} : { watchId }),
+          watchId,
         });
         return;
       }
@@ -2413,7 +2387,7 @@ export class Session extends DurableObject<Env> {
           setConnectionState(socket, {
             userId: state.userId,
             username: state.username,
-            ...(state.watchId === undefined ? {} : { watchId: state.watchId }),
+            watchId: state.watchId,
           });
         }
         this.#send(socket, {
@@ -2479,7 +2453,7 @@ export class Session extends DurableObject<Env> {
             setConnectionState(conn, {
               userId: connState.userId,
               username: connState.username,
-              ...(connState.watchId === undefined ? {} : { watchId: connState.watchId }),
+              watchId: connState.watchId,
             });
             this.#send(conn, { type: "conversation.deleted", conversationId: deletedId });
           }
@@ -2509,9 +2483,7 @@ export class Session extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: forkResult.conversationId,
-          ...(forkResult.submissionId === undefined
-            ? {}
-            : { submissionId: forkResult.submissionId }),
+          submissionId: forkResult.submissionId,
         });
         return;
       }
@@ -2537,12 +2509,8 @@ export class Session extends DurableObject<Env> {
         );
         const page = await conversation.entries(
           {
-            ...(command.minEntryId === undefined
-              ? {}
-              : { minEntryId: command.minEntryId as EntryId }),
-            ...(command.maxEntryId === undefined
-              ? {}
-              : { maxEntryId: command.maxEntryId as EntryId }),
+            minEntryId: command.minEntryId as EntryId | undefined,
+            maxEntryId: command.maxEntryId as EntryId | undefined,
             order: command.order ?? "descending",
           },
           command.limit,
@@ -2560,7 +2528,7 @@ export class Session extends DurableObject<Env> {
           conversationId: conversation.id,
           page: {
             items: projectedItems,
-            ...(page.next === undefined ? {} : { next: page.next }),
+            next: page.next,
           },
         });
         return;
@@ -2912,7 +2880,7 @@ export class Session extends DurableObject<Env> {
       matches: result.value.matches.map((match) => ({
         path: match.path,
         dir: match.dir,
-        ...(match.marks === undefined ? {} : { marks: match.marks }),
+        marks: match.marks,
       })),
       complete: result.value.complete,
       truncated: result.value.truncated,
@@ -2929,8 +2897,8 @@ export class Session extends DurableObject<Env> {
       cwd: active.cwd,
       startedAt: active.startedAt,
       output: snapshot.text,
-      ...(snapshot.droppedLines > 0 ? { droppedLines: snapshot.droppedLines } : {}),
-      ...(snapshot.droppedBytes > 0 ? { droppedBytes: snapshot.droppedBytes } : {}),
+      droppedLines: snapshot.droppedLines > 0 ? snapshot.droppedLines : undefined,
+      droppedBytes: snapshot.droppedBytes > 0 ? snapshot.droppedBytes : undefined,
     };
   }
 
@@ -2989,12 +2957,13 @@ export class Session extends DurableObject<Env> {
           command.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
         );
         await configure(tx, conv.id, {
-          ...(command.model === undefined ? {} : { model: command.model }),
-          ...(command.model === undefined && command.thinkingLevel === undefined
-            ? {}
-            : { thinkingLevel: clampedThinking }),
-          ...(resolvedPowerShell ? { extensions: { add: [this.#powershellToolExtension] } } : {}),
-          ...(resolvedCwd === undefined ? {} : { cwd: resolvedCwd }),
+          model: command.model,
+          thinkingLevel:
+            command.model === undefined && command.thinkingLevel === undefined
+              ? undefined
+              : clampedThinking,
+          extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
+          cwd: resolvedCwd,
         });
         const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
         envDoc.grantId = resolvedEnvGrant.id;
@@ -3168,11 +3137,11 @@ export class Session extends DurableObject<Env> {
           requestId: active.requestId,
           command: active.command,
           output: snapshot.text,
-          ...(exitCode === undefined ? {} : { exitCode }),
-          ...(cancelled ? { cancelled: true } : {}),
-          ...(truncated ? { truncated: true } : {}),
-          ...(fullOutputPath === undefined ? {} : { fullOutputPath }),
-          ...(errorMessage === undefined ? {} : { error: errorMessage }),
+          exitCode,
+          cancelled: cancelled || undefined,
+          truncated: truncated || undefined,
+          fullOutputPath,
+          error: errorMessage,
           excludeFromContext: active.excludeFromContext,
           username: active.username,
           cwd: active.cwd,
@@ -3298,8 +3267,8 @@ export class Session extends DurableObject<Env> {
         grantedBy: row.granted_by,
         grantedByName: row.granted_by_name,
         online: onlineByHostId.get(row.host_id) ?? false,
-        ...(row.host_os ? { os: row.host_os } : {}),
-        ...(row.host_arch ? { arch: row.host_arch } : {}),
+        os: row.host_os || undefined,
+        arch: row.host_arch || undefined,
       })),
     ];
   }
@@ -3329,7 +3298,7 @@ export class Session extends DurableObject<Env> {
         enriched.push({
           ...summary,
           envGrantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID,
-          ...(agentDoc.cwd === undefined ? {} : { envCwd: agentDoc.cwd }),
+          envCwd: agentDoc.cwd,
         });
       }
       return enriched;
@@ -3385,7 +3354,7 @@ export class Session extends DurableObject<Env> {
           const page = await tx.scanEntries(
             {
               conversationId: cid,
-              ...(minEntryId === undefined ? {} : { minEntryId }),
+              minEntryId,
               order: "ascending",
             },
             TREE_ENTRY_SCAN_PAGE,
@@ -3405,10 +3374,8 @@ export class Session extends DurableObject<Env> {
 
         branches.push({
           id: summary.id,
-          ...(summary.title === undefined ? {} : { title: summary.title }),
-          ...(summary.id !== rootId && summary.parent !== undefined
-            ? { parent: summary.parent }
-            : {}),
+          title: summary.title,
+          parent: summary.id === rootId ? undefined : summary.parent,
           isRunning,
           viewers,
           ownEntryCount: ownEntries.length,
@@ -3418,7 +3385,7 @@ export class Session extends DurableObject<Env> {
 
       return {
         rootId,
-        ...(rootSummary?.title === undefined ? {} : { rootTitle: rootSummary.title }),
+        rootTitle: rootSummary?.title,
         branches,
       };
     }, BACKGROUND_CONTEXT);
@@ -3454,7 +3421,7 @@ export class Session extends DurableObject<Env> {
       username: state.username,
       conversationId,
       watchId,
-      ...(lastPersistedEntryId === undefined ? {} : { lastEntryId: lastPersistedEntryId }),
+      lastEntryId: lastPersistedEntryId,
     });
 
     const projectedView = await projectConversationView(view.value, conversationId, this.#mediaKey);

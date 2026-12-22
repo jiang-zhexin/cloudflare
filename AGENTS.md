@@ -26,6 +26,7 @@ workers/
   - `nub run build`：构建静态资源与 Worker 产物（`cf build`）
   - `nub run deploy`：部署到 Cloudflare（`cf deploy`）
 - 改动完成后应确保对应 Worker 的 `nub run check` 与根目录的 `nub run fmt` / `nub run lint` 全部通过。
+- **TypeScript 可选属性**：保持 `strict` 和 `noUncheckedIndexedAccess` 开启，不启用 `exactOptionalPropertyTypes`。普通可选属性直接赋值，允许 `undefined`；仅在配置合并、增量更新、属性存在性判断等需要区分「字段缺失」与 `undefined` 的场景中显式省略字段。
 
 ## 核心架构原则
 
@@ -36,14 +37,7 @@ workers/
 - **Worker 入口保持精简**：`src/index.ts` 仅导出默认 Hono `app` 及必要的 Durable Object / `WorkerEntrypoint` 类，不在入口文件中堆积路由逻辑。
 - **输入校验**：API 请求体与参数统一使用 `valibot` 配合 `@hono/standard-validator`。
 
-### 2. 端到端静态类型推导
-
-- **拒绝手写冗余 DTO**：类型一律从源头推导。
-- **Hono RPC**：服务端路由必须链式注册并显式标明 HTTP 状态码（如 `c.json(data, 200)`），导出 `type ApiType = typeof api`；前端通过 `hc<ApiType>("/api")` 调用。
-- **跨 Worker RPC**：在 `cloudflare.config.ts` 使用 `bindings.worker` 绑定目标 Worker 的 `WorkerEntrypoint`，并在 `tsconfig.json` 配置 TypeScript Project References（`references`），直接复用目标 Worker 与 Better Auth 的返回类型。
-- **严格 TypeScript**：遵循根目录 `exactOptionalPropertyTypes: true` 与 `noUncheckedIndexedAccess: true`，构造含可选属性的对象时避免显式传入 `undefined`。
-
-### 3. 统一认证与多子域约定
+### 2. 统一认证与多子域约定
 
 - 认证逻辑集中在 `workers/auth`（生产域 `auth.zhexin.org`），业务 Worker（如 `pi.zhexin.org`）通过 `AUTH` Service Binding 调用 `getSession` / `getUsersByIds`，不重复实现登录与会话管理。
 - 自有服务地址只在各 Worker 的 `cloudflare.config.ts` 中按 `mode` 用 `bindings.text()` 声明（`AUTH_ORIGIN`、`PI_ORIGIN`、`MCP_ORIGIN`）。统一使用 `http(s)://host[:port]`，不带尾斜杠、路径、查询或片段。路径以 `/` 开头，直接拼接，不在运行时清理尾斜杠或从请求推导服务地址。
@@ -51,7 +45,7 @@ workers/
 - 静态页面在 Astro frontmatter 从 `cloudflare:workers` 的 `env` 读取公开配置；仅将浏览器需要的公开值通过 HTML 属性传递，不暴露 Secret。
 - 前端请求返回 `401` 时统一跳转至认证中心 `/login?callbackURL=<当前地址>`。
 
-### 4. 数据库与 Reylo 规范
+### 3. 数据库与 Reylo 规范
 
 - Session DO 的数据管理全权交给 Harness，不手动读写 this.ctx.storage。
 - 使用 Cloudflare D1 + **Reylo** 管理 Schema、迁移与强类型查询：
@@ -64,7 +58,7 @@ workers/
   2. `nub run reylo migrate dev`
   3. 应用本地 D1 迁移（`cf d1 migrations apply <id> --local --dir reylo/migrations` 或 `nub run dev:init`）
 
-### 5. 对话界面与 Harness 的通信边界
+### 4. 对话界面与 Harness 的通信边界
 
 - **对话交互统一走 WebSocket**：Chat 界面与 Durable Object / `@earendil-works/pi-durable` Harness 之间的所有直接交互（包括发送消息、中止生成、打开/分离/重命名/删除/分叉对话、拉取历史条目与对话树、调整对话级模型与思考等级等）一律通过项目的 WebSocket 协议（`src/shared/protocol.ts` + `PiSessionClient`）完成，**禁止**为对话级 Harness 操作新增或使用 HTTP RPC（Hono 路由 + DO RPC）。
 - **HTTP RPC 仅限控制面与项目级设置**：HTTP API 与 DO RPC 仅用于工作台/项目级控制面操作（如项目增删改查、项目级设置 `settings`、凭证与 MCP 授权同步、成员管理与踢出、销毁 DO 等）以及页面初始化所需的项目元信息与模型目录。

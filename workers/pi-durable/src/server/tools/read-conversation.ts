@@ -92,10 +92,10 @@ function extractEntryText(entry: EntryRecord): {
 
   return {
     text: parts.join("\n"),
-    ...(toolName === undefined ? {} : { toolName }),
-    ...(toolCallId === undefined ? {} : { toolCallId }),
-    ...(isError === undefined ? {} : { isError }),
-    ...(timestamp === undefined ? {} : { timestamp }),
+    toolName,
+    toolCallId,
+    isError,
+    timestamp,
   };
 }
 
@@ -292,8 +292,8 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
               {
                 conversationId: api.conversationId,
                 order,
-                ...(minEntryId === undefined ? {} : { minEntryId }),
-                ...(maxEntryId === undefined ? {} : { maxEntryId }),
+                minEntryId,
+                maxEntryId,
               },
               SCAN_PAGE_SIZE,
               cursor,
@@ -344,7 +344,7 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
                 entryId: entry.id,
                 index: block.index,
                 mimeType: block.mimeType,
-                ...(block.filename === undefined ? {} : { filename: block.filename }),
+                filename: block.filename,
                 mediaKey: deps.mediaKey,
               });
               const isImage = block.mimeType.toLowerCase().startsWith("image/");

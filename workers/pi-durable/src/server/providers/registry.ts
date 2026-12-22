@@ -523,7 +523,7 @@ export function createProjectModels(
 ): MutableModels {
   const models = createModels({
     credentials,
-    ...(options?.modelsStore === undefined ? {} : { modelsStore: options.modelsStore }),
+    modelsStore: options?.modelsStore,
   });
   for (const entry of PROVIDER_REGISTRY) {
     const provider = createRegisteredProvider(entry.id, options?.fetchImpl);
@@ -680,8 +680,8 @@ function summarizeProvider({ id, name }: Pick<Provider, "id" | "name">): Provide
     id,
     name,
     authTypes: entry?.authTypes ?? [],
-    ...(entry?.oauthFlow === undefined ? {} : { oauthFlow: entry.oauthFlow }),
-    ...(entry?.oauthLabel === undefined ? {} : { oauthLabel: entry.oauthLabel }),
+    oauthFlow: entry?.oauthFlow,
+    oauthLabel: entry?.oauthLabel,
   };
 }
 

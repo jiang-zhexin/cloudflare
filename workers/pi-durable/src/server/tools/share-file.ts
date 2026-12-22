@@ -50,7 +50,7 @@ async function runArgvCommand(
     argv,
     {
       inheritEnv: true,
-      ...(extraEnv === undefined ? {} : { env: extraEnv }),
+      env: extraEnv,
       onOutput: (chunk, _ctx, info) => {
         if (info.stream === "stdout" && stdout.length < 4096) {
           stdout += chunk;

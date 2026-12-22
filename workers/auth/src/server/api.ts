@@ -167,8 +167,8 @@ export const api = app
       }
 
       const approveOptions = {
-        ...(body.scopes !== undefined ? { scope: body.scopes } : {}),
-        ...(body.remember && { remember: { secret: c.env.OAUTH_CONSENT_SECRET } }),
+        scope: body.scopes,
+        remember: body.remember ? { secret: c.env.OAUTH_CONSENT_SECRET } : undefined,
       };
       const approved = await oauth.approveConsent(c.req.raw, body.handle, approveOptions);
 

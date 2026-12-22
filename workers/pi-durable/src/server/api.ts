@@ -745,7 +745,7 @@ const api = baseApp
     let started;
     try {
       started = await startDeviceOAuthFlow(provider, {
-        ...(enterpriseDomain ? { enterpriseDomain } : {}),
+        enterpriseDomain: enterpriseDomain || undefined,
         signal: AbortSignal.timeout(15_000),
       });
     } catch (error) {
@@ -854,7 +854,7 @@ const api = baseApp
       result = await pollDeviceOAuthFlow(pending.provider, {
         deviceCode: pending.device_code,
         currentInterval: pending.interval_seconds,
-        ...(meta === undefined ? {} : { meta }),
+        meta,
         signal: AbortSignal.timeout(20_000),
       });
     } catch (error) {
@@ -1193,7 +1193,7 @@ const api = baseApp
       started = await startMcpSignIn({
         ...clientOptions,
         redirectUrl: MCP_OAUTH_CALLBACK_URL,
-        ...(challenge === undefined ? {} : { challenge }),
+        challenge,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "无法启动 MCP OAuth 授权流程。";
@@ -1310,7 +1310,7 @@ const api = baseApp
       authorizationUrl: flow.authorization_url,
       redirectUrl: flow.authorization_redirect_url,
       state: flow.state,
-      ...(flow.scope === null ? {} : { scope: flow.scope }),
+      scope: flow.scope ?? undefined,
     };
 
     try {
@@ -1325,7 +1325,7 @@ const api = baseApp
         response: {
           code,
           state,
-          ...(iss ? { iss } : {}),
+          iss: iss || undefined,
         },
       });
     } catch (error) {
@@ -1600,10 +1600,10 @@ const api = baseApp
       {
         projectId,
         filename: query.filename,
-        ...(query.conversationId === undefined ? {} : { conversationId: query.conversationId }),
-        ...(query.envGrantId === undefined ? {} : { envGrantId: query.envGrantId }),
-        ...(query.envCwd === undefined ? {} : { envCwd: query.envCwd }),
-        ...(contentLength === undefined ? {} : { contentLength }),
+        conversationId: query.conversationId,
+        envGrantId: query.envGrantId,
+        envCwd: query.envCwd,
+        contentLength,
       },
       body,
     );

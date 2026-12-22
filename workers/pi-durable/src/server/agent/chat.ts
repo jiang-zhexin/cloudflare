@@ -253,7 +253,7 @@ export function createChatHarnessOptions(options: {
           ? requestedThinking
           : clampThinkingLevel(resolvedDefault, requestedThinking);
       return configure(tx, conversation.id, {
-        ...(defaultModel === undefined ? {} : { model: defaultModel }),
+        model: defaultModel,
         thinkingLevel,
       });
     },

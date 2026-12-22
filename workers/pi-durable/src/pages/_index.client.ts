@@ -1006,7 +1006,7 @@ class WorkspaceHome extends HTMLElement {
       started = await apiClient.startDeviceOAuth(
         {
           provider,
-          ...(enterpriseDomain ? { enterpriseDomain } : {}),
+          enterpriseDomain: enterpriseDomain || undefined,
         },
         signal,
       );
@@ -2112,27 +2112,26 @@ class WorkspaceHome extends HTMLElement {
 
     const config: CreateMcpServerInput["config"] = {
       url,
-      ...(description ? { description } : {}),
+      description: description || undefined,
       headers,
       authentication:
         mode === "provider"
           ? { kind: "provider", credentialId }
           : mode === "authorization"
-            ? { kind: "authorization", ...(key ? { key } : {}) }
+            ? { kind: "authorization", key: key || undefined }
             : {
                 kind: "oauth",
                 settings: {
-                  ...(oauthClientId ? { clientId: oauthClientId } : {}),
-                  ...(oauthClientSecret ? { clientSecret: oauthClientSecret } : {}),
-                  ...(oauthScope ? { scope: oauthScope } : {}),
-                  ...(oauthClientRegistration === "auto" ||
-                  oauthClientRegistration === "dcr" ||
-                  oauthClientRegistration === "cimd"
-                    ? { clientRegistration: oauthClientRegistration }
-                    : {}),
-                  ...(oauthAuthServerMetadataUrl
-                    ? { authServerMetadataUrl: oauthAuthServerMetadataUrl }
-                    : {}),
+                  clientId: oauthClientId || undefined,
+                  clientSecret: oauthClientSecret || undefined,
+                  scope: oauthScope || undefined,
+                  clientRegistration:
+                    oauthClientRegistration === "auto" ||
+                    oauthClientRegistration === "dcr" ||
+                    oauthClientRegistration === "cimd"
+                      ? oauthClientRegistration
+                      : undefined,
+                  authServerMetadataUrl: oauthAuthServerMetadataUrl || undefined,
                 },
               },
     };
