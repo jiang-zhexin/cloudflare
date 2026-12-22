@@ -2,6 +2,7 @@
 import ArrowLeftIcon from "@/assets/icons/arrow-left.svg";
 import EllipsisIcon from "@/assets/icons/ellipsis.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
+import SaveActions from "@/components/SaveActions.astro";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Layout from "@/layouts/Layout.astro";
 import { listProviderSummaries } from "@/server/providers/registry.ts";
@@ -24,7 +25,6 @@ const CODEMODE_MODEL_SECTIONS = [
     description: "启用或禁用本项目codemode中可调用的图像生成模型。",
     searchId: "image-models-search-input",
     searchLabel: "搜索生图模型",
-    saveLabel: "保存生图模型",
     emptyText: "当前已授权的凭证暂不提供生图模型，可在下方",
   },
   {
@@ -34,7 +34,6 @@ const CODEMODE_MODEL_SECTIONS = [
     description: "启用或禁用本项目codemode中可调用的分类与决策模型。",
     searchId: "classifier-models-search-input",
     searchLabel: "搜索决策模型",
-    saveLabel: "保存决策模型",
     emptyText: "当前已授权的凭证暂不提供决策模型，可在下方",
   },
 ] as const;
@@ -93,12 +92,7 @@ const CODEMODE_MODEL_SECTIONS = [
                 <label for="project-name-input">项目名称</label>
                 <input id="project-name-input" name="name" type="text" maxlength="100" required />
               </div>
-              <div class="form-footer">
-                <span class="inline-status" data-rename-status role="status"></span>
-                <button type="submit" class="primary" data-owner-only>
-                  保存名称
-                </button>
-              </div>
+              <SaveActions target="name" label="项目名称" />
             </form>
           </section>
 
@@ -157,16 +151,14 @@ const CODEMODE_MODEL_SECTIONS = [
                       </div>
                     </div>
                   </div>
-                  <div class="default-thinking-actions">
-                    <span class="inline-status" data-default-thinking-status role="status"></span>
-                    <button type="submit" class="primary" data-default-thinking-save disabled>
-                      保存
-                    </button>
-                  </div>
+                  <SaveActions target="thinking" label="默认思考等级" />
                 </div>
-                <p id="default-thinking-hint" class="field-hint" data-default-thinking-hint>
-                  默认思考等级。
-                </p>
+                <p
+                  id="default-thinking-hint"
+                  class="field-hint"
+                  data-default-thinking-hint
+                  hidden
+                ></p>
               </div>
             </form>
 
@@ -239,17 +231,7 @@ const CODEMODE_MODEL_SECTIONS = [
               <div class="models-scroll" data-models-list></div>
               <p class="field-hint models-preserved-note" data-models-preserved-note hidden></p>
 
-              <div class="form-footer models-footer">
-                <span class="inline-status" data-models-status role="status"></span>
-                <div class="form-footer-actions">
-                  <button type="button" data-action="discard-models-changes" hidden>
-                    取消更改
-                  </button>
-                  <button type="button" class="primary" data-action="save-models" disabled>
-                    保存语言模型
-                  </button>
-                </div>
-              </div>
+              <SaveActions target="models" label="语言模型" />
             </div>
 
             <template data-model-filter-chip-template>
@@ -297,6 +279,7 @@ const CODEMODE_MODEL_SECTIONS = [
                     设为默认
                   </button>
                 </div>
+                <p class="save-error" data-default-model-status role="status"></p>
               </li>
             </template>
 
@@ -384,17 +367,7 @@ const CODEMODE_MODEL_SECTIONS = [
                 <div class="models-scroll" data-models-list />
                 <p class="field-hint models-preserved-note" data-models-preserved-note hidden />
 
-                <div class="form-footer models-footer">
-                  <span class="inline-status" data-models-status role="status" />
-                  <div class="form-footer-actions">
-                    <button type="button" data-action="discard-models-changes" hidden>
-                      取消更改
-                    </button>
-                    <button type="button" class="primary" data-action="save-models" disabled>
-                      {section.saveLabel}
-                    </button>
-                  </div>
-                </div>
+                <SaveActions target="models" label={section.title} />
               </div>
             </section>
           ))}
@@ -437,12 +410,7 @@ const CODEMODE_MODEL_SECTIONS = [
           </section>
 
           <section class="card" id="builtin-tools">
-            <div class="card-head">
-              <div>
-                <h2 id="builtin-tools-heading">内置工具</h2>
-                <p>配置内置工具。</p>
-              </div>
-            </div>
+            <h2 id="builtin-tools-heading">内置工具</h2>
 
             <form
               class="stack-form builtin-tools-form"
@@ -486,17 +454,7 @@ const CODEMODE_MODEL_SECTIONS = [
                   );
                 })}
               </ul>
-              <div class="form-footer builtin-tools-footer">
-                <span class="inline-status" data-builtin-tools-status role="status"></span>
-                <div class="form-footer-actions">
-                  <button type="button" data-action="discard-builtin-tools-changes" hidden>
-                    取消更改
-                  </button>
-                  <button type="submit" class="primary" data-builtin-tools-save disabled>
-                    保存内置工具
-                  </button>
-                </div>
-              </div>
+              <SaveActions target="builtin-tools" label="内置工具" />
             </form>
           </section>
 
@@ -559,8 +517,9 @@ const CODEMODE_MODEL_SECTIONS = [
                 <label for="default-env-grant-select">新对话默认执行环境</label>
                 <div class="env-default-controls">
                   <select id="default-env-grant-select" data-default-env-select></select>
-                  <span class="inline-status" data-default-env-status role="status"></span>
+                  <span class="env-feedback" data-env-feedback aria-hidden="true"></span>
                 </div>
+                <p class="save-error" data-default-env-status role="status"></p>
                 <p class="field-hint">
                   新建空白对话时自动选中该环境；发送首条消息后该对话的执行环境将锁定。
                 </p>
@@ -1199,21 +1158,25 @@ const CODEMODE_MODEL_SECTIONS = [
     outline: 1px solid var(--ring);
     outline-offset: 0;
   }
-  .form-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-  .form-footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .inline-status {
-    color: var(--fg-muted);
+  .save-error {
+    margin: 0;
+    color: var(--danger-fg);
     font-size: 0.84rem;
+  }
+  .model-item .save-error:not(:empty) {
+    padding-inline: 0.75rem;
+    padding-block-end: 0.4rem;
+  }
+  .model-default-btn:not([hidden]) {
+    position: relative;
+    margin-inline-start: 1rem;
+  }
+  .model-default-btn::before {
+    position: absolute;
+    inset-inline-end: calc(100% + 0.35rem);
+    inset-block: 0;
+    margin-block: auto;
+    color: var(--accent-fg);
   }
 
   /* Scoped models manager */
@@ -1242,15 +1205,6 @@ const CODEMODE_MODEL_SECTIONS = [
     align-items: baseline;
     justify-content: space-between;
     gap: 0.5rem;
-  }
-  .default-thinking-actions {
-    margin-inline-start: auto;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 0.6rem;
-    padding-block-end: 0.05rem;
   }
   .thinking-slider-wrap {
     position: relative;
@@ -1707,10 +1661,6 @@ const CODEMODE_MODEL_SECTIONS = [
     opacity: 0.55;
     cursor: not-allowed;
   }
-  .models-footer {
-    margin-block-start: 0.15rem;
-  }
-
   .text-link {
     color: var(--accent-fg);
     text-decoration: none;
@@ -1892,45 +1842,75 @@ const CODEMODE_MODEL_SECTIONS = [
       text-decoration: underline;
     }
   }
-  .builtin-tools-footer {
-    margin-block-start: 0.35rem;
-  }
+</style>
 
-  button {
-    padding: 0.32rem 0.78rem;
-    border: 1px solid var(--border);
-    border-radius: 0.42rem;
-    background: var(--surface);
-    color: var(--fg);
-    font: inherit;
-    font-size: 0.84rem;
-    cursor: pointer;
+<style is:global>
+  project-settings {
+    button {
+      padding: 0.32rem 0.78rem;
+      border: 1px solid var(--border);
+      border-radius: 0.42rem;
+      background: var(--surface);
+      color: var(--fg);
+      font: inherit;
+      font-size: 0.84rem;
+      cursor: pointer;
+    }
+    button[hidden] {
+      display: none;
+    }
+    button:not(:disabled):hover {
+      background: var(--surface-subtle);
+      border-color: var(--border-strong);
+    }
+    button:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 2px;
+    }
+    button:disabled {
+      color: var(--fg-subtle);
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    button.primary {
+      border-color: transparent;
+      background: var(--accent);
+      color: var(--accent-on);
+      font-weight: 550;
+    }
+    button.primary:not(:disabled):hover {
+      background: var(--accent-hover);
+    }
+
+    [data-feedback="saving"]::before {
+      content: "";
+      box-sizing: border-box;
+      inline-size: 1em;
+      block-size: 1em;
+      border: 0.13em solid currentColor;
+      border-inline-end-color: transparent;
+      border-radius: 50%;
+      @media (prefers-reduced-motion: no-preference) {
+        animation: settings-spin 0.75s linear infinite;
+      }
+    }
+    [data-feedback="success"]::before {
+      content: "";
+      inline-size: 0.75em;
+      block-size: 0.4em;
+      border-inline-start: 0.14em solid currentColor;
+      border-block-end: 0.14em solid currentColor;
+      transform: translateY(-0.1em) rotate(-45deg);
+    }
   }
-  button[hidden] {
-    display: none;
+  @keyframes settings-spin {
+    to {
+      transform: rotate(1turn);
+    }
   }
-  button:not(:disabled):hover {
-    background: var(--surface-subtle);
-    border-color: var(--border-strong);
-  }
-  button:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
-  button:disabled {
-    color: var(--fg-subtle);
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-  button.primary {
-    border-color: transparent;
-    background: var(--accent);
-    color: var(--accent-on);
-    font-weight: 550;
-  }
-  button.primary:not(:disabled):hover {
-    background: var(--accent-hover);
-  }
+</style>
+
+<style>
   button.danger-btn,
   .danger button {
     border-color: var(--danger-border);
@@ -2098,13 +2078,18 @@ const CODEMODE_MODEL_SECTIONS = [
     display: none;
   }
   .env-default-controls {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 24rem) 1rem;
     align-items: center;
-    flex-wrap: wrap;
     gap: 0.6rem;
   }
-  .env-default-controls select {
-    max-inline-size: 24rem;
+  .env-feedback {
+    display: grid;
+    place-items: center;
+    color: var(--accent-fg);
+  }
+  [data-default-env-status]:empty {
+    position: absolute;
   }
   .env-status-badge {
     display: inline-flex;

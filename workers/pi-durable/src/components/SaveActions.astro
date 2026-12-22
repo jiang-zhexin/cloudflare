@@ -1,0 +1,84 @@
+---
+interface Props {
+  label: string;
+  target: "name" | "thinking" | "models" | "builtin-tools";
+}
+
+const { label, target } = Astro.props;
+---
+
+<div class="save-actions" data-save-actions={target} data-label={label}>
+  <span data-save-notice role="status"></span>
+  <div class="buttons">
+    <button
+      type="button"
+      data-action={`discard-${target}-changes`}
+      aria-label={`取消${label}更改`}
+      hidden
+    >
+      取消
+    </button>
+    <button
+      type={target === "models" ? "button" : "submit"}
+      data-action={target === "models" ? "save-models" : undefined}
+      class="primary"
+      data-save-button
+      aria-label={`保存${label}`}
+      disabled
+    >
+      保存
+    </button>
+  </div>
+</div>
+
+<style>
+  .save-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-inline-start: auto;
+    min-inline-size: 0;
+  }
+  .save-actions[hidden] {
+    display: none;
+  }
+  .save-actions:not([data-save-actions="thinking"]) {
+    inline-size: 100%;
+  }
+  [data-save-actions="thinking"] {
+    flex: 0 1 8.5rem;
+  }
+  [data-save-notice] {
+    color: var(--fg-muted);
+    font-size: 0.84rem;
+  }
+  .save-actions:has([data-feedback="error"]) [data-save-notice] {
+    color: var(--danger-fg);
+  }
+  .buttons {
+    margin-inline-start: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  button.primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    min-inline-size: 4.5rem;
+    padding-inline: 0.35rem;
+    white-space: nowrap;
+  }
+  button.primary[data-feedback="success"] {
+    opacity: 1;
+    color: var(--accent-fg);
+    background: color-mix(in oklch, var(--accent) 12%, transparent);
+    cursor: default;
+  }
+  button.primary[data-feedback="saving"] {
+    opacity: 0.85;
+    cursor: progress;
+  }
+</style>

@@ -30,6 +30,7 @@ import {
   resolveDefaultProjectModel,
   type SettingsModelItem,
 } from "@/client/models.ts";
+import { SaveFeedback } from "@/client/save-feedback.ts";
 import {
   BUILTIN_TOOLS_CATALOG,
   isBuiltinToolExposure,
@@ -61,15 +62,7 @@ interface ModelSectionState {
   searchQuery: string;
   providerFilter: string;
   statusFilter: ModelStatusFilter;
-  saving: boolean;
-  statusNotice: string;
 }
-
-const MODEL_SECTION_LABELS: Readonly<Record<ScopedModelType, string>> = {
-  chat: "语言模型",
-  classifier: "决策模型",
-  image: "生图模型",
-};
 
 function createInitialModelSectionState(): ModelSectionState {
   return {
@@ -78,8 +71,6 @@ function createInitialModelSectionState(): ModelSectionState {
     searchQuery: "",
     providerFilter: "all",
     statusFilter: "all",
-    saving: false,
-    statusNotice: "",
   };
 }
 
@@ -104,11 +95,18 @@ class ProjectSettings extends HTMLElement {
     image: createInitialModelSectionState(),
   };
   #draftDefaultThinkingLevel: ThinkingLevel = "off";
-  #savingDefaultThinking = false;
-  #defaultThinkingStatusNotice = "";
   #draftBuiltinTools = new Map<BuiltinToolId, BuiltinToolMode>();
-  #savingBuiltinTools = false;
-  #builtinToolsStatusNotice = "";
+  #feedback = {
+    name: new SaveFeedback(),
+    thinking: new SaveFeedback(),
+    tools: new SaveFeedback(),
+    chat: new SaveFeedback(),
+    image: new SaveFeedback(),
+    classifier: new SaveFeedback(),
+    defaultModel: new SaveFeedback(),
+    env: new SaveFeedback(),
+  };
+  #defaultModelFeedbackKey = "";
 
   get #isOwner() {
     return this.#detail?.project.role === "owner";
@@ -128,8 +126,8 @@ class ProjectSettings extends HTMLElement {
   get #renameForm() {
     return this.querySelector<HTMLFormElement>("[data-rename-form]");
   }
-  get #renameStatus() {
-    return this.querySelector<HTMLElement>("[data-rename-status]");
+  get #nameInput() {
+    return this.querySelector<HTMLInputElement>("#project-name-input");
   }
   get #defaultThinkingForm() {
     return this.querySelector<HTMLFormElement>("[data-default-thinking-form]");
@@ -145,12 +143,6 @@ class ProjectSettings extends HTMLElement {
   }
   get #defaultThinkingTicks() {
     return this.querySelector<HTMLElement>("[data-default-thinking-ticks]");
-  }
-  get #defaultThinkingSaveBtn() {
-    return this.querySelector<HTMLButtonElement>("[data-default-thinking-save]");
-  }
-  get #defaultThinkingStatus() {
-    return this.querySelector<HTMLElement>("[data-default-thinking-status]");
   }
   get #defaultThinkingHint() {
     return this.querySelector<HTMLElement>("[data-default-thinking-hint]");
@@ -174,12 +166,7 @@ class ProjectSettings extends HTMLElement {
       filterSummary: section?.querySelector<HTMLElement>("[data-models-filter-summary]") ?? null,
       list: section?.querySelector<HTMLElement>("[data-models-list]") ?? null,
       preservedNote: section?.querySelector<HTMLElement>("[data-models-preserved-note]") ?? null,
-      status: section?.querySelector<HTMLElement>("[data-models-status]") ?? null,
-      saveBtn:
-        section?.querySelector<HTMLButtonElement>('button[data-action="save-models"]') ?? null,
-      discardBtn:
-        section?.querySelector<HTMLButtonElement>('button[data-action="discard-models-changes"]') ??
-        null,
+      actions: section?.querySelector<HTMLElement>('[data-save-actions="models"]') ?? null,
     };
   }
   get #modelFilterChipTemplate() {
@@ -205,17 +192,6 @@ class ProjectSettings extends HTMLElement {
   }
   get #builtinToolsList() {
     return this.querySelector<HTMLUListElement>("[data-builtin-tools-list]");
-  }
-  get #builtinToolsStatus() {
-    return this.querySelector<HTMLElement>("[data-builtin-tools-status]");
-  }
-  get #builtinToolsSaveBtn() {
-    return this.querySelector<HTMLButtonElement>("[data-builtin-tools-save]");
-  }
-  get #builtinToolsDiscardBtn() {
-    return this.querySelector<HTMLButtonElement>(
-      'button[data-action="discard-builtin-tools-changes"]',
-    );
   }
   get #credsStatus() {
     return this.querySelector<HTMLElement>("[data-creds-status]");
@@ -397,6 +373,14 @@ class ProjectSettings extends HTMLElement {
       this.#backChatLink.href = buildProjectUrl(projectId, conversationId);
     }
 
+    this.#nameInput?.addEventListener(
+      "input",
+      () => {
+        this.#feedback.name.reset();
+        this.#renderRename();
+      },
+      { signal },
+    );
     this.#renameForm?.addEventListener("submit", (event) => void this.#onRename(event), {
       signal,
     });
@@ -743,6 +727,7 @@ class ProjectSettings extends HTMLElement {
 
   disconnectedCallback() {
     this.#controller?.abort();
+    for (const feedback of Object.values(this.#feedback)) feedback.reset();
   }
 
   #setGlobalStatus(message: string) {
@@ -792,10 +777,10 @@ class ProjectSettings extends HTMLElement {
     if (this.#pageTitle) this.#pageTitle.textContent = `${detail.project.name} · 设置`;
     if (this.#ownerNote) this.#ownerNote.hidden = this.#isOwner;
 
-    const nameInput = this.querySelector<HTMLInputElement>("#project-name-input");
-    if (nameInput) {
-      nameInput.value = detail.project.name;
-      nameInput.disabled = !this.#isOwner;
+    if (this.#nameInput) this.#nameInput.value = detail.project.name;
+    this.#renderRename();
+    for (const actions of this.querySelectorAll<HTMLElement>("[data-save-actions]")) {
+      actions.hidden = !this.#isOwner;
     }
 
     for (const el of this.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
@@ -832,7 +817,6 @@ class ProjectSettings extends HTMLElement {
       state.draftScopeMode = "scoped";
       state.draftEnabledKeys = new Set(savedSet);
     }
-    state.statusNotice = "";
   }
 
   #resetModelsDraftFromDetail() {
@@ -1045,7 +1029,6 @@ class ProjectSettings extends HTMLElement {
     this.#renderModelsProviderTabs(type, boundProviders);
     this.#renderModelsStatusTabs(type);
     this.#renderModelsList(type);
-    this.#syncModelsSummaryAndFooter(type);
     if (type === "chat") {
       this.#renderDefaultThinkingLevel();
     }
@@ -1130,7 +1113,6 @@ class ProjectSettings extends HTMLElement {
 
     btn.dataset.providerId = providerId;
     btn.dataset.modelId = modelId;
-    btn.disabled = this.#modelSections.chat.saving;
 
     if (isExplicitDefault) {
       btn.dataset.action = "clear-default-model";
@@ -1262,6 +1244,7 @@ class ProjectSettings extends HTMLElement {
   #syncModelsSummaryAndFooter(type: ScopedModelType) {
     const state = this.#modelSections[type];
     const refs = this.#getModelSectionRefs(type);
+    if (refs.panel?.hidden) return;
     const boundProviders = getBoundProjectProvidersForType(this.#providers, this.#detail, type);
     const boundProviderIds = new Set(boundProviders.map((p) => p.provider.id));
 
@@ -1356,32 +1339,51 @@ class ProjectSettings extends HTMLElement {
       defaultModel !== undefined &&
       !this.#isDraftModelEnabled("chat", defaultModel.provider, defaultModel.modelId);
 
-    if (refs.saveBtn) {
-      refs.saveBtn.disabled = !this.#isOwner || state.saving || !dirty;
+    const warning = emptyMeansAll
+      ? "未选择模型，保存后将启用全部语言模型。"
+      : defaultWillBeCleared
+        ? "保存后将清除当前默认模型。"
+        : "";
+    const locked = this.#modelsSaving;
+    this.#feedback[type].renderActions(refs.actions, dirty, warning, locked);
+    if (!refs.list) return;
+    const editingLocked =
+      !this.#isOwner ||
+      this.#feedback[type].saving ||
+      (type === "chat" && this.#feedback.defaultModel.saving);
+    for (const box of refs.list.querySelectorAll<HTMLInputElement>("input[type=checkbox]")) {
+      if (box.disabled !== editingLocked) box.disabled = editingLocked;
     }
-    if (refs.discardBtn) {
-      refs.discardBtn.hidden = !this.#isOwner || !dirty;
-      refs.discardBtn.disabled = state.saving;
-    }
-    if (type === "chat" && refs.list) {
+    if (type === "chat") {
       for (const btn of refs.list.querySelectorAll<HTMLButtonElement>("[data-model-default-btn]")) {
-        btn.disabled = state.saving;
+        if (btn.disabled !== locked) btn.disabled = locked;
+        const key = encodeModelKey(btn.dataset.providerId ?? "", btn.dataset.modelId ?? "");
+        const active = key === this.#defaultModelFeedbackKey;
+        if (!active && !btn.hasAttribute("data-feedback")) continue;
+        const notice = btn
+          .closest(".model-item")
+          ?.querySelector<HTMLElement>("[data-default-model-status]");
+        if (!notice) continue;
+        if (active) {
+          this.#feedback.defaultModel.renderAuto(btn, notice, "默认模型");
+        } else {
+          delete btn.dataset.feedback;
+          notice.textContent = "";
+        }
       }
     }
-    if (refs.status) {
-      const label = MODEL_SECTION_LABELS[type];
-      if (state.statusNotice) {
-        refs.status.textContent = state.statusNotice;
-      } else if (emptyMeansAll) {
-        refs.status.textContent = `未勾选任何${label}，保存后将默认启用全部${label}。`;
-      } else if (defaultWillBeCleared) {
-        refs.status.textContent = "有未保存的更改（保存后将清除已禁用的默认模型）。";
-      } else if (dirty) {
-        refs.status.textContent = "有未保存的更改。";
-      } else {
-        refs.status.textContent = "";
-      }
-    }
+  }
+
+  // All model sections write a single enabledModels payload.
+  get #modelsSaving() {
+    return (
+      this.#feedback.defaultModel.saving ||
+      SCOPED_MODEL_TYPES.some((type) => this.#feedback[type].saving)
+    );
+  }
+
+  #syncModelFeedback() {
+    for (const type of SCOPED_MODEL_TYPES) this.#syncModelsSummaryAndFooter(type);
   }
 
   #syncProviderGroupHeader(groupEl: Element) {
@@ -1407,7 +1409,8 @@ class ProjectSettings extends HTMLElement {
     if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
 
     const state = this.#modelSections[type];
-    state.statusNotice = "";
+    this.#feedback[type].reset();
+    if (type === "chat") this.#feedback.defaultModel.reset();
     const groupEl = target.closest(".model-provider-group");
 
     if (target.hasAttribute("data-model-toggle")) {
@@ -1463,132 +1466,62 @@ class ProjectSettings extends HTMLElement {
     }
   }
 
+  #applyModelSettings(settings: ProjectDetail["settings"], savedType: ScopedModelType) {
+    if (!this.#detail) return;
+    const reset = SCOPED_MODEL_TYPES.filter(
+      (type) => type === savedType || !this.#isModelsDirty(type),
+    );
+    this.#detail = { ...this.#detail, settings };
+    for (const type of reset) this.#resetModelSectionDraftFromDetail(type);
+    this.#renderScopedModels();
+  }
+
   async #onSaveModels(type: ScopedModelType) {
-    const state = this.#modelSections[type];
-    if (!this.#isOwner || state.saving || !this.#isModelsDirty(type)) return;
-
-    const dirtyBeforeSave = new Set<ScopedModelType>(
-      SCOPED_MODEL_TYPES.filter(
-        (candidate) => candidate !== type && this.#isModelsDirty(candidate),
-      ),
+    if (!this.#isOwner || this.#modelsSaving || !this.#isModelsDirty(type)) return;
+    await this.#feedback[type].run(
+      this.#controller?.signal,
+      () => this.#syncModelFeedback(),
+      async () => {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          enabledModels: this.#buildEnabledModelsPayload(type),
+        });
+        this.#applyModelSettings(settings, type);
+      },
     );
-
-    state.saving = true;
-    state.statusNotice = "";
-    this.#syncModelsSummaryAndFooter(type);
-
-    try {
-      const enabledModelsPayload = this.#buildEnabledModelsPayload(type);
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        enabledModels: enabledModelsPayload,
-      });
-      if (this.#detail) {
-        this.#detail = { ...this.#detail, settings };
-      }
-      for (const candidate of SCOPED_MODEL_TYPES) {
-        if (candidate === type || !dirtyBeforeSave.has(candidate)) {
-          this.#resetModelSectionDraftFromDetail(candidate);
-        }
-      }
-      state.statusNotice = `${MODEL_SECTION_LABELS[type]}配置已保存。`;
-      this.#renderScopedModels();
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      state.statusNotice =
-        error instanceof ApiError
-          ? error.message
-          : `保存${MODEL_SECTION_LABELS[type]}失败，请重试。`;
-      this.#syncModelsSummaryAndFooter(type);
-    } finally {
-      state.saving = false;
-      this.#syncModelsSummaryAndFooter(type);
-    }
   }
 
-  async #onSetDefaultModel(providerId: string, modelId: string) {
-    const state = this.#modelSections.chat;
-    if (!this.#isOwner || state.saving || !this.#detail) return;
-    if (!this.#isDraftModelEnabled("chat", providerId, modelId)) return;
+  async #onChangeDefaultModel(providerId: string, modelId: string, clear: boolean) {
+    if (!this.#isOwner || this.#modelsSaving || !this.#detail) return;
+    if (!clear && !this.#isDraftModelEnabled("chat", providerId, modelId)) return;
+    const serverEnabledSet = buildEnabledModelSet(this.#detail.settings.enabledModels, "chat");
+    const needsScopeSave =
+      !clear &&
+      this.#isModelsDirty("chat") &&
+      !isModelEnabledInSet(serverEnabledSet, providerId, modelId);
+    this.#defaultModelFeedbackKey = encodeModelKey(providerId, modelId);
+    if (needsScopeSave) this.#feedback.chat.reset();
 
-    const dirtyBeforeSave = new Set<ScopedModelType>(
-      SCOPED_MODEL_TYPES.filter(
-        (candidate) => candidate !== "chat" && this.#isModelsDirty(candidate),
-      ),
-    );
-
-    state.saving = true;
-    state.statusNotice = "";
-    this.#syncModelsSummaryAndFooter("chat");
-
-    try {
-      const serverEnabledSet = buildEnabledModelSet(this.#detail.settings.enabledModels, "chat");
-      const needsScopeSave =
-        this.#isModelsDirty("chat") && !isModelEnabledInSet(serverEnabledSet, providerId, modelId);
-
-      const defaultModel: ModelRef = {
-        provider: providerId as ModelRef["provider"],
-        modelId,
-      };
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        defaultModel,
-        ...(needsScopeSave ? { enabledModels: this.#buildEnabledModelsPayload("chat") } : {}),
-      });
-      this.#detail = { ...this.#detail, settings };
-      if (needsScopeSave) {
-        for (const candidate of SCOPED_MODEL_TYPES) {
-          if (candidate === "chat" || !dirtyBeforeSave.has(candidate)) {
-            this.#resetModelSectionDraftFromDetail(candidate);
-          }
+    await this.#feedback.defaultModel.run(
+      this.#controller?.signal,
+      () => this.#syncModelFeedback(),
+      async () => {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          defaultModel: clear ? null : { provider: providerId as ModelRef["provider"], modelId },
+          ...(needsScopeSave ? { enabledModels: this.#buildEnabledModelsPayload("chat") } : {}),
+        });
+        if (needsScopeSave) {
+          this.#applyModelSettings(settings, "chat");
+        } else if (this.#detail) {
+          this.#detail = { ...this.#detail, settings };
+          this.#renderModelsList("chat");
+          this.#renderDefaultThinkingLevel();
         }
-      }
-      const catalogEntry = findCatalogModel(this.#providers, providerId, modelId);
-      const modelLabel = catalogEntry?.model.name ?? modelId;
-      state.statusNotice = `已将「${modelLabel}」设为默认模型。`;
-      if (needsScopeSave) {
-        this.#renderScopedModels();
-      } else {
-        this.#renderModelsList("chat");
-        this.#renderDefaultThinkingLevel();
-      }
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      state.statusNotice = error instanceof ApiError ? error.message : "设置默认模型失败，请重试。";
-      this.#syncModelsSummaryAndFooter("chat");
-    } finally {
-      state.saving = false;
-      this.#syncModelsSummaryAndFooter("chat");
-    }
-  }
-
-  async #onClearDefaultModel() {
-    const state = this.#modelSections.chat;
-    if (!this.#isOwner || state.saving || !this.#detail) return;
-
-    state.saving = true;
-    state.statusNotice = "";
-    this.#syncModelsSummaryAndFooter("chat");
-
-    try {
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        defaultModel: null,
-      });
-      this.#detail = { ...this.#detail, settings };
-      state.statusNotice = "已取消默认模型，将自动使用字母序首个可用模型。";
-      this.#renderModelsList("chat");
-      this.#renderDefaultThinkingLevel();
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      state.statusNotice = error instanceof ApiError ? error.message : "取消默认模型失败，请重试。";
-      this.#syncModelsSummaryAndFooter("chat");
-    } finally {
-      state.saving = false;
-      this.#syncModelsSummaryAndFooter("chat");
-    }
+      },
+    );
   }
 
   #resetDefaultThinkingFromDetail() {
     this.#draftDefaultThinkingLevel = this.#detail?.settings.defaultThinkingLevel ?? "off";
-    this.#defaultThinkingStatusNotice = "";
   }
 
   #isDefaultThinkingDirty(): boolean {
@@ -1601,8 +1534,6 @@ class ProjectSettings extends HTMLElement {
     const slider = this.#defaultThinkingSlider;
     const output = this.#defaultThinkingValue;
     const ticks = this.#defaultThinkingTicks;
-    const saveBtn = this.#defaultThinkingSaveBtn;
-    const status = this.#defaultThinkingStatus;
     const hint = this.#defaultThinkingHint;
     if (!slider) return;
 
@@ -1614,7 +1545,7 @@ class ProjectSettings extends HTMLElement {
     slider.max = String(maxIndex);
     slider.step = "1";
     slider.value = String(activeIndex);
-    slider.disabled = !this.#isOwner || this.#savingDefaultThinking;
+    slider.disabled = !this.#isOwner || this.#feedback.thinking.saving;
     slider.style.setProperty("--attr-min", "0");
     slider.style.setProperty("--attr-max", String(maxIndex));
     slider.style.setProperty("--control-value", String(activeIndex));
@@ -1637,24 +1568,14 @@ class ProjectSettings extends HTMLElement {
       }
     }
 
-    const dirty = this.#isDefaultThinkingDirty();
-    if (saveBtn) {
-      saveBtn.disabled = !this.#isOwner || this.#savingDefaultThinking || !dirty;
-    }
-
-    if (status) {
-      if (this.#savingDefaultThinking) {
-        status.textContent = "保存中…";
-      } else if (this.#defaultThinkingStatusNotice) {
-        status.textContent = this.#defaultThinkingStatusNotice;
-      } else if (dirty) {
-        status.textContent = "有未保存的更改。";
-      } else {
-        status.textContent = "";
-      }
-    }
+    this.#feedback.thinking.renderActions(
+      this.querySelector('[data-save-actions="thinking"]'),
+      this.#isDefaultThinkingDirty(),
+    );
 
     if (hint) {
+      hint.hidden = true;
+      hint.textContent = "";
       const resolvedDefault = resolveDefaultProjectModel(this.#providers, this.#detail);
       if (resolvedDefault) {
         const supported = getModelThinkingLevels(this.#providers, resolvedDefault.model);
@@ -1667,14 +1588,11 @@ class ProjectSettings extends HTMLElement {
           );
           const modelName = catalogEntry?.model.name ?? resolvedDefault.model.modelId;
           const onlyOff = supported.length === 1 && supported[0] === "off";
+          hint.hidden = false;
           hint.textContent = onlyOff
             ? `当前模型（${modelName}）不支持思考模式，新对话将自动使用 off；切换至推理模型时仍会应用 ${this.#draftDefaultThinkingLevel}。`
             : `当前模型（${modelName}）不支持 ${this.#draftDefaultThinkingLevel}，新对话将自动调整为 ${effective}。`;
-        } else {
-          hint.textContent = "默认思考等级。";
         }
-      } else {
-        hint.textContent = "默认思考等级。";
       }
     }
   }
@@ -1687,36 +1605,25 @@ class ProjectSettings extends HTMLElement {
     );
     const level = THINKING_LEVELS[index] ?? "off";
     this.#draftDefaultThinkingLevel = level;
-    this.#defaultThinkingStatusNotice = "";
+    this.#feedback.thinking.reset();
     this.#renderDefaultThinkingLevel();
   }
 
   async #onSaveDefaultThinking(event: SubmitEvent) {
     event.preventDefault();
-    if (!this.#isOwner || this.#savingDefaultThinking || !this.#isDefaultThinkingDirty()) return;
-
-    this.#savingDefaultThinking = true;
-    this.#defaultThinkingStatusNotice = "";
-    this.#renderDefaultThinkingLevel();
-
-    try {
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        defaultThinkingLevel:
-          this.#draftDefaultThinkingLevel === "off" ? null : this.#draftDefaultThinkingLevel,
-      });
-      if (this.#detail) {
-        this.#detail = { ...this.#detail, settings };
-      }
-      this.#resetDefaultThinkingFromDetail();
-      this.#defaultThinkingStatusNotice = "已保存。";
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      this.#defaultThinkingStatusNotice =
-        error instanceof ApiError ? error.message : "保存默认思考等级失败，请重试。";
-    } finally {
-      this.#savingDefaultThinking = false;
-      this.#renderDefaultThinkingLevel();
-    }
+    if (!this.#isOwner || !this.#isDefaultThinkingDirty()) return;
+    await this.#feedback.thinking.run(
+      this.#controller?.signal,
+      () => this.#renderDefaultThinkingLevel(),
+      async () => {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          defaultThinkingLevel:
+            this.#draftDefaultThinkingLevel === "off" ? null : this.#draftDefaultThinkingLevel,
+        });
+        if (this.#detail) this.#detail = { ...this.#detail, settings };
+        this.#resetDefaultThinkingFromDetail();
+      },
+    );
   }
 
   #readCompiledProviderSummaries(): readonly { readonly id: string; readonly name: string }[] {
@@ -1836,7 +1743,6 @@ class ProjectSettings extends HTMLElement {
     for (const tool of BUILTIN_TOOLS_CATALOG) {
       this.#draftBuiltinTools.set(tool.id, this.#savedBuiltinToolMode(tool));
     }
-    this.#builtinToolsStatusNotice = "";
   }
 
   #hasBuiltinToolsDraftChanges(): boolean {
@@ -1857,7 +1763,7 @@ class ProjectSettings extends HTMLElement {
       const group = row.querySelector<HTMLFieldSetElement>("[data-builtin-tool-modes]");
       if (mode === undefined || !group) continue;
 
-      group.disabled = !this.#isOwner || this.#savingBuiltinTools;
+      group.disabled = !this.#isOwner || this.#feedback.tools.saving;
       for (const input of group.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
         input.checked = input.value === mode;
       }
@@ -1867,28 +1773,14 @@ class ProjectSettings extends HTMLElement {
   }
 
   #renderBuiltinToolsFooter() {
-    const dirty = this.#hasBuiltinToolsDraftChanges();
-    if (this.#builtinToolsSaveBtn) {
-      this.#builtinToolsSaveBtn.hidden = !this.#isOwner;
-      this.#builtinToolsSaveBtn.disabled = !this.#isOwner || this.#savingBuiltinTools || !dirty;
-    }
-    if (this.#builtinToolsDiscardBtn) {
-      this.#builtinToolsDiscardBtn.hidden = !this.#isOwner || !dirty;
-      this.#builtinToolsDiscardBtn.disabled = this.#savingBuiltinTools;
-    }
-    if (this.#builtinToolsStatus) {
-      if (this.#builtinToolsStatusNotice) {
-        this.#builtinToolsStatus.textContent = this.#builtinToolsStatusNotice;
-      } else if (dirty) {
-        this.#builtinToolsStatus.textContent = "有未保存的更改。";
-      } else {
-        this.#builtinToolsStatus.textContent = "";
-      }
-    }
+    this.#feedback.tools.renderActions(
+      this.querySelector('[data-save-actions="builtin-tools"]'),
+      this.#hasBuiltinToolsDraftChanges(),
+    );
   }
 
   #onBuiltinToolsListChange(event: Event) {
-    if (!this.#isOwner || this.#savingBuiltinTools) return;
+    if (!this.#isOwner || this.#feedback.tools.saving) return;
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || input.type !== "radio" || !input.checked) return;
 
@@ -1898,13 +1790,13 @@ class ProjectSettings extends HTMLElement {
     if (mode !== "disabled" && !isBuiltinToolExposure(mode)) return;
 
     this.#draftBuiltinTools.set(toolId, mode);
-    this.#builtinToolsStatusNotice = "";
+    this.#feedback.tools.reset();
     this.#renderBuiltinToolsFooter();
   }
 
   async #onSaveBuiltinTools(event: SubmitEvent) {
     event.preventDefault();
-    if (!this.#isOwner || !this.#detail || this.#savingBuiltinTools) return;
+    if (!this.#isOwner || !this.#detail) return;
     if (!this.#hasBuiltinToolsDraftChanges()) return;
 
     const savedTools = this.#detail.settings.builtinTools;
@@ -1918,29 +1810,17 @@ class ProjectSettings extends HTMLElement {
           : { enabled: true, exposure: mode };
     }
 
-    this.#savingBuiltinTools = true;
-    this.#builtinToolsStatusNotice = "正在保存内置工具配置…";
-    this.#renderBuiltinTools();
-
-    try {
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        builtinTools: payload,
-      });
-      if (this.#detail) {
-        this.#detail = { ...this.#detail, settings };
-      }
-      this.#resetBuiltinToolsDraftFromDetail();
-      this.#builtinToolsStatusNotice = "内置工具配置已保存。";
-      this.#renderBuiltinTools();
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      this.#builtinToolsStatusNotice =
-        error instanceof ApiError ? error.message : "保存内置工具配置失败，请重试。";
-      this.#renderBuiltinTools();
-    } finally {
-      this.#savingBuiltinTools = false;
-      this.#renderBuiltinTools();
-    }
+    await this.#feedback.tools.run(
+      this.#controller?.signal,
+      () => this.#renderBuiltinTools(),
+      async () => {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          builtinTools: payload,
+        });
+        if (this.#detail) this.#detail = { ...this.#detail, settings };
+        this.#resetBuiltinToolsDraftFromDetail();
+      },
+    );
   }
 
   #renderGrantMcpOptions() {
@@ -2094,19 +1974,30 @@ class ProjectSettings extends HTMLElement {
     list.replaceChildren(...nodes);
   }
 
+  #renderRename() {
+    const input = this.#nameInput;
+    if (!input) return;
+    input.disabled = !this.#isOwner || this.#feedback.name.saving;
+    const name = input.value.trim();
+    this.#feedback.name.renderActions(
+      this.querySelector('[data-save-actions="name"]'),
+      name !== this.#detail?.project.name,
+    );
+    input.setCustomValidity(name ? "" : "请输入项目名称。");
+  }
+
   async #onRename(event: SubmitEvent) {
     event.preventDefault();
-    if (!this.#isOwner || !this.#renameForm) return;
-    const name = String(new FormData(this.#renameForm).get("name") ?? "").trim();
-    if (!name) return;
+    const input = this.#nameInput;
+    const name = input?.value.trim();
+    if (!this.#isOwner || !input || !name || name === this.#detail?.project.name) return;
 
-    const btn = this.#renameForm.querySelector<HTMLButtonElement>('button[type="submit"]');
-    if (btn) btn.disabled = true;
-    if (this.#renameStatus) this.#renameStatus.textContent = "";
-
-    try {
-      const { project } = await apiClient.renameProject(this.#projectId, name);
-      if (this.#detail) {
+    await this.#feedback.name.run(
+      this.#controller?.signal,
+      () => this.#renderRename(),
+      async () => {
+        const { project } = await apiClient.renameProject(this.#projectId, name);
+        if (!this.#detail) return;
         this.#detail = {
           ...this.#detail,
           project: {
@@ -2115,19 +2006,11 @@ class ProjectSettings extends HTMLElement {
             updated_at: project.updated_at,
           },
         };
+        input.value = project.name;
         if (this.#pageTitle) this.#pageTitle.textContent = `${project.name} · 设置`;
         document.title = `设置 · ${project.name} · Zhexin Cloud`;
-      }
-      if (this.#renameStatus) this.#renameStatus.textContent = "已保存。";
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      if (this.#renameStatus) {
-        this.#renameStatus.textContent =
-          error instanceof ApiError ? error.message : "保存失败，请重试。";
-      }
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+      },
+    );
   }
 
   async #onBindCredential(event: SubmitEvent) {
@@ -2277,20 +2160,33 @@ class ProjectSettings extends HTMLElement {
         this.#renderModelsList(type);
         break;
       }
-      case "set-default-model": {
-        const providerId = button.dataset.providerId;
-        const modelId = button.dataset.modelId;
+      case "set-default-model":
+      case "clear-default-model": {
+        const { providerId, modelId, action } = button.dataset;
         if (!providerId || !modelId) return;
-        await this.#onSetDefaultModel(providerId, modelId);
+        await this.#onChangeDefaultModel(providerId, modelId, action === "clear-default-model");
         break;
       }
-      case "clear-default-model": {
-        await this.#onClearDefaultModel();
+      case "discard-name-changes": {
+        if (!this.#nameInput || !this.#detail) return;
+        this.#nameInput.value = this.#detail.project.name;
+        this.#feedback.name.reset();
+        this.#renderRename();
+        this.#nameInput.focus();
+        break;
+      }
+      case "discard-thinking-changes": {
+        this.#feedback.thinking.reset();
+        this.#resetDefaultThinkingFromDetail();
+        this.#renderDefaultThinkingLevel();
+        this.#defaultThinkingSlider?.focus();
         break;
       }
       case "discard-models-changes": {
         const type = this.#getModelSectionTypeFromElement(button);
         if (!type) return;
+        this.#feedback[type].reset();
+        if (type === "chat") this.#feedback.defaultModel.reset();
         this.#resetModelSectionDraftFromDetail(type);
         this.#renderModelSection(type);
         break;
@@ -2302,6 +2198,7 @@ class ProjectSettings extends HTMLElement {
         break;
       }
       case "discard-builtin-tools-changes": {
+        this.#feedback.tools.reset();
         this.#resetBuiltinToolsDraftFromDetail();
         this.#renderBuiltinTools();
         break;
@@ -2644,7 +2541,7 @@ class ProjectSettings extends HTMLElement {
       }
       defaultSelect.replaceChildren(...options);
       defaultSelect.value = detail.settings.defaultEnvGrantId || detail.sandbox.id;
-      defaultSelect.disabled = !this.#isOwner;
+      defaultSelect.disabled = !this.#isOwner || this.#feedback.env.saving;
     }
   }
 
@@ -2744,30 +2641,27 @@ class ProjectSettings extends HTMLElement {
   }
 
   async #onChangeDefaultEnv() {
-    if (!this.#isOwner || !this.#defaultEnvSelect) return;
-    const value = this.#defaultEnvSelect.value.trim();
-    this.#defaultEnvSelect.disabled = true;
-    if (this.#defaultEnvStatus) this.#defaultEnvStatus.textContent = "保存中…";
-
-    try {
-      const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
-        defaultEnvGrantId: value || BUILTIN_SANDBOX_ENV_ID,
-      });
-      if (this.#detail) {
-        this.#detail = { ...this.#detail, settings };
-      }
-      if (this.#defaultEnvStatus) this.#defaultEnvStatus.textContent = "已保存。";
-    } catch (error) {
-      if (error instanceof UnauthorizedError) return;
-      if (this.#defaultEnvStatus) {
-        this.#defaultEnvStatus.textContent =
-          error instanceof ApiError ? error.message : "保存默认执行环境失败。";
-      }
-      this.#defaultEnvSelect.value =
-        this.#detail?.settings.defaultEnvGrantId ?? BUILTIN_SANDBOX_ENV_ID;
-    } finally {
-      this.#defaultEnvSelect.disabled = !this.#isOwner;
-    }
+    const select = this.#defaultEnvSelect;
+    const icon = this.querySelector<HTMLElement>("[data-env-feedback]");
+    const notice = this.#defaultEnvStatus;
+    if (!this.#isOwner || !select || !icon || !notice) return;
+    const value = select.value || BUILTIN_SANDBOX_ENV_ID;
+    const feedback = this.#feedback.env;
+    await feedback.run(
+      this.#controller?.signal,
+      () => {
+        select.disabled = !this.#isOwner || feedback.saving;
+        if (!feedback.saving)
+          select.value = this.#detail?.settings.defaultEnvGrantId || BUILTIN_SANDBOX_ENV_ID;
+        feedback.renderAuto(icon, notice, "默认执行环境");
+      },
+      async () => {
+        const { settings } = await apiClient.updateProjectSettings(this.#projectId, {
+          defaultEnvGrantId: value,
+        });
+        if (this.#detail) this.#detail = { ...this.#detail, settings };
+      },
+    );
   }
 }
 
