@@ -44,7 +44,6 @@ import deleteProjectMcpGrant from "../sql/delete_project_mcp_grant.sql";
 import deleteProjectMemberEnvGrants from "../sql/delete_project_member_env_grants.sql";
 import deleteProjectMemberMcpGrants from "../sql/delete_project_member_mcp_grants.sql";
 import deleteUserCredential from "../sql/delete_user_credential.sql";
-import deleteUserEnvHost from "../sql/delete_user_env_host.sql";
 import deleteUserMcpServer from "../sql/delete_user_mcp_server.sql";
 import getOAuthDevicePendingFlow from "../sql/get_oauth_device_pending_flow.sql";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
@@ -73,6 +72,7 @@ import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserEnvHostName from "../sql/update_user_env_host_name.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
 import { generateEnrollmentCode, sha256Hex } from "./env/crypto.ts";
+import { removeEnvHost } from "./env/hosts.ts";
 import {
   INTERNAL_ENV_CHANNEL_ID_HEADER,
   INTERNAL_ENV_HOST_ID_HEADER,
@@ -1994,25 +1994,10 @@ const api = baseApp
   .delete("/env-hosts/:hostId", async (c) => {
     const { user } = c.get("auth");
     const hostId = c.req.param("hostId");
-    const affectedProjects = await listEnvHostProjectIds.run(c.env.DB, { host_id: hostId });
-    const deleted = await deleteUserEnvHost.run(c.env.DB, {
-      id: hostId,
-      user_id: user.id,
-    });
-    if (deleted === null) {
+    const deleted = await removeEnvHost(c.env, { id: hostId, user_id: user.id });
+    if (!deleted) {
       return c.json({ error: "执行机器不存在。" }, 404);
     }
-
-    await Promise.all([
-      c.env.ENV_RELAYS.getByName(hostId)
-        .disconnect("Host deleted by owner")
-        .catch(() => undefined),
-      ...affectedProjects.map((row) =>
-        c.env.SESSIONS.getByName(row.project_id)
-          .syncEnvGrants(row.project_id, [hostId])
-          .catch(() => undefined),
-      ),
-    ]);
 
     return c.json({ ok: true as const }, 200);
   })

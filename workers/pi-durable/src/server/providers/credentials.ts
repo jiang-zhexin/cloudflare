@@ -9,6 +9,7 @@ import type {
   ModelsStoreOperationOptions,
   OAuthCredential,
 } from "@earendil-works/pi-ai";
+import { DEFAULT_RADIUS_GATEWAY } from "@earendil-works/pi-ai/providers/radius-config";
 
 import { KeyedSerialQueue } from "@/server/serial.ts";
 
@@ -276,6 +277,7 @@ function parseModelsStoreEntry(raw: string | null): ModelsStoreEntry | undefined
   if (!Array.isArray(obj.models)) return undefined;
   return {
     models: obj.models as readonly AnyModel[],
+    ...(typeof obj.source === "string" ? { source: obj.source } : {}),
     ...(typeof obj.lastModified === "number" ? { lastModified: obj.lastModified } : {}),
     ...(typeof obj.checkedAt === "number" ? { checkedAt: obj.checkedAt } : {}),
     ...(typeof obj.etag === "string" ? { etag: obj.etag } : {}),
@@ -304,9 +306,14 @@ export class D1ProjectModelsStore implements ModelsStore {
       provider: providerId,
     });
     if (row === null) return undefined;
+    // Radius discards catalogs without a matching origin, even within the cache TTL.
+    const needsRefresh =
+      providerId === "radius" &&
+      parseModelsStoreEntry(row.cached_models_json)?.source !==
+        new URL(DEFAULT_RADIUS_GATEWAY).origin;
     return {
       credentialId: row.credential_id,
-      syncedAt: row.models_synced_at,
+      syncedAt: needsRefresh ? null : row.models_synced_at,
     };
   }
 

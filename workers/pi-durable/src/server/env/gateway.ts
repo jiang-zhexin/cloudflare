@@ -1,4 +1,6 @@
+import { sValidator } from "@hono/standard-validator";
 import { Hono } from "hono";
+import * as v from "valibot";
 
 import {
   INTERNAL_PROJECT_ID_HEADER,
@@ -15,6 +17,7 @@ import getEnvHostByRefreshHash from "../../sql/get_env_host_by_refresh_hash.sql"
 import rotateEnvHostTokens from "../../sql/rotate_env_host_tokens.sql";
 import updateEnvHostConnected from "../../sql/update_env_host_connected.sql";
 import { generateOpaqueToken, sha256Hex, timingSafeEqualHex } from "./crypto.ts";
+import { removeEnvHost } from "./hosts.ts";
 import {
   ENV_CHANNEL_SUBPROTOCOL,
   INTERNAL_ENV_CHANNEL_ID_HEADER,
@@ -23,6 +26,11 @@ import {
 
 export const ENV_ENROLLMENT_GRANT_TYPE = "urn:radius:params:oauth:grant-type:enrollment_code";
 export const ENV_ACCESS_TOKEN_TTL_SECONDS = 3600;
+
+const revokeBody = v.object({
+  client_id: v.literal("pi-env"),
+  token: v.pipe(v.string(), v.trim(), v.nonEmpty()),
+});
 
 const UUID_LOWERCASE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -281,6 +289,27 @@ export const envGateway = new Hono<GatewayEnv>()
       400,
     );
   })
+  .post(
+    "/oauth/revoke",
+    sValidator("form", revokeBody, (result, c) => {
+      if (!result.success) return c.json({ error: "invalid_request" }, 400);
+    }),
+    async (c) => {
+      const { token } = c.req.valid("form");
+      const refreshHash = await sha256Hex(token);
+      const host = await getEnvHostByRefreshHash.run(c.env.DB, { refresh_token_hash: refreshHash });
+      if (host !== null) {
+        // Recheck the grant at deletion in case the host re-enrolled or rotated its token.
+        await removeEnvHost(c.env, {
+          id: host.id,
+          user_id: host.user_id,
+          refresh_token_hash: refreshHash,
+        });
+      }
+      // RFC 7009: an unknown or already revoked token is also a success.
+      return c.body(null, 200);
+    },
+  )
   .get("/servers/:serverId/connect", async (c) => {
     const serverId = c.req.param("serverId");
     const host = await authenticateHost(c.env.DB, serverId, c.req.raw);

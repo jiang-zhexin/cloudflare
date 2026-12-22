@@ -1,5 +1,9 @@
 import type { FetchFunction, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
+import {
+  assertRadiusCredentialGateway,
+  DEFAULT_RADIUS_GATEWAY,
+} from "@earendil-works/pi-ai/providers/radius-config";
 
 export const DEVICE_OAUTH_PROVIDER_IDS = [
   "github-copilot",
@@ -795,7 +799,6 @@ export function createWorkersXaiOAuth(fetchImpl: FetchFunction = globalThis.fetc
 // Radius Gateway
 // ---------------------------------------------------------------------------
 
-const DEFAULT_RADIUS_GATEWAY = "https://radius.pi.dev";
 const RADIUS_CLIENT_ID = "pi-gateway";
 const RADIUS_SCOPE = "gateway offline_access";
 const RADIUS_EXPIRY_SKEW_MS = 60_000;
@@ -810,6 +813,7 @@ function parseRadiusTokenResponse(body: Record<string, unknown>): OAuthCredentia
     access,
     refresh,
     expires: Date.now() + expiresIn * 1000 - RADIUS_EXPIRY_SKEW_MS,
+    gateway: new URL(DEFAULT_RADIUS_GATEWAY).origin,
     ...(scope === undefined ? {} : { scope }),
   };
 }
@@ -905,6 +909,7 @@ export function createWorkersRadiusOAuth(fetchImpl: FetchFunction = globalThis.f
       throw new Error("Radius OAuth login is initiated from the dashboard UI.");
     },
     async refresh(credential: OAuthCredential, signal?: AbortSignal): Promise<OAuthCredential> {
+      assertRadiusCredentialGateway(credential, DEFAULT_RADIUS_GATEWAY);
       const response = await fetchImpl(new URL("/v1/oauth/token", DEFAULT_RADIUS_GATEWAY).href, {
         method: "POST",
         headers: {
@@ -928,6 +933,7 @@ export function createWorkersRadiusOAuth(fetchImpl: FetchFunction = globalThis.f
       return parseRadiusTokenResponse(body);
     },
     async toAuth(credential: OAuthCredential) {
+      assertRadiusCredentialGateway(credential, DEFAULT_RADIUS_GATEWAY);
       return { apiKey: credential.access };
     },
   };
