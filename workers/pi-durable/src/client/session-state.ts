@@ -62,6 +62,7 @@ export interface ToolCallView {
   readonly name: string;
   readonly status: ToolCallStatus;
   readonly args?: unknown;
+  readonly subject?: NonNullable<CodemodeNestedCall["subject"]>;
   readonly durationMs?: number;
   readonly error?: string;
   readonly output?: string;
@@ -529,6 +530,9 @@ function extractCodemodeDetailsCalls(details: unknown): readonly ToolCallView[] 
     result.push({
       callId: `c${call.id}`,
       name: call.name,
+      ...(typeof call.subject === "object" && call.subject !== null && !Array.isArray(call.subject)
+        ? { subject: call.subject }
+        : {}),
       ...(typeof call.args === "string" && call.args.length > 0
         ? { args: parseNestedArgs(call.args) }
         : {}),

@@ -208,18 +208,20 @@ const renderers = new Map<string, Renderer>([
   ["share_file", shareFile],
 ]);
 
-export function presentTool({ name, args }: ToolCallView): Presentation {
-  const view = isObject(args) ? renderers.get(name)?.(args) : undefined;
-  return (
-    view ?? {
-      inputs: () => {
-        if (args === undefined) return [];
-        if (typeof args === "string")
-          return [{ label: "参数预览", content: args, language: "json" }];
-        return [json("参数", args)];
-      },
-    }
-  );
+export function presentTool({ name, args, subject }: ToolCallView): Presentation {
+  const view = (isObject(args) ? renderers.get(name)?.(args) : undefined) ?? {
+    inputs: () => {
+      if (args === undefined) return [];
+      if (typeof args === "string") return [{ label: "参数预览", content: args, language: "json" }];
+      return [json("参数", args)];
+    },
+  };
+  // Codemode keeps the target path intact even when the argument preview is truncated.
+  const path = subject?.path;
+  if ((name === "write" || name === "edit") && typeof path === "string" && path.length > 0) {
+    return { ...view, summary: path };
+  }
+  return view;
 }
 
 export function outputSections(call: ToolCallView, view: Presentation): Section[] {
