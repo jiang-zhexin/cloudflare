@@ -274,8 +274,8 @@ class ProjectSettings extends HTMLElement {
   get #deleteDialog() {
     return this.querySelector<HTMLDialogElement>("[data-delete-project-dialog]");
   }
-  get #deleteCopy() {
-    return this.querySelector<HTMLElement>("[data-delete-project-copy]");
+  get #deleteTitle() {
+    return this.querySelector<HTMLElement>("#delete-project-title");
   }
   get #envDefaultRow() {
     return this.querySelector<HTMLElement>("[data-env-default-row]");
@@ -1002,22 +1002,17 @@ class ProjectSettings extends HTMLElement {
       state.providerFilter = "all";
     }
 
-    if (refs.emptyState) refs.emptyState.hidden = hasBound;
+    const hasAnyCredential = (this.#detail?.credentials.length ?? 0) > 0;
+    if (refs.emptyState) refs.emptyState.hidden = hasBound || (!hasAnyCredential && !this.#isOwner);
     if (refs.panel) refs.panel.hidden = !hasBound;
 
     if (!hasBound) {
-      const hasAnyCredential = (this.#detail?.credentials.length ?? 0) > 0;
-      if (type === "chat" && refs.emptyState) {
-        const lead = refs.emptyState.querySelector<HTMLElement>("[data-models-empty-lead]");
-        if (lead) {
-          lead.textContent = hasAnyCredential
-            ? "当前已授权的凭证暂不提供语言模型，可在下方"
-            : "暂未授权任何模型凭证，请先在下方";
-        }
-      }
+      const unsupported = refs.emptyState?.querySelector<HTMLElement>("[data-models-unsupported]");
+      const authorize = refs.emptyState?.querySelector("a");
+      if (unsupported) unsupported.hidden = !hasAnyCredential;
+      if (authorize) authorize.hidden = hasAnyCredential;
       if (refs.scopeBadge) {
-        refs.scopeBadge.textContent =
-          type === "chat" && !hasAnyCredential ? "未授权凭证" : "暂无可用";
+        refs.scopeBadge.textContent = hasAnyCredential ? "暂无可用" : "未授权凭证";
         refs.scopeBadge.className = "badge neutral scope-badge";
       }
       if (type === "chat") {
@@ -1141,7 +1136,7 @@ class ProjectSettings extends HTMLElement {
     if (groups.length === 0) {
       const empty = document.createElement("p");
       empty.className = "models-no-match";
-      empty.textContent = "没有匹配当前筛选条件的模型。";
+      empty.textContent = "未找到匹配的模型。";
       container.replaceChildren(empty);
       this.#syncModelsSummaryAndFooter(type);
       return;
@@ -1306,9 +1301,10 @@ class ProjectSettings extends HTMLElement {
         state.searchQuery.length > 0 ||
         state.providerFilter !== "all" ||
         state.statusFilter !== "all";
+      refs.filterSummary.hidden = !hasFilter;
       refs.filterSummary.textContent = hasFilter
-        ? `当前筛选 ${visibleBoxes.length} / ${totalBound} 个模型（已启用 ${visibleEnabled} 个）`
-        : `共 ${totalBound} 个模型，已启用 ${enabledBound} 个`;
+        ? `匹配${visibleBoxes.length}个，已启用${visibleEnabled}个`
+        : "";
     }
 
     // Note any preserved entries for unbound providers.
@@ -1323,7 +1319,7 @@ class ProjectSettings extends HTMLElement {
         }
       }
       if (preservedCount > 0) {
-        refs.preservedNote.textContent = `另保留 ${preservedCount} 个当前未授权提供商的模型配置。`;
+        refs.preservedNote.textContent = `保留${preservedCount}个未授权提供商的模型配置。`;
         refs.preservedNote.hidden = false;
       } else {
         refs.preservedNote.hidden = true;
@@ -1340,9 +1336,9 @@ class ProjectSettings extends HTMLElement {
       !this.#isDraftModelEnabled("chat", defaultModel.provider, defaultModel.modelId);
 
     const warning = emptyMeansAll
-      ? "未选择模型，保存后将启用全部语言模型。"
+      ? "未选择模型，保存后将全部启用。"
       : defaultWillBeCleared
-        ? "保存后将清除当前默认模型。"
+        ? "保存后将清除默认模型。"
         : "";
     const locked = this.#modelsSaving;
     this.#feedback[type].renderActions(refs.actions, dirty, warning, locked);
@@ -1590,8 +1586,8 @@ class ProjectSettings extends HTMLElement {
           const onlyOff = supported.length === 1 && supported[0] === "off";
           hint.hidden = false;
           hint.textContent = onlyOff
-            ? `当前模型（${modelName}）不支持思考模式，新对话将自动使用 off；切换至推理模型时仍会应用 ${this.#draftDefaultThinkingLevel}。`
-            : `当前模型（${modelName}）不支持 ${this.#draftDefaultThinkingLevel}，新对话将自动调整为 ${effective}。`;
+            ? `${modelName}不支持思考模式，将使用off。切换至推理模型后仍使用${this.#draftDefaultThinkingLevel}。`
+            : `${modelName}不支持${this.#draftDefaultThinkingLevel}，将自动调整为${effective}。`;
         }
       }
     }
@@ -1721,12 +1717,7 @@ class ProjectSettings extends HTMLElement {
 
     list.replaceChildren(...nodes);
     if (this.#credsStatus) {
-      this.#credsStatus.textContent =
-        detail.credentials.length === 0
-          ? this.#isOwner
-            ? "暂未授权任何模型凭证，点击右上角 + 添加授权。"
-            : "该项目暂未授权任何模型凭证。"
-          : "";
+      this.#credsStatus.textContent = detail.credentials.length === 0 ? "暂未授权模型凭证。" : "";
     }
   }
 
@@ -1840,8 +1831,8 @@ class ProjectSettings extends HTMLElement {
       emptyHint.hidden = hasAny;
       emptyHint.textContent =
         this.#userMcpServers.length === 0
-          ? "你还没有添加任何 MCP 服务器，请先前往工作台添加后再授权给此项目。"
-          : "你名下的所有 MCP 服务器均已授权给此项目。";
+          ? "请先在工作台添加MCP服务器。"
+          : "所有MCP服务器均已授权。";
     }
     if (submitBtn) {
       submitBtn.hidden = !hasAny;
@@ -1860,7 +1851,7 @@ class ProjectSettings extends HTMLElement {
       const toolInfo =
         server.toolsSyncedAt !== null ? `${server.toolCount} 个工具` : "尚未同步工具";
       opt.textContent = needsOAuth
-        ? `${server.name} (${server.url}) · 需先在工作台完成 OAuth`
+        ? `${server.name} (${server.url}) · 需先在工作台完成OAuth授权`
         : `${server.name} (${toolInfo}) · ${server.url}`;
       return opt;
     });
@@ -1891,7 +1882,7 @@ class ProjectSettings extends HTMLElement {
       if (toolsEl) toolsEl.textContent = `${grant.toolCount} 个工具`;
       if (detailEl) {
         const parts = [grant.url, `授权于 ${formatDateTime(grant.createdAt)}`];
-        if (grant.authRequired && !grant.oauthConnected) parts.push("待授权人完成 OAuth 登录");
+        if (grant.authRequired && !grant.oauthConnected) parts.push("待授权人完成OAuth登录");
         if (grant.lastError) parts.push(`连接提示：${grant.lastError}`);
         detailEl.textContent = parts.join(" · ");
       }
@@ -1905,9 +1896,7 @@ class ProjectSettings extends HTMLElement {
     list.replaceChildren(...nodes);
     if (this.#mcpGrantsStatus) {
       this.#mcpGrantsStatus.textContent =
-        detail.mcpGrants.length === 0
-          ? "暂未授权任何远程 MCP 服务器，点击右上角 + 授权你名下的 MCP。"
-          : "";
+        detail.mcpGrants.length === 0 ? "暂未授权MCP服务器。" : "";
     }
   }
 
@@ -1932,7 +1921,7 @@ class ProjectSettings extends HTMLElement {
       if (nameEl) nameEl.textContent = displayName;
       if (roleEl) {
         const isOwner = member.role === "owner";
-        roleEl.textContent = isOwner ? "Owner" : "Member";
+        roleEl.textContent = isOwner ? "所有者" : "成员";
         if (!isOwner) roleEl.classList.add("neutral");
       }
       if (emailEl) {
@@ -2080,7 +2069,7 @@ class ProjectSettings extends HTMLElement {
       if (error instanceof UnauthorizedError) return;
       if (this.#grantMcpError) {
         this.#grantMcpError.textContent =
-          error instanceof ApiError ? error.message : "授权 MCP 服务器失败。";
+          error instanceof ApiError ? error.message : "授权MCP服务器失败。";
         this.#grantMcpError.hidden = false;
       }
     } finally {
@@ -2225,7 +2214,7 @@ class ProjectSettings extends HTMLElement {
           if (error instanceof UnauthorizedError) return;
           if (this.#credsStatus) {
             this.#credsStatus.textContent =
-              error instanceof ApiError ? error.message : "解绑凭证失败。";
+              error instanceof ApiError ? error.message : "撤销凭证授权失败。";
           }
           button.disabled = false;
         }
@@ -2251,7 +2240,7 @@ class ProjectSettings extends HTMLElement {
           if (error instanceof UnauthorizedError) return;
           if (this.#mcpGrantsStatus) {
             this.#mcpGrantsStatus.textContent =
-              error instanceof ApiError ? error.message : "撤销 MCP 授权失败。";
+              error instanceof ApiError ? error.message : "撤销MCP授权失败。";
           }
           button.disabled = false;
         }
@@ -2391,8 +2380,8 @@ class ProjectSettings extends HTMLElement {
 
       case "delete-project": {
         if (!this.#isOwner || !this.#deleteDialog) return;
-        if (this.#deleteCopy) {
-          this.#deleteCopy.textContent = `确认永久删除项目「${this.#detail?.project.name ?? ""}」及其全部对话记录？此操作不可撤销。`;
+        if (this.#deleteTitle) {
+          this.#deleteTitle.textContent = `删除项目「${this.#detail?.project.name ?? ""}」？`;
         }
         this.#deleteDialog.showPopover();
         break;
@@ -2517,12 +2506,7 @@ class ProjectSettings extends HTMLElement {
     }
 
     list.replaceChildren(...nodes);
-    if (this.#envGrantsStatus) {
-      this.#envGrantsStatus.textContent =
-        detail.envGrants.length === 0
-          ? "暂未授权额外远端执行机器，如需使用本地机器可点击右上角 + 授权。"
-          : "";
-    }
+    if (this.#envGrantsStatus) this.#envGrantsStatus.textContent = "";
 
     const defaultRow = this.#envDefaultRow;
     const defaultSelect = this.#defaultEnvSelect;

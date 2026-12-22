@@ -248,7 +248,7 @@ const RUN_FAILURE_LABELS: Readonly<Record<string, string>> = {
   orphaned: "任务状态失效",
   restart_limit: "重试次数已达上限",
   turn_limit: "已达到最大调用轮次",
-  reset: "会话已重置",
+  reset: "对话已重置",
 };
 
 export function formatRunFailureBanner(reason: string, detail?: string): string {

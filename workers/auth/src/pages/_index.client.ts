@@ -176,10 +176,10 @@ class AccountWorkspace extends HTMLElement {
     try {
       const { error } = await authClient.revokeOtherSessions();
       if (signal.aborted) return;
-      this.#setStatus(error ? "撤销其他会话失败，请稍后重试。" : "已撤销其他会话。");
+      this.#setStatus(error ? "退出其他会话失败，请稍后重试。" : "已退出其他会话。");
     } catch {
       if (signal.aborted) return;
-      this.#setStatus("网络异常，撤销其他会话失败。");
+      this.#setStatus("网络异常，退出其他会话失败。");
     } finally {
       if (!signal.aborted) button.disabled = false;
     }

@@ -40,7 +40,7 @@ export const prerender = true;
         <p class="eyebrow" lang="en">
           AVAILABLE SERVERS
         </p>
-        <h2 id="servers-title">已托管的MCP服务</h2>
+        <h2 id="servers-title">MCP服务</h2>
       </div>
 
       <div class="server-grid">
@@ -81,7 +81,7 @@ export const prerender = true;
               <p class="auth-note">{server.authDetail}</p>
               {server.docsHref && (
                 <a class="doc-link" href={server.docsHref}>
-                  查看介绍与接入指南
+                  接入指南
                 </a>
               )}
             </div>
@@ -96,7 +96,7 @@ export const prerender = true;
           <p class="eyebrow" lang="en">
             HOW IT WORKS
           </p>
-          <h2 id="usage-title">统一接入方式</h2>
+          <h2 id="usage-title">接入方式</h2>
           <p>所有服务均采用标准Streamable HTTP传输协议，可直接配置到主流MCP客户端。</p>
         </div>
 
@@ -106,7 +106,7 @@ export const prerender = true;
               01
             </span>
             <div>
-              <h3>选择服务端点</h3>
+              <h3>添加服务地址</h3>
               <p>从上方列表复制目标服务的HTTPS端点地址，填入客户端的远程MCP配置。</p>
             </div>
           </li>
@@ -115,7 +115,7 @@ export const prerender = true;
               02
             </span>
             <div>
-              <h3>按服务要求完成鉴权</h3>
+              <h3>完成认证</h3>
               <p>
                 支持OAuth的服务会在首次连接时引导至统一授权页完成登录；Bearer
                 Token服务则直接在请求头携带对应凭证。
@@ -127,7 +127,7 @@ export const prerender = true;
               03
             </span>
             <div>
-              <h3>在对话中直接调用</h3>
+              <h3>开始使用</h3>
               <p>
                 连接成功后，客户端会自动发现可用工具。涉及写入或修改个人数据的操作建议开启确认提示。
               </p>

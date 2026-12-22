@@ -129,7 +129,7 @@ export class PiSessionClient extends EventTarget {
 
   openConversation(conversationId: number): boolean {
     if (this.#closed || this.#state.connection === "closed") {
-      this.#setState({ ...this.#state, error: "当前未连接到实时会话，请稍候重试。" });
+      this.#setState({ ...this.#state, error: "未连接到实时对话，请稍后重试。" });
       return false;
     }
     this.#saveActiveToCache();
@@ -773,7 +773,7 @@ export class PiSessionClient extends EventTarget {
 
   #send(command: ClientCommand): boolean {
     if (this.#socket?.readyState !== WebSocket.OPEN) {
-      this.#setState({ ...this.#state, error: "当前未连接到实时会话，请稍候重试。" });
+      this.#setState({ ...this.#state, error: "未连接到实时对话，请稍后重试。" });
       return false;
     }
     this.#socket.send(JSON.stringify(command));

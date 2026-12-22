@@ -51,13 +51,13 @@ export const prerender = true;
         type="button"
         class="icon-btn sidebar-toggle"
         data-sidebar-toggle
-        aria-label="切换会话列表"
+        aria-label="切换对话列表"
         aria-expanded="false"
       >
         <MenuIcon width={16} height={16} aria-hidden="true" />
       </button>
 
-      <aside class="sidebar" data-sidebar aria-label="会话列表">
+      <aside class="sidebar" data-sidebar aria-label="对话列表">
         <div class="sidebar-brand">
           <a class="brand-link" href="/" aria-label="返回工作台">
             <Icon width={28} height={28} aria-hidden="true" />
@@ -111,7 +111,7 @@ export const prerender = true;
       <div id="conv-actions-menu" class="conv-menu" popover="auto" data-conv-menu>
         <div class="conv-menu-list" role="menu" aria-label="对话操作">
           <button type="button" role="menuitem" class="conv-menu-item" data-action="open-conv-tree">
-            查看对话树
+            对话树
           </button>
           <button
             type="button"
@@ -187,7 +187,7 @@ export const prerender = true;
             type="text"
             class="env-popover-cwd-input"
             data-options-env-cwd-input
-            placeholder="留空使用该环境默认目录"
+            placeholder="留空使用默认目录"
             maxlength="1024"
             autocomplete="off"
             spellcheck="false"
@@ -246,13 +246,13 @@ export const prerender = true;
           </div>
           <dl class="usage-stats" data-usage-stats></dl>
           <p class="usage-note" data-usage-fork-note hidden>
-            仅统计当前分支自身消耗
+            仅统计当前分支
           </p>
         </section>
 
         <section class="usage-section" data-usage-models-section hidden>
           <div class="usage-section-head">
-            <span class="usage-section-title">按模型明细</span>
+            <span class="usage-section-title">模型明细</span>
           </div>
           <ul class="usage-model-list" data-usage-model-list></ul>
         </section>
@@ -292,11 +292,12 @@ export const prerender = true;
         popover="auto"
         data-delete-conv-dialog
         aria-labelledby="delete-conv-title"
+        aria-describedby="delete-conv-copy"
       >
         <h1 id="delete-conv-title" class="dialog-title">
-          删除该对话？
+          删除对话？
         </h1>
-        <p class="dialog-body" data-delete-conv-copy></p>
+        <p class="dialog-body" id="delete-conv-copy"></p>
         <div class="dialog-actions">
           <button
             type="button"
@@ -307,7 +308,7 @@ export const prerender = true;
             取消
           </button>
           <button type="button" class="danger-btn" data-action="confirm-delete-conversation">
-            确认删除
+            删除
           </button>
         </div>
       </dialog>
@@ -328,7 +329,7 @@ export const prerender = true;
         <div class="banner warning" data-setup-banner hidden>
           <span class="banner-text" data-setup-banner-text></span>
           <a class="banner-link" data-setup-link href="/project/settings#credentials">
-            去配置
+            项目设置
           </a>
         </div>
 
@@ -340,13 +341,13 @@ export const prerender = true;
           <div class="messages-inner">
             <div class="load-older-wrap" data-load-older-wrap hidden aria-live="polite">
               <span class="load-older-status" data-load-older-status hidden>
-                正在加载更早消息…
+                加载历史消息…
               </span>
             </div>
 
             <div class="empty-state" data-empty-state hidden>
-              <p class="empty-title">开始一段新对话</p>
-              <p class="empty-hint">项目内所有协作成员都会实时同步这里的消息与流式回复。</p>
+              <p class="empty-title">开始新对话</p>
+              <p class="empty-hint">所有项目成员均可实时参与对话。</p>
             </div>
 
             <ol class="message-list" data-message-list></ol>
@@ -498,16 +499,14 @@ export const prerender = true;
             <div class="fork-edit-bar" data-fork-edit-bar hidden>
               <span class="fork-edit-label">
                 <GitBranchIcon width={13} height={13} aria-hidden="true" />
-                <span>正在编辑历史消息并新建分支（发送后生效）</span>
+                <span>编辑历史消息，发送后创建分支</span>
               </span>
               <button type="button" class="fork-edit-cancel" data-action="cancel-fork-edit">
                 取消
               </button>
             </div>
             <div class="env-revoked-bar" data-env-revoked-bar hidden>
-              <span class="env-revoked-label">
-                当前对话绑定的执行环境已被撤销，无法继续在此环境下发送消息。
-              </span>
+              <span class="env-revoked-label">执行环境已被撤销，无法继续发送消息。</span>
               <button type="button" class="env-revoked-action" data-action="fork-reset-env">
                 分叉至云端沙盒
               </button>
@@ -1089,6 +1088,7 @@ export const prerender = true;
   }
 
   .dialog-title {
+    overflow-wrap: anywhere;
     margin: 0 0 0.75rem;
     font-size: 1.05rem;
     line-height: 1.3;

@@ -17,7 +17,7 @@ export const BUILTIN_TOOLS_CATALOG = [
   {
     id: "fetch",
     name: "fetch",
-    description: "发起 HTTP 请求",
+    description: "发起HTTP请求",
     defaultEnabled: true,
     defaultExposure: "codemode",
   },
@@ -31,14 +31,14 @@ export const BUILTIN_TOOLS_CATALOG = [
   {
     id: "read_conversation",
     name: "read_conversation",
-    description: "读取当前会话历史与内联媒体",
+    description: "读取对话历史和媒体",
     defaultEnabled: true,
     defaultExposure: "codemode",
   },
   {
     id: "share_file",
     name: "share_file",
-    description: "发布工作区文件为可分享链接",
+    description: "生成文件分享链接",
     defaultEnabled: true,
     defaultExposure: "codemode",
   },

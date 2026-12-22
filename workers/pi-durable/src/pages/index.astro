@@ -87,7 +87,7 @@ export const prerender = true;
         Pi Durable Workspace
       </p>
       <h1>工作台</h1>
-      <p class="intro">管理你的AI对话项目、模型凭证、远程MCP服务器和执行机器。</p>
+      <p class="intro">模型凭证、MCP服务器和执行机器属于个人，可授权给多个项目。</p>
       <noscript>请启用JavaScript以使用工作台。</noscript>
 
       <p class="global-status" data-global-status role="status">
@@ -107,7 +107,7 @@ export const prerender = true;
             <div class="card-head">
               <div>
                 <h2>我的项目</h2>
-                <p>每个项目对应独立的多人实时对话空间与Agent配置。</p>
+                <p>每个项目拥有独立的对话和配置。</p>
               </div>
               <button
                 type="button"
@@ -145,7 +145,7 @@ export const prerender = true;
             <div class="card-head">
               <div>
                 <h2>模型凭证</h2>
-                <p>凭证归属你的个人账号，可在多个项目中按需授权。</p>
+                <p>通过API Key或OAuth接入模型。</p>
               </div>
               <button
                 type="button"
@@ -190,14 +190,14 @@ export const prerender = true;
             <div class="card-head">
               <div>
                 <h2>MCP服务器</h2>
-                <p>远程MCP服务器归属你的个人账号，可在多个项目中按需授权共享。</p>
+                <p>接入远程工具和服务。</p>
               </div>
               <button
                 type="button"
                 class="card-add-btn"
                 data-action="open-create-mcp"
-                aria-label="添加 MCP 服务器"
-                title="添加 MCP 服务器"
+                aria-label="添加MCP服务器"
+                title="添加MCP服务器"
               >
                 <PlusIcon width={20} height={20} aria-hidden="true" />
               </button>
@@ -218,7 +218,7 @@ export const prerender = true;
                   <p class="mcp-meta" data-mcp-meta></p>
                   <p class="mcp-error" data-mcp-error hidden></p>
                   <details class="mcp-tools-preview" data-mcp-tools-details hidden>
-                    <summary>查看已缓存工具</summary>
+                    <summary>查看工具</summary>
                     <ul class="mcp-tool-chips" data-mcp-tool-chips></ul>
                   </details>
                 </div>
@@ -232,7 +232,7 @@ export const prerender = true;
                     data-action="open-mcp-menu"
                     aria-haspopup="menu"
                     aria-expanded="false"
-                    aria-label="MCP 服务器操作"
+                    aria-label="MCP服务器操作"
                   >
                     <EllipsisIcon width={16} height={16} aria-hidden="true" />
                   </button>
@@ -245,7 +245,7 @@ export const prerender = true;
             <div class="card-head">
               <div>
                 <h2>执行机器</h2>
-                <p>通过pi-env agent连接你自己的电脑或服务器，可在多个项目中按需授权。</p>
+                <p>通过pi-env连接电脑或服务器。</p>
               </div>
               <button
                 type="button"
@@ -300,14 +300,7 @@ export const prerender = true;
           <form class="dialog-form" data-create-project-form>
             <div class="field">
               <label for="new-project-name">项目名称</label>
-              <input
-                id="new-project-name"
-                name="name"
-                type="text"
-                placeholder="输入新项目名称…"
-                maxlength="100"
-                required
-              />
+              <input id="new-project-name" name="name" type="text" maxlength="100" required />
             </div>
             <p class="dialog-error" data-create-project-error role="alert" hidden></p>
             <div class="dialog-actions">
@@ -341,7 +334,7 @@ export const prerender = true;
                 id="cred-name"
                 name="name"
                 type="text"
-                placeholder="留空默认使用提供商名称"
+                placeholder="默认使用提供商名称"
                 maxlength="100"
               />
             </div>
@@ -389,7 +382,7 @@ export const prerender = true;
             </div>
             <div class="oauth-section" data-create-oauth-section hidden>
               <p class="field-hint" data-create-oauth-description>
-                使用订阅账号完成OAuth授权。
+                使用订阅账号授权。
               </p>
               <div class="oauth-panel" data-create-oauth-panel>
                 <a
@@ -489,17 +482,17 @@ export const prerender = true;
           </h1>
           <form class="dialog-form" data-edit-credential-form>
             <div class="field">
-              <label for="edit-cred-name">备注名称</label>
+              <label for="edit-cred-name">凭证名称</label>
               <input id="edit-cred-name" name="name" type="text" maxlength="100" required />
             </div>
             <div class="field">
-              <label for="edit-cred-key">新的API Key（留空则保持不变）</label>
+              <label for="edit-cred-key">API Key</label>
               <input
                 id="edit-cred-key"
                 name="apiKey"
                 type="password"
                 autocomplete="off"
-                placeholder="输入新Key以轮换"
+                placeholder="留空保持不变"
                 maxlength="512"
               />
             </div>
@@ -513,7 +506,7 @@ export const prerender = true;
                 取消
               </button>
               <button type="submit" class="primary">
-                保存更改
+                保存
               </button>
             </div>
           </form>
@@ -524,11 +517,14 @@ export const prerender = true;
           popover="auto"
           data-delete-credential-dialog
           aria-labelledby="delete-cred-title"
+          aria-describedby="delete-cred-copy"
         >
           <h1 id="delete-cred-title" class="dialog-title">
-            删除该模型凭证？
+            删除凭证？
           </h1>
-          <p class="dialog-body" data-delete-cred-copy></p>
+          <p class="dialog-body" id="delete-cred-copy">
+            所有项目对此凭证的授权将失效，无法恢复。
+          </p>
           <div class="dialog-actions">
             <button
               type="button"
@@ -539,7 +535,7 @@ export const prerender = true;
               取消
             </button>
             <button type="button" class="danger-btn" data-action="confirm-delete-credential">
-              确认删除
+              删除
             </button>
           </div>
         </dialog>
@@ -593,12 +589,12 @@ export const prerender = true;
               </div>
 
               <div class="field">
-                <label for="mcp-description">简短说明（可选）</label>
+                <label for="mcp-description">说明（可选）</label>
                 <input
                   id="mcp-description"
                   name="description"
                   type="text"
-                  placeholder="一句话描述该MCP提供的能力，供模型在codemode中发现"
+                  placeholder="描述服务能力，供模型在codemode中发现"
                   maxlength="250"
                   autocomplete="off"
                 />
@@ -648,7 +644,7 @@ export const prerender = true;
                   disabled
                 ></select>
                 <p id="mcp-provider-hint" class="field-hint">
-                  凭证将发送到mcp服务器，请确认你信任它。
+                  凭证将发送至此MCP服务器，请确认其可信。
                 </p>
               </div>
 
@@ -668,7 +664,7 @@ export const prerender = true;
 
               <div class="field" data-mcp-oauth-section>
                 <p class="field-hint" data-mcp-oauth-hint>
-                  仅在服务器要求时进行OAuth授权。
+                  仅在需要时授权。
                 </p>
                 <details class="mcp-advanced" data-mcp-oauth-advanced>
                   <summary>OAuth高级设置</summary>
@@ -690,7 +686,7 @@ export const prerender = true;
                         id="mcp-oauth-scope"
                         name="oauthScope"
                         type="text"
-                        placeholder="留空则使用服务端默认声明的scope"
+                        placeholder="默认使用服务器声明的Scope"
                         maxlength="512"
                         autocomplete="off"
                       />
@@ -807,11 +803,14 @@ export const prerender = true;
           popover="auto"
           data-delete-mcp-dialog
           aria-labelledby="delete-mcp-title"
+          aria-describedby="delete-mcp-copy"
         >
           <h1 id="delete-mcp-title" class="dialog-title">
-            确认删除此MCP服务器？
+            删除MCP服务器？
           </h1>
-          <p class="dialog-body" data-delete-mcp-copy></p>
+          <p class="dialog-body" id="delete-mcp-copy">
+            所有项目对此服务器的授权将失效，无法恢复。
+          </p>
           <div class="dialog-actions">
             <button
               type="button"
@@ -822,7 +821,7 @@ export const prerender = true;
               取消
             </button>
             <button type="button" class="danger-btn" data-action="confirm-delete-mcp">
-              确认删除
+              删除
             </button>
           </div>
         </dialog>
@@ -857,7 +856,7 @@ export const prerender = true;
           <div
             class="action-menu-list"
             {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
-            aria-label="MCP 服务器操作"
+            aria-label="MCP服务器操作"
           >
             <button
               type="button"
@@ -914,7 +913,7 @@ export const prerender = true;
           </h1>
           <div class="dialog-form">
             <p class="field-hint env-enroll-hint">
-              在目标机器的终端中运行以下命令完成配对并启动后台服务：
+              在目标机器上运行以下命令完成配对并启动后台服务：
             </p>
             <div class="md-prose env-cmd-prose">
               <div class="md-code-block" data-lang="bash">
@@ -1000,7 +999,7 @@ export const prerender = true;
                 取消
               </button>
               <button type="submit" class="primary">
-                保存名称
+                保存
               </button>
             </div>
           </form>
@@ -1011,11 +1010,14 @@ export const prerender = true;
           popover="auto"
           data-delete-env-dialog
           aria-labelledby="delete-env-title"
+          aria-describedby="delete-env-copy"
         >
           <h1 id="delete-env-title" class="dialog-title">
-            撤销并删除此执行机器？
+            删除执行机器？
           </h1>
-          <p class="dialog-body" data-delete-env-copy></p>
+          <p class="dialog-body" id="delete-env-copy">
+            连接令牌将立即失效，所有项目授权将被移除，无法恢复。
+          </p>
           <div class="dialog-actions">
             <button
               type="button"
@@ -1026,7 +1028,7 @@ export const prerender = true;
               取消
             </button>
             <button type="button" class="danger-btn" data-action="confirm-delete-env-host">
-              确认撤销并删除
+              撤销并删除
             </button>
           </div>
         </dialog>
@@ -1898,6 +1900,7 @@ export const prerender = true;
   }
 
   .dialog-title {
+    overflow-wrap: anywhere;
     margin: 0 0 0.75rem;
     font-size: 1.1rem;
     line-height: 1.3;

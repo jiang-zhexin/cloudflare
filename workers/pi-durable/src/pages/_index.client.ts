@@ -102,8 +102,8 @@ class WorkspaceHome extends HTMLElement {
   get #deleteEnvDialog() {
     return this.querySelector<HTMLDialogElement>("[data-delete-env-dialog]");
   }
-  get #deleteEnvCopy() {
-    return this.querySelector<HTMLElement>("[data-delete-env-copy]");
+  get #deleteEnvTitle() {
+    return this.querySelector<HTMLElement>("#delete-env-title");
   }
 
   get #globalStatus() {
@@ -151,8 +151,8 @@ class WorkspaceHome extends HTMLElement {
   get #deleteMcpDialog() {
     return this.querySelector<HTMLDialogElement>("[data-delete-mcp-dialog]");
   }
-  get #deleteMcpCopy() {
-    return this.querySelector<HTMLElement>("[data-delete-mcp-copy]");
+  get #deleteMcpTitle() {
+    return this.querySelector<HTMLElement>("#delete-mcp-title");
   }
   get #projectList() {
     return this.querySelector<HTMLUListElement>("[data-project-list]");
@@ -262,8 +262,8 @@ class WorkspaceHome extends HTMLElement {
   get #deleteDialog() {
     return this.querySelector<HTMLDialogElement>("[data-delete-credential-dialog]");
   }
-  get #deleteCopy() {
-    return this.querySelector<HTMLElement>("[data-delete-cred-copy]");
+  get #deleteCredTitle() {
+    return this.querySelector<HTMLElement>("#delete-cred-title");
   }
 
   connectedCallback() {
@@ -795,16 +795,16 @@ class WorkspaceHome extends HTMLElement {
     switch (providerId) {
       case "agy":
         return {
-          action: "使用 Google 账号授权 ↗",
-          description: "使用 Google 账号授权 Antigravity。",
-          status: "点击上方按钮完成 Google 授权后，请复制地址栏中的完整 URL 粘贴到下方。",
+          action: "使用Google账号授权 ↗",
+          description: "使用Google账号授权Antigravity。",
+          status: "授权后，粘贴地址栏中的完整URL。",
           placeholder: "http://127.0.0.1:34115/?code=...",
         };
       default:
         return {
           action: "Continue with ChatGPT ↗",
-          description: "使用 ChatGPT Plus / Pro 订阅账号授权。",
-          status: "点击上方按钮完成 ChatGPT 授权后，请复制地址栏中的完整 URL 粘贴到下方。",
+          description: "使用ChatGPT Plus / Pro订阅账号授权。",
+          status: "授权后，粘贴地址栏中的完整URL。",
           placeholder: "http://127.0.0.1:1455/auth/callback?code=...",
         };
     }
@@ -819,15 +819,15 @@ class WorkspaceHome extends HTMLElement {
   #deviceOAuthHintFor(providerId: string): string {
     switch (providerId) {
       case "github-copilot":
-        return "使用 GitHub Copilot 订阅账号授权，点击下方按钮获取设备授权码。";
+        return "使用GitHub Copilot订阅账号授权。";
       case "kimi-coding":
-        return "使用 Kimi Code 订阅账号授权，点击下方按钮获取设备授权码。";
+        return "使用Kimi Code订阅账号授权。";
       case "xai":
-        return "使用 SuperGrok / X Premium 订阅账号授权，点击下方按钮获取设备授权码。";
+        return "使用SuperGrok / X Premium订阅账号授权。";
       case "radius":
-        return "使用 Radius 网关账号授权，授权完成后将自动同步可用模型目录。";
+        return "使用Radius网关账号授权后自动同步模型。";
       default:
-        return "通过设备授权码在浏览器中完成 OAuth 登录。";
+        return "在浏览器中输入设备授权码。";
     }
   }
 
@@ -837,8 +837,8 @@ class WorkspaceHome extends HTMLElement {
     const providerName = option?.label.trim() ?? "";
     if (this.#createNameInput) {
       this.#createNameInput.placeholder = providerName
-        ? `留空默认 ${providerName}`
-        : "留空默认使用提供商名称";
+        ? `默认使用${providerName}`
+        : "默认使用提供商名称";
     }
     const authTypes = this.#selectedAuthTypes();
     const supportsBoth = authTypes.includes("api_key") && authTypes.includes("oauth");
@@ -1046,8 +1046,7 @@ class WorkspaceHome extends HTMLElement {
       this.#createDeviceOAuthLink.hidden = false;
     }
     if (this.#createDeviceOAuthStatus) {
-      this.#createDeviceOAuthStatus.textContent =
-        "请点击上方按钮在浏览器中输入授权码完成登录，系统正在自动检测授权结果…";
+      this.#createDeviceOAuthStatus.textContent = "在浏览器中输入授权码，等待授权完成。";
     }
     if (this.#createDeviceOAuthPanel) {
       this.#createDeviceOAuthPanel.hidden = false;
@@ -1115,7 +1114,7 @@ class WorkspaceHome extends HTMLElement {
         }
         if (Date.now() < started.expiresAt) {
           if (this.#createDeviceOAuthStatus) {
-            this.#createDeviceOAuthStatus.textContent = "网络波动，正在继续检测授权状态…";
+            this.#createDeviceOAuthStatus.textContent = "网络异常，正在重试…";
           }
           schedulePoll(started.intervalSeconds);
         } else {
@@ -1246,7 +1245,7 @@ class WorkspaceHome extends HTMLElement {
       }
       if (roleBadge) {
         const isOwner = project.role === "owner";
-        roleBadge.textContent = isOwner ? "Owner" : "Member";
+        roleBadge.textContent = isOwner ? "所有者" : "成员";
         if (!isOwner) roleBadge.classList.add("neutral");
       }
       if (meta) {
@@ -1257,8 +1256,7 @@ class WorkspaceHome extends HTMLElement {
 
     list.replaceChildren(...nodes);
     if (this.#projectsStatus) {
-      this.#projectsStatus.textContent =
-        this.#projects.length === 0 ? "还没有项目，点击右上角 + 创建你的第一个对话空间。" : "";
+      this.#projectsStatus.textContent = this.#projects.length === 0 ? "暂无项目。" : "";
     }
   }
 
@@ -1294,10 +1292,7 @@ class WorkspaceHome extends HTMLElement {
 
     list.replaceChildren(...nodes);
     if (this.#credentialsStatus) {
-      this.#credentialsStatus.textContent =
-        this.#credentials.length === 0
-          ? "尚未添加任何模型凭证，点击右上角 + 添加后即可在项目设置中授权使用。"
-          : "";
+      this.#credentialsStatus.textContent = this.#credentials.length === 0 ? "暂无模型凭证。" : "";
     }
   }
 
@@ -1487,8 +1482,8 @@ class WorkspaceHome extends HTMLElement {
         const host = this.#envHosts.find((item) => item.id === id);
         if (!host || !this.#deleteEnvDialog) return;
         this.#deletingEnvHostId = host.id;
-        if (this.#deleteEnvCopy) {
-          this.#deleteEnvCopy.textContent = `确认撤销并删除「${host.name}」？该机器的连接令牌将立即失效，所有项目授权也会自动移除，且操作不可撤销。`;
+        if (this.#deleteEnvTitle) {
+          this.#deleteEnvTitle.textContent = `删除执行机器「${host.name}」？`;
         }
         this.#deleteEnvDialog.showPopover();
         break;
@@ -1538,8 +1533,8 @@ class WorkspaceHome extends HTMLElement {
         const cred = this.#credentials.find((item) => item.id === id);
         if (!cred || !this.#deleteDialog) return;
         this.#deletingCredentialId = cred.id;
-        if (this.#deleteCopy) {
-          this.#deleteCopy.textContent = `确认删除「${cred.name}」(${cred.hint})？所有已授权使用该凭证的项目将自动解绑，且操作不可撤销。`;
+        if (this.#deleteCredTitle) {
+          this.#deleteCredTitle.textContent = `删除凭证「${cred.name}」（${cred.hint}）？`;
         }
         this.#deleteDialog.showPopover();
         break;
@@ -1605,7 +1600,7 @@ class WorkspaceHome extends HTMLElement {
             return;
           if (this.#mcpStatus) {
             this.#mcpStatus.textContent =
-              error instanceof ApiError ? error.message : "加载 MCP 配置失败，请稍后重试。";
+              error instanceof ApiError ? error.message : "加载MCP配置失败，请稍后重试。";
           }
         }
         break;
@@ -1629,7 +1624,7 @@ class WorkspaceHome extends HTMLElement {
         if (!id || this.#busyMcpLabels.has(id)) return;
         this.#busyMcpLabels.set(id, "授权中…");
         this.#renderMcpServers();
-        if (this.#mcpStatus) this.#mcpStatus.textContent = "正在发起 OAuth 2.1 授权…";
+        if (this.#mcpStatus) this.#mcpStatus.textContent = "正在发起OAuth授权…";
         try {
           const started = await apiClient.startMcpOAuth(id);
           if (started.authorized && started.server) {
@@ -1647,7 +1642,7 @@ class WorkspaceHome extends HTMLElement {
           if (error instanceof UnauthorizedError) return;
           if (this.#mcpStatus) {
             this.#mcpStatus.textContent =
-              error instanceof ApiError ? error.message : "启动 OAuth 授权失败。";
+              error instanceof ApiError ? error.message : "启动OAuth授权失败。";
           }
         } finally {
           if (this.#busyMcpLabels.delete(id)) {
@@ -1670,13 +1665,13 @@ class WorkspaceHome extends HTMLElement {
           this.#busyMcpLabels.delete(id);
           this.#renderMcpServers();
           if (this.#mcpStatus) {
-            this.#mcpStatus.textContent = `已清除「${server.name}」的 OAuth 授权状态。`;
+            this.#mcpStatus.textContent = `已清除「${server.name}」的OAuth授权状态。`;
           }
         } catch (error) {
           if (error instanceof UnauthorizedError) return;
           if (this.#mcpStatus) {
             this.#mcpStatus.textContent =
-              error instanceof ApiError ? error.message : "清除 OAuth 授权失败。";
+              error instanceof ApiError ? error.message : "清除OAuth授权失败。";
           }
         } finally {
           if (this.#busyMcpLabels.delete(id)) {
@@ -1700,7 +1695,7 @@ class WorkspaceHome extends HTMLElement {
           this.#busyMcpLabels.delete(id);
           this.#renderMcpServers();
           if (this.#mcpStatus) {
-            this.#mcpStatus.textContent = `已同步「${server.name}」：共发现 ${server.toolCount} 个工具。`;
+            this.#mcpStatus.textContent = `已同步「${server.name}」的${server.toolCount}个工具。`;
           }
         } catch (error) {
           if (error instanceof UnauthorizedError) return;
@@ -1712,7 +1707,7 @@ class WorkspaceHome extends HTMLElement {
           }
           if (this.#mcpStatus) {
             this.#mcpStatus.textContent =
-              error instanceof ApiError ? error.message : "同步 MCP 工具列表失败。";
+              error instanceof ApiError ? error.message : "同步MCP工具失败。";
           }
         } finally {
           if (this.#busyMcpLabels.delete(id)) {
@@ -1727,8 +1722,8 @@ class WorkspaceHome extends HTMLElement {
         const server = this.#mcpServers.find((item) => item.id === id);
         if (!server || !this.#deleteMcpDialog) return;
         this.#deletingMcpServerId = server.id;
-        if (this.#deleteMcpCopy) {
-          this.#deleteMcpCopy.textContent = `确认删除MCP服务器「${server.name}」(${server.url})？所有已授权使用它的项目将自动移除该MCP，且操作不可撤销。`;
+        if (this.#deleteMcpTitle) {
+          this.#deleteMcpTitle.textContent = `删除MCP服务器「${server.name}」（${server.url}）？`;
         }
         this.#deleteMcpDialog.showPopover();
         break;
@@ -1747,7 +1742,7 @@ class WorkspaceHome extends HTMLElement {
           this.#deleteMcpDialog?.hidePopover();
           if (this.#mcpStatus) {
             this.#mcpStatus.textContent =
-              error instanceof ApiError ? error.message : "删除 MCP 服务器失败，请稍后重试。";
+              error instanceof ApiError ? error.message : "删除MCP服务器失败，请稍后重试。";
           }
         } finally {
           button.disabled = false;
@@ -1847,14 +1842,12 @@ class WorkspaceHome extends HTMLElement {
         }
         if (server.toolsSyncedAt !== null) {
           parts.push(`同步于 ${formatDateTime(server.toolsSyncedAt)}`);
-        } else if (server.usesOAuth && server.authRequired && !server.oauthConnected) {
-          parts.push("请点击「OAuth授权」完成连接");
         }
         metaEl.textContent = parts.join(" · ");
       }
       if (errorEl) {
         errorEl.hidden = !server.lastError;
-        errorEl.textContent = server.lastError ? `最近连接提示：${server.lastError}` : "";
+        errorEl.textContent = server.lastError ? `连接提示：${server.lastError}` : "";
       }
       if (detailsEl && chipsEl) {
         detailsEl.hidden = server.toolNames.length === 0;
@@ -1881,19 +1874,20 @@ class WorkspaceHome extends HTMLElement {
       }
       if (moreBtn) {
         moreBtn.dataset.mcpServerId = server.id;
-        moreBtn.setAttribute("aria-label", `MCP 服务器操作：${server.name}`);
+        moreBtn.setAttribute("aria-label", `MCP服务器操作：${server.name}`);
       }
 
       return fragment;
     });
 
     list.replaceChildren(...nodes);
+    const emptyMessage = "暂无MCP服务器。";
     if (this.#mcpStatus && this.#mcpServers.length === 0 && !this.#mcpStatus.textContent) {
-      this.#mcpStatus.textContent = "还没有添加任何远程 MCP 服务器，点击右上角 + 添加。";
+      this.#mcpStatus.textContent = emptyMessage;
     } else if (
       this.#mcpStatus &&
       this.#mcpServers.length > 0 &&
-      this.#mcpStatus.textContent === "还没有添加任何远程 MCP 服务器，点击右上角 + 添加。"
+      this.#mcpStatus.textContent === emptyMessage
     ) {
       this.#mcpStatus.textContent = "";
     }
@@ -1941,7 +1935,7 @@ class WorkspaceHome extends HTMLElement {
       authorizationHint.textContent =
         this.#mcpSavedAuth === "authorization"
           ? "已设置 Authorization。留空保留，输入新 Key 则替换为 Bearer 认证。"
-          : "只需填写 Key，系统会自动加上 Bearer 前缀。";
+          : "无需填写Bearer前缀。";
     }
     if (oauthSection) oauthSection.hidden = fixed || provider;
     if (oauthSettings) oauthSettings.disabled = fixed || provider;
@@ -1951,7 +1945,7 @@ class WorkspaceHome extends HTMLElement {
           ? "保存后将移除已设置的Authorization，并在服务器要求时进行OAuth授权。"
           : this.#mcpSavedAuth === "provider"
             ? "保存后将解除凭证绑定，并在服务器要求时进行OAuth授权。"
-            : "仅在服务器要求时进行OAuth授权。";
+            : "仅在需要时授权。";
     }
   }
 
@@ -1985,7 +1979,7 @@ class WorkspaceHome extends HTMLElement {
         missing
           ? "原凭证不可用，请重新选择"
           : this.#credentials.length === 0
-            ? "请先在模型凭证中添加凭证"
+            ? "请先添加模型凭证"
             : "选择模型凭证",
         "",
       );
@@ -2157,7 +2151,7 @@ class WorkspaceHome extends HTMLElement {
         this.#renderMcpServers();
 
         if (server.authRequired && server.usesOAuth && !server.oauthConnected) {
-          if (submitBtn) submitBtn.textContent = "正在跳转 OAuth 授权…";
+          if (submitBtn) submitBtn.textContent = "正在跳转至OAuth授权页…";
           try {
             const started = await apiClient.startMcpOAuth(server.id);
             if (started.authorizationUrl) {
@@ -2167,7 +2161,7 @@ class WorkspaceHome extends HTMLElement {
           } catch (oauthError) {
             this.#mcpDialog?.hidePopover();
             if (this.#mcpStatus) {
-              this.#mcpStatus.textContent = `已保存「${server.name}」，但启动 OAuth 授权失败：${
+              this.#mcpStatus.textContent = `已保存「${server.name}」，但启动OAuth授权失败：${
                 oauthError instanceof ApiError ? oauthError.message : "请点击「OAuth授权」重试。"
               }`;
             }
@@ -2188,7 +2182,7 @@ class WorkspaceHome extends HTMLElement {
       if (error instanceof UnauthorizedError) return;
       if (this.#mcpFormError) {
         this.#mcpFormError.textContent =
-          error instanceof ApiError ? error.message : "保存 MCP 服务器失败，请重试。";
+          error instanceof ApiError ? error.message : "保存MCP服务器失败，请重试。";
         this.#mcpFormError.hidden = false;
       }
     } finally {
@@ -2243,7 +2237,7 @@ class WorkspaceHome extends HTMLElement {
     list.replaceChildren();
     if (this.#envHosts.length === 0) {
       if (this.#envHostsStatus) {
-        this.#envHostsStatus.textContent = "暂未连接执行机器，点击右上角 + 生成配对命令。";
+        this.#envHostsStatus.textContent = "暂未连接执行机器。";
       }
       return;
     }
@@ -2273,7 +2267,7 @@ class WorkspaceHome extends HTMLElement {
       }
       if (metaEl) {
         const parts: string[] = [];
-        parts.push(host.grantCount > 0 ? `已授权 ${host.grantCount} 个项目` : "尚未授权给任何项目");
+        parts.push(host.grantCount > 0 ? `已授权 ${host.grantCount} 个项目` : "未授权");
         if (host.online && host.connectedAt) {
           parts.push(`本次上线 ${formatDateTime(host.connectedAt)}`);
         } else if (host.lastConnectedAt) {
@@ -2346,7 +2340,7 @@ class WorkspaceHome extends HTMLElement {
         this.#enrollEnvCopyBtn.focus();
       }
       if (this.#enrollEnvHint) {
-        this.#enrollEnvHint.textContent = `等待机器连接…（有效期至 ${formatDateTime(result.expiresAt)}）`;
+        this.#enrollEnvHint.textContent = `等待连接，有效期至${formatDateTime(result.expiresAt)}`;
       }
 
       this.#startEnrollPolling(result.expiresAt);
@@ -2376,7 +2370,7 @@ class WorkspaceHome extends HTMLElement {
       if (Date.now() > expiresAt) {
         this.#stopEnrollPolling();
         if (this.#enrollEnvHint) {
-          this.#enrollEnvHint.textContent = "配对码已过期，请点击「重新生成」。";
+          this.#enrollEnvHint.textContent = "配对码已过期，请重新生成。";
         }
         return;
       }
@@ -2400,7 +2394,7 @@ class WorkspaceHome extends HTMLElement {
       if (matched) {
         this.#stopEnrollPolling();
         if (this.#enrollEnvHint) {
-          this.#enrollEnvHint.textContent = `已成功配对「${matched.name}」${matched.online ? "并上线" : ""}！`;
+          this.#enrollEnvHint.textContent = `「${matched.name}」已配对${matched.online ? "并上线" : ""}。`;
         }
       }
     } catch {

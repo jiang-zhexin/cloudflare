@@ -45,7 +45,7 @@ class OAuthConsent extends HTMLElement {
     this.#controller?.abort();
   }
 
-  #setView(active: "loading" | "error" | "consent") {
+  #setView(active: "error" | "consent") {
     for (const node of this.querySelectorAll<HTMLElement>("[data-state]")) {
       node.hidden = node.dataset.state !== active;
     }

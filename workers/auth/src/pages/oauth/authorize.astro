@@ -18,13 +18,9 @@ export const prerender = true;
           正在验证授权请求
         </h1>
 
-        <div class="state-loading" data-state="loading">
-          <p class="subtitle">请稍候，正在核对客户端身份与请求参数…</p>
-        </div>
-
         <div class="state-error" data-state="error" hidden>
           <p class="error-box" data-fatal-error role="alert"></p>
-          <p class="hint">请关闭此页面，并从客户端重新发起授权。</p>
+          <p class="hint">请返回客户端重新发起授权。</p>
         </div>
 
         <form class="consent-form" data-state="consent" data-consent-form hidden>
@@ -49,8 +45,7 @@ export const prerender = true;
           </dl>
 
           <div class="warning-banner" data-loopback-warning hidden>
-            <strong>本地应用提示：</strong>
-            授权凭证将发送至运行在你本机上的应用。
+            授权凭证将发送至本机应用。
           </div>
 
           <fieldset class="scope-fieldset">
@@ -60,7 +55,7 @@ export const prerender = true;
 
           <div class="remember-row" data-remember-row hidden>
             <input type="checkbox" id="remember-consent" name="remember" checked />
-            <label for="remember-consent">30天内记住此浏览器对该应用的授权</label>
+            <label for="remember-consent">在此浏览器中记住授权30天</label>
           </div>
 
           <p class="form-error" data-form-error role="alert" hidden></p>
@@ -70,7 +65,7 @@ export const prerender = true;
               拒绝
             </button>
             <button class="button primary" type="submit" data-approve>
-              允许并继续
+              允许
             </button>
           </div>
         </form>
@@ -142,14 +137,12 @@ export const prerender = true;
     color: var(--accent-fg);
   }
 
-  .state-loading,
   .state-error {
     display: grid;
     gap: 0.625rem;
     text-align: center;
   }
 
-  .state-loading[hidden],
   .state-error[hidden],
   .consent-form[hidden],
   .warning-banner[hidden],

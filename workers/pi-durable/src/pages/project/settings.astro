@@ -22,19 +22,17 @@ const CODEMODE_MODEL_SECTIONS = [
     type: "image",
     id: "image-models",
     title: "生图模型",
-    description: "启用或禁用本项目codemode中可调用的图像生成模型。",
+    description: "配置生图模型。",
     searchId: "image-models-search-input",
     searchLabel: "搜索生图模型",
-    emptyText: "当前已授权的凭证暂不提供生图模型，可在下方",
   },
   {
     type: "classifier",
     id: "classifier-models",
     title: "决策模型",
-    description: "启用或禁用本项目codemode中可调用的分类与决策模型。",
+    description: "配置决策模型。",
     searchId: "classifier-models-search-input",
     searchLabel: "搜索决策模型",
-    emptyText: "当前已授权的凭证暂不提供决策模型，可在下方",
   },
 ] as const;
 ---
@@ -48,9 +46,7 @@ const CODEMODE_MODEL_SECTIONS = [
         Project settings
       </p>
       <h1 data-page-title>项目设置</h1>
-      <p class="intro">
-        配置项目的默认模型、默认思考等级、可用模型范围、模型凭证、内置工具、MCP授权、执行环境与协作成员。
-      </p>
+      <p class="intro">授权给项目的模型凭证、MCP服务器和执行机器默认由所有成员共享。</p>
       <noscript>请启用JavaScript以管理项目设置。</noscript>
 
       <p class="global-status" data-global-status role="status">
@@ -85,7 +81,7 @@ const CODEMODE_MODEL_SECTIONS = [
           <section class="card" id="general">
             <h2>基本信息</h2>
             <p class="readonly-hint" data-owner-note hidden>
-              你当前是项目协作成员（Member），仅项目Owner可以修改项目配置。
+              仅项目所有者可修改基本信息。
             </p>
             <form class="stack-form" data-rename-form>
               <div class="field">
@@ -100,7 +96,7 @@ const CODEMODE_MODEL_SECTIONS = [
             <div class="card-head">
               <div>
                 <h2>语言模型</h2>
-                <p>配置新对话默认思考等级，以及启用或禁用本项目对话中可选择的语言模型。</p>
+                <p>配置默认思考等级和语言模型。</p>
               </div>
               <span class="badge neutral scope-badge" data-models-scope-badge></span>
             </div>
@@ -120,7 +116,7 @@ const CODEMODE_MODEL_SECTIONS = [
                   <div class="thinking-slider-col">
                     <div class="thinking-head">
                       <label id="default-thinking-label" for="default-thinking-slider">
-                        新对话默认思考等级
+                        默认思考等级
                       </label>
                       <output
                         class="thinking-value"
@@ -163,11 +159,10 @@ const CODEMODE_MODEL_SECTIONS = [
             </form>
 
             <p class="section-status" data-models-empty-state hidden>
-              <span data-models-empty-lead>暂未授权任何模型凭证，请先在下方</span>
+              <span data-models-unsupported>已授权的凭证不支持语言模型。</span>
               <a class="text-link" href="#credentials">
-                凭证授权
+                请先授权模型凭证。
               </a>
-              中添加凭证。
             </p>
 
             <div class="models-panel" data-models-panel hidden>
@@ -180,7 +175,7 @@ const CODEMODE_MODEL_SECTIONS = [
                     id="models-search-input"
                     type="search"
                     data-models-search
-                    placeholder="按模型名称或ID搜索…"
+                    placeholder="搜索模型名称或ID…"
                     autocomplete="off"
                     autocorrect="off"
                     autocapitalize="none"
@@ -299,11 +294,10 @@ const CODEMODE_MODEL_SECTIONS = [
               </div>
 
               <p class="section-status" data-models-empty-state hidden>
-                {section.emptyText}
+                <span data-models-unsupported>已授权的凭证不支持{section.title}。</span>
                 <a class="text-link" href="#credentials">
-                  凭证授权
+                  请先授权模型凭证。
                 </a>
-                中添加支持该类模型的凭证。
               </p>
 
               <div class="models-panel" data-models-panel hidden>
@@ -316,7 +310,7 @@ const CODEMODE_MODEL_SECTIONS = [
                       id={section.searchId}
                       type="search"
                       data-models-search
-                      placeholder="按模型名称或ID搜索…"
+                      placeholder="搜索模型名称或ID…"
                       autocomplete="off"
                       autocorrect="off"
                       autocapitalize="none"
@@ -376,7 +370,7 @@ const CODEMODE_MODEL_SECTIONS = [
             <div class="card-head">
               <div>
                 <h2>凭证授权</h2>
-                <p>从你名下的模型凭证中选择授权给本项目使用。</p>
+                <p>授权个人模型凭证。</p>
               </div>
               <button
                 type="button"
@@ -403,7 +397,7 @@ const CODEMODE_MODEL_SECTIONS = [
                   <p data-binding-detail></p>
                 </div>
                 <button type="button" class="danger-btn" data-action="unbind-credential" hidden>
-                  解绑
+                  撤销
                 </button>
               </li>
             </template>
@@ -462,15 +456,15 @@ const CODEMODE_MODEL_SECTIONS = [
             <div class="card-head">
               <div>
                 <h2>MCP授权</h2>
-                <p>授权自己名下的远程MCP服务器给本项目。</p>
+                <p>授权个人MCP服务器。</p>
               </div>
               <button
                 type="button"
                 class="card-add-btn"
                 data-grant-mcp-trigger
                 popovertarget="grant-mcp-dialog"
-                aria-label="授权 MCP 服务器"
-                title="授权 MCP 服务器"
+                aria-label="授权MCP服务器"
+                title="授权MCP服务器"
               >
                 <PlusIcon width={20} height={20} aria-hidden="true" />
               </button>
@@ -514,15 +508,12 @@ const CODEMODE_MODEL_SECTIONS = [
 
             <div class="env-default-row" data-env-default-row>
               <div class="field">
-                <label for="default-env-grant-select">新对话默认执行环境</label>
+                <label for="default-env-grant-select">默认执行环境</label>
                 <div class="env-default-controls">
                   <select id="default-env-grant-select" data-default-env-select></select>
                   <span class="env-feedback" data-env-feedback aria-hidden="true"></span>
                 </div>
                 <p class="save-error" data-default-env-status role="status"></p>
-                <p class="field-hint">
-                  新建空白对话时自动选中该环境；发送首条消息后该对话的执行环境将锁定。
-                </p>
               </div>
             </div>
 
@@ -584,7 +575,7 @@ const CODEMODE_MODEL_SECTIONS = [
             <div class="card-head">
               <div>
                 <h2>协作成员</h2>
-                <p>成员可以加入本项目的实时对话并共享已授权的模型凭证。</p>
+                <p>添加成员以参与实时对话。</p>
               </div>
               <button
                 type="button"
@@ -636,8 +627,8 @@ const CODEMODE_MODEL_SECTIONS = [
             <h2>危险操作</h2>
             <div class="row">
               <div>
-                <strong>删除此项目</strong>
-                <p>将永久删除本项目的所有对话历史与设置。</p>
+                <strong>删除项目</strong>
+                <p>永久删除所有对话和项目设置。</p>
               </div>
               <button type="button" data-action="delete-project" data-owner-only>
                 删除项目
@@ -657,15 +648,15 @@ const CODEMODE_MODEL_SECTIONS = [
           </h1>
           <form class="dialog-form" data-bind-credential-form>
             <div class="field" data-bind-select-field>
-              <label for="bind-cred-select">选择你的凭证</label>
+              <label for="bind-cred-select">模型凭证</label>
               <select id="bind-cred-select" name="credentialId" required></select>
             </div>
             <p class="dialog-body" data-bind-empty-hint hidden>
-              你尚未添加任何模型凭证，请先前往工作台添加后再授权给此项目。
+              请先在工作台添加模型凭证。
             </p>
             <p class="dialog-helper">
               <a class="text-link" href="/#credentials">
-                前往工作台管理我的凭证 →
+                管理模型凭证 →
               </a>
             </p>
             <p class="dialog-error" data-bind-cred-error role="alert" hidden></p>
@@ -711,7 +702,7 @@ const CODEMODE_MODEL_SECTIONS = [
                 required
               />
               <p id="member-email-hint" class="field-hint">
-                对方需先登录Zhexin Cloud，输入其账户设置中显示的邮箱。
+                对方需先登录Zhexin Cloud。
               </p>
             </div>
             <p
@@ -737,11 +728,14 @@ const CODEMODE_MODEL_SECTIONS = [
           popover="auto"
           data-delete-project-dialog
           aria-labelledby="delete-project-title"
+          aria-describedby="delete-project-copy"
         >
           <h1 id="delete-project-title" class="dialog-title">
-            确认删除此项目？
+            删除项目？
           </h1>
-          <p class="dialog-body" data-delete-project-copy></p>
+          <p class="dialog-body" id="delete-project-copy">
+            所有对话和项目设置将被永久删除，无法恢复。
+          </p>
           <div class="dialog-actions">
             <button
               type="button"
@@ -768,16 +762,23 @@ const CODEMODE_MODEL_SECTIONS = [
           </h1>
           <form class="dialog-form" data-grant-mcp-form>
             <div class="field" data-grant-mcp-select-field>
-              <label for="grant-mcp-select">选择你的MCP服务器</label>
-              <select id="grant-mcp-select" name="mcpServerId" required></select>
-              <p class="field-hint">授权后，本项目内的所有成员均可通过AI对话调用此MCP服务器。</p>
+              <label for="grant-mcp-select">MCP服务器</label>
+              <select
+                id="grant-mcp-select"
+                name="mcpServerId"
+                aria-describedby="grant-mcp-hint"
+                required
+              ></select>
+              <p class="field-hint" id="grant-mcp-hint">
+                所有成员均可调用此服务器。
+              </p>
             </div>
             <p class="dialog-body" data-grant-mcp-empty-hint hidden>
-              你还没有可授权的MCP服务器，请先前往工作台添加并完成认证。
+              请先在工作台添加MCP服务器。
             </p>
             <p class="dialog-helper">
               <a class="text-link" href="/#mcp">
-                前往工作台管理我的MCP服务器 →
+                管理MCP服务器 →
               </a>
             </p>
             <p class="dialog-error" data-grant-mcp-error role="alert" hidden></p>
@@ -786,7 +787,7 @@ const CODEMODE_MODEL_SECTIONS = [
                 取消
               </button>
               <button type="submit" class="primary" data-grant-mcp-submit>
-                确认授权
+                授权
               </button>
             </div>
           </form>
@@ -803,11 +804,16 @@ const CODEMODE_MODEL_SECTIONS = [
           </h1>
           <form class="dialog-form" data-grant-env-form>
             <div class="field" data-grant-env-select-field>
-              <label for="grant-env-host-select">选择你的执行机器</label>
-              <select id="grant-env-host-select" name="hostId" required></select>
+              <label for="grant-env-host-select">执行机器</label>
+              <select
+                id="grant-env-host-select"
+                name="hostId"
+                aria-describedby="grant-env-warning"
+                required
+              ></select>
             </div>
             <div class="field" data-grant-env-alias-field>
-              <label for="grant-env-alias-input">环境显示名称</label>
+              <label for="grant-env-alias-input">环境名称</label>
               <input
                 id="grant-env-alias-input"
                 name="alias"
@@ -823,21 +829,21 @@ const CODEMODE_MODEL_SECTIONS = [
                 id="grant-env-cwd-input"
                 name="defaultCwd"
                 type="text"
-                placeholder="例如：/Users/me/code/project（留空使用远端默认目录）"
+                placeholder="留空使用远端默认目录"
                 maxlength="1024"
                 autocomplete="off"
                 spellcheck="false"
               />
             </div>
-            <p class="env-security-note" data-grant-env-warning>
-              安全提示：授权后，本项目内的所有协作成员均可通过AI在该机器上执行命令与读写文件。你可以随时在此撤销授权。
+            <p class="env-security-note" id="grant-env-warning" data-grant-env-warning>
+              授权后，所有成员均可通过AI在此机器上执行命令、读写文件。你可以随时撤销授权。
             </p>
             <p class="dialog-body" data-grant-env-empty-hint hidden>
-              你还没有连接任何执行机器，请先前往工作台连接后再授权给此项目。
+              请先在工作台连接执行机器。
             </p>
             <p class="dialog-helper">
               <a class="text-link" href="/#machines">
-                前往工作台管理我的执行机器 →
+                管理执行机器 →
               </a>
             </p>
             <p class="dialog-error" data-grant-env-error role="alert" hidden></p>
@@ -846,7 +852,7 @@ const CODEMODE_MODEL_SECTIONS = [
                 取消
               </button>
               <button type="submit" class="primary" data-grant-env-submit>
-                确认授权
+                授权
               </button>
             </div>
           </form>
@@ -863,7 +869,7 @@ const CODEMODE_MODEL_SECTIONS = [
           </h1>
           <form class="dialog-form" data-edit-env-grant-form>
             <div class="field">
-              <label for="edit-env-alias-input">环境显示名称</label>
+              <label for="edit-env-alias-input">环境名称</label>
               <input id="edit-env-alias-input" name="alias" type="text" maxlength="100" required />
             </div>
             <div class="field">
@@ -888,7 +894,7 @@ const CODEMODE_MODEL_SECTIONS = [
                 取消
               </button>
               <button type="submit" class="primary">
-                保存更改
+                保存
               </button>
             </div>
           </form>
@@ -899,13 +905,14 @@ const CODEMODE_MODEL_SECTIONS = [
           popover="auto"
           data-reset-sandbox-dialog
           aria-labelledby="reset-sandbox-title"
+          aria-describedby="reset-sandbox-copy"
         >
           <h1 id="reset-sandbox-title" class="dialog-title">
-            重置项目云端沙盒
+            重置云端沙盒？
           </h1>
-          <p class="dialog-body">
-            将停止当前沙盒并清空持久化磁盘<code>/data</code>中的所有文件（包括工作区
-            <code>{BUILTIN_SANDBOX_DEFAULT_CWD}</code>），且无法恢复。历史对话记录不受影响。
+          <p class="dialog-body" id="reset-sandbox-copy">
+            将停止沙盒并永久清空<code>/data</code>中的所有文件，包括工作区
+            <code>{BUILTIN_SANDBOX_DEFAULT_CWD}</code>。历史对话不受影响。
           </p>
           <p class="dialog-error" data-reset-sandbox-error role="alert" hidden></p>
           <div class="dialog-actions">
@@ -918,7 +925,7 @@ const CODEMODE_MODEL_SECTIONS = [
               取消
             </button>
             <button type="button" class="primary" data-action="confirm-reset-sandbox">
-              确认重置
+              重置沙盒
             </button>
           </div>
         </dialog>
@@ -1930,6 +1937,7 @@ const CODEMODE_MODEL_SECTIONS = [
   }
 
   .dialog-title {
+    overflow-wrap: anywhere;
     margin: 0 0 0.75rem;
     font-size: 1.1rem;
     line-height: 1.3;

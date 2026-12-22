@@ -590,8 +590,11 @@ class ProjectChat extends HTMLElement {
   get #deleteDialog() {
     return this.querySelector<HTMLDialogElement>("[data-delete-conv-dialog]");
   }
+  get #deleteTitle() {
+    return this.querySelector<HTMLElement>("#delete-conv-title");
+  }
   get #deleteCopy() {
-    return this.querySelector<HTMLElement>("[data-delete-conv-copy]");
+    return this.querySelector<HTMLElement>("#delete-conv-copy");
   }
   get #chatPage() {
     return document.querySelector<HTMLElement>("[data-chat-page]");
@@ -814,17 +817,8 @@ class ProjectChat extends HTMLElement {
       { signal },
     );
     this.#optionsEnvCwdInput?.addEventListener("change", () => this.#onEnvCwdCommit(), { signal });
-    const syncInputMode = () => {
-      const input = this.#chatInput;
-      if (input) {
-        input.placeholder = this.#coarsePointerQuery.matches
-          ? "输入消息…"
-          : "输入消息…（Enter发送，Shift+Enter换行）";
-      }
-      this.#syncSendMode();
-    };
-    syncInputMode();
-    this.#coarsePointerQuery.addEventListener("change", syncInputMode, { signal });
+    this.#syncSendMode();
+    this.#coarsePointerQuery.addEventListener("change", () => this.#syncSendMode(), { signal });
     this.#composerForm?.addEventListener("submit", (event) => this.#onSubmit(event), { signal });
     this.#imageInput?.addEventListener(
       "change",
@@ -1555,17 +1549,16 @@ class ProjectChat extends HTMLElement {
     );
 
     if (this.#setupBanner && this.#setupBannerText) {
+      const isOwner = this.#projectDetail?.project.role === "owner";
+      let message = "";
       if (needsKey) {
-        this.#setupBannerText.textContent =
-          "该项目尚未授权任何模型 API 凭证，请先在项目设置中绑定凭证。";
-        this.#setupBanner.hidden = false;
+        message = isOwner ? "尚未授权模型凭证。" : "尚未授权模型凭证，请联系项目所有者。";
       } else if (noEnabledModels) {
-        this.#setupBannerText.textContent =
-          "该项目暂未启用任何可用模型，请先在项目设置中启用所需模型。";
-        this.#setupBanner.hidden = false;
+        message = isOwner ? "尚未启用语言模型。" : "尚未启用语言模型，请联系项目所有者。";
       } else if (missingKeyForActiveModel) {
-        this.#setupBannerText.textContent = `当前模型所属提供商（${activeModel.provider}）尚未在本项目授权凭证。`;
-        this.#setupBanner.hidden = false;
+        message = isOwner
+          ? `尚未授权${activeModel.provider}的模型凭证。`
+          : `尚未授权${activeModel.provider}的模型凭证，请切换模型或联系项目所有者。`;
       } else if (activeModelDisabled) {
         const catalogEntry = findCatalogModel(
           this.#providers,
@@ -1573,15 +1566,16 @@ class ProjectChat extends HTMLElement {
           activeModel.modelId,
         );
         const modelLabel = catalogEntry?.model.name ?? activeModel.modelId;
-        this.#setupBannerText.textContent = `当前对话使用的模型（${modelLabel}）已在项目设置中禁用，请切换到其他模型或在设置中重新启用。`;
-        this.#setupBanner.hidden = false;
+        message = isOwner
+          ? `${modelLabel}已禁用，请切换模型或重新启用。`
+          : `${modelLabel}已禁用，请切换模型。`;
       } else if (needsModel) {
-        this.#setupBannerText.textContent =
-          "当前对话尚未选择模型，请在下方输入框选择模型或在项目设置中配置默认模型。";
-        this.#setupBanner.hidden = false;
-      } else {
-        this.#setupBanner.hidden = true;
+        message = isOwner ? "请选择模型或设置默认模型。" : "请选择模型。";
       }
+      if (this.#setupBannerText.textContent !== message)
+        this.#setupBannerText.textContent = message;
+      this.#setupBanner.hidden = !message;
+      if (this.#setupLink) this.#setupLink.hidden = !isOwner;
     }
 
     this.#lastConversationId = state.activeConversationId;
@@ -1869,7 +1863,7 @@ class ProjectChat extends HTMLElement {
 
       if (forkBoundaryEl) {
         if (item.forkBoundary) {
-          const labelText = `↑ 以上继承自「${item.forkBoundary.fromLabel}」 · 从此处起为当前分支`;
+          const labelText = `↑ 以上继承自「${item.forkBoundary.fromLabel}」`;
           if (forkBoundaryEl.textContent !== labelText) {
             forkBoundaryEl.textContent = labelText;
           }
@@ -2122,7 +2116,7 @@ class ProjectChat extends HTMLElement {
     if (!status) return;
     const searchingTarget = this.#isSearchingScrollTarget(state);
     status.hidden = !(state.loadingOlder || searchingTarget);
-    status.textContent = searchingTarget ? "正在定位历史消息…" : "正在加载更早消息…";
+    status.textContent = searchingTarget ? "正在定位历史消息…" : "加载历史消息…";
   }
 
   #findNearestEntryElement(list: HTMLElement, targetEntryId: number): HTMLElement | null {
@@ -2460,13 +2454,13 @@ class ProjectChat extends HTMLElement {
     if (noteEl) {
       const noteText =
         thinking.redacted && thinking.text.length > 0
-          ? "部分思考内容已被模型服务商隐藏。"
+          ? "部分思考内容已隐藏。"
           : thinking.redacted
-            ? "思考内容已被模型服务商隐藏，但仍会保留用于多轮上下文连续性。"
+            ? "思考内容已隐藏，仍会保留在上下文中。"
             : thinking.text.length === 0 && isActive
-              ? "正在等待思维链摘要输出…"
+              ? "等待思考摘要…"
               : thinking.text.length === 0 && thinking.tokens !== undefined
-                ? "模型已完成推理，但服务商未返回可展示的思维链摘要。"
+                ? "模型未返回思考摘要。"
                 : "";
       noteEl.hidden = noteText.length === 0;
       if (noteEl.textContent !== noteText) {
@@ -2674,7 +2668,9 @@ class ProjectChat extends HTMLElement {
     if (label) label.textContent = steering ? "引导" : "发送";
     send.ariaLabel = steering ? "引导当前任务" : "发送消息";
     const action = steering ? "本轮回复和工具调用结束后引导下一轮" : "发送消息";
-    send.title = this.#coarsePointerQuery.matches ? action : `${action}（Enter）`;
+    send.title = this.#coarsePointerQuery.matches
+      ? action
+      : `${action}（Enter发送，Shift+Enter换行）`;
   }
 
   #syncComposerImageState(isLoadingConversation = false) {
@@ -2692,7 +2688,7 @@ class ProjectChat extends HTMLElement {
       const atLimit = this.#pendingImages.length >= MAX_PROMPT_IMAGES;
       this.#attachImageBtn.disabled = isLoadingConversation || unsupported || atLimit;
       this.#attachImageBtn.title = unsupported
-        ? "当前模型不支持图像输入"
+        ? "当前模型不支持图片"
         : atLimit
           ? `单条消息最多添加 ${MAX_PROMPT_IMAGES} 张图片`
           : "添加图片（支持粘贴或拖拽）";
@@ -2701,7 +2697,7 @@ class ProjectChat extends HTMLElement {
     if (this.#attachFileBtn) {
       this.#attachFileBtn.disabled = isLoadingConversation || this.#activeEnvRevoked;
       this.#attachFileBtn.title = this.#activeEnvRevoked
-        ? "当前执行环境已被撤销，无法上传文件"
+        ? "执行环境已被撤销，无法上传"
         : "上传文件到当前执行环境目录（上限 100 MiB，支持拖拽）";
     }
 
@@ -2711,12 +2707,11 @@ class ProjectChat extends HTMLElement {
         this.#composerImageNotice.dataset.tone = "info";
         this.#composerImageNotice.hidden = false;
       } else if (bashMode !== null && hasImages) {
-        this.#composerImageNotice.textContent = "运行命令时不支持附带图片，请先移除图片。";
+        this.#composerImageNotice.textContent = "运行命令前请移除图片。";
         this.#composerImageNotice.dataset.tone = "warning";
         this.#composerImageNotice.hidden = false;
       } else if (hasImages && unsupported) {
-        this.#composerImageNotice.textContent =
-          "当前模型不支持图像输入，请切换支持图像的模型或移除图片后再发送。";
+        this.#composerImageNotice.textContent = "当前模型不支持图片，请切换模型或移除图片。";
         this.#composerImageNotice.dataset.tone = "warning";
         this.#composerImageNotice.hidden = false;
       } else {
@@ -2863,7 +2858,7 @@ class ProjectChat extends HTMLElement {
 
     if (this.#fileMatches.length === 0) {
       list.replaceChildren();
-      empty.textContent = this.#fileSearchLoading ? "正在搜索文件…" : "未找到匹配的文件或目录";
+      empty.textContent = this.#fileSearchLoading ? "正在搜索文件…" : "未找到匹配项";
       empty.hidden = false;
       input?.removeAttribute("aria-activedescendant");
       return;
@@ -3164,7 +3159,7 @@ class ProjectChat extends HTMLElement {
 
     const envTarget = this.#getActiveEnvTarget();
     if (!envTarget || envTarget.revoked) {
-      this.#localRuntimeError = "当前对话绑定的执行环境已被撤销，无法上传文件。";
+      this.#localRuntimeError = "执行环境已被撤销，无法上传。";
       this.#renderSession();
       return;
     }
@@ -3276,7 +3271,7 @@ class ProjectChat extends HTMLElement {
     if (imageFiles.length === 0) return;
 
     if (!this.#activeModelSupportsImages) {
-      this.#localRuntimeError = "当前模型不支持图像输入，请先切换到支持图像的模型。";
+      this.#localRuntimeError = "当前模型不支持图片，请切换模型。";
       this.#renderSession();
       return;
     }
@@ -3304,7 +3299,7 @@ class ProjectChat extends HTMLElement {
           if (!this.isConnected) return;
           const currentTotal = this.#pendingImages.reduce((sum, item) => sum + item.data.length, 0);
           if (currentTotal + compressed.data.length > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
-            firstError ??= "图片总大小超过单条消息限制，请减少图片数量后重试。";
+            firstError ??= "图片总大小超限，请减少图片数量。";
             continue;
           }
           this.#pendingImages = [...this.#pendingImages, compressed];
@@ -3479,18 +3474,18 @@ class ProjectChat extends HTMLElement {
     if (bashMode !== null) {
       if (bashMode.command.length === 0) return;
       if (images.length > 0) {
-        this.#localRuntimeError = "运行命令时不支持附带图片，请先移除图片。";
+        this.#localRuntimeError = "运行命令前请移除图片。";
         this.#renderSession();
         return;
       }
       if (this.#session.state.activeBash !== null) {
-        this.#localRuntimeError = "当前对话已有命令正在执行，请等待完成或先停止。";
+        this.#localRuntimeError = "命令执行中，请等待或停止。";
         this.#renderSession();
         return;
       }
       const isDraft = activeConversationId === null;
       if (!isDraft && this.#activeEnvRevoked) {
-        this.#localRuntimeError = "该对话绑定的执行环境已被撤销，请点击上方按钮分叉至云端沙盒。";
+        this.#localRuntimeError = "执行环境已被撤销，请分叉至云端沙盒。";
         this.#renderSession();
         return;
       }
@@ -3523,14 +3518,14 @@ class ProjectChat extends HTMLElement {
     }
 
     if (images.length > 0 && !this.#activeModelSupportsImages) {
-      this.#localRuntimeError = "当前模型不支持图像输入，请切换支持图像的模型或移除图片后再发送。";
+      this.#localRuntimeError = "当前模型不支持图片，请切换模型或移除图片。";
       this.#renderSession();
       return;
     }
 
     const totalImageChars = images.reduce((sum, item) => sum + item.data.length, 0);
     if (totalImageChars > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
-      this.#localRuntimeError = "图片总大小超过单条消息限制，请移除部分图片后再发送。";
+      this.#localRuntimeError = "图片总大小超限，请减少图片数量。";
       this.#renderSession();
       return;
     }
@@ -3565,7 +3560,7 @@ class ProjectChat extends HTMLElement {
     const draftModel = isDraft ? (this.#draftModel ?? this.#resolveFallbackModel()) : undefined;
 
     if (isDraft && draftModel === undefined) {
-      this.#localRuntimeError = "请先在下方选择一个模型后再发送消息。";
+      this.#localRuntimeError = "请先选择模型。";
       this.#renderSession();
       return;
     }
@@ -3580,7 +3575,7 @@ class ProjectChat extends HTMLElement {
     const draftEnv = isDraft ? this.#resolveDraftEnvSelection() : undefined;
 
     if (!isDraft && this.#activeEnvRevoked) {
-      this.#localRuntimeError = "该对话绑定的执行环境已被撤销，请点击上方按钮分叉至云端沙盒。";
+      this.#localRuntimeError = "执行环境已被撤销，请分叉至云端沙盒。";
       this.#renderSession();
       return;
     }
@@ -3860,11 +3855,13 @@ class ProjectChat extends HTMLElement {
         ).length;
         this.#deletingConversationId = id;
         this.#deletingCascade = true;
+        if (this.#deleteTitle)
+          this.#deleteTitle.textContent = `删除对话「${conversationLabel(conv)}」？`;
         if (this.#deleteCopy) {
           this.#deleteCopy.textContent =
             branchCount > 1
-              ? `确认删除「${conversationLabel(conv)}」及其全部 ${branchCount} 个分支？删除后将无法恢复。`
-              : `确认删除「${conversationLabel(conv)}」？删除后将无法恢复该对话记录。`;
+              ? `对话及其全部${branchCount}个分支将被永久删除，无法恢复。`
+              : "对话记录将被永久删除，无法恢复。";
         }
         this.#deleteDialog.showPopover();
         break;
@@ -4128,9 +4125,9 @@ class ProjectChat extends HTMLElement {
         if (!conv) return;
         this.#deletingConversationId = branchId;
         this.#deletingCascade = false;
-        if (this.#deleteCopy) {
-          this.#deleteCopy.textContent = `确认删除分支「${conversationLabel(conv)}」？删除后将无法恢复该分支记录。`;
-        }
+        if (this.#deleteTitle)
+          this.#deleteTitle.textContent = `删除分支「${conversationLabel(conv)}」？`;
+        if (this.#deleteCopy) this.#deleteCopy.textContent = "分支记录将被永久删除，无法恢复。";
         this.#deleteDialog.showPopover();
         break;
       }
@@ -4333,7 +4330,7 @@ class ProjectChat extends HTMLElement {
     if (!optionsEl || !readonlyEl) return;
 
     if (info.locked) {
-      if (titleEl) titleEl.textContent = "当前对话执行环境";
+      if (titleEl) titleEl.textContent = "执行环境";
       if (hintEl) hintEl.textContent = "已锁定";
       optionsEl.hidden = true;
       if (cwdWrap) cwdWrap.hidden = true;
@@ -4354,7 +4351,7 @@ class ProjectChat extends HTMLElement {
       };
 
       if (info.revoked || !info.grant) {
-        addRow("状态", "已撤销（不可用）");
+        addRow("状态", "已撤销");
       } else {
         addRow("环境", info.grant.alias);
         addRow(info.grant.builtin ? "运行时" : "机器", info.grant.hostName);
@@ -4364,20 +4361,20 @@ class ProjectChat extends HTMLElement {
         addRow("连接状态", info.grant.online ? "在线" : "离线");
         addRow(
           info.grant.builtin ? "来源" : "授权人",
-          info.grant.builtin ? "项目内置（成员共享）" : info.grant.grantedByName,
+          info.grant.builtin ? "项目内置" : info.grant.grantedByName,
         );
         addRow("工作目录", info.cwd || "远端默认目录");
       }
 
       const note = document.createElement("p");
       note.className = "env-ro-note";
-      note.textContent = "对话开始后执行环境已锁定，如需切换环境请新建或分叉对话。";
+      note.textContent = "如需切换环境，请新建或分叉对话。";
       readonlyEl.appendChild(note);
       return;
     }
 
     if (titleEl) titleEl.textContent = "选择执行环境";
-    if (hintEl) hintEl.textContent = "发首条消息后锁定";
+    if (hintEl) hintEl.textContent = "发送首条消息后锁定";
     readonlyEl.hidden = true;
     optionsEl.hidden = false;
 
@@ -4699,7 +4696,7 @@ class ProjectChat extends HTMLElement {
         contextNoteEl.dataset.error = "true";
         contextNoteEl.hidden = false;
       } else if (contextUsage.compacted) {
-        contextNoteEl.textContent = "当前上下文包含压缩摘要。";
+        contextNoteEl.textContent = "包含压缩摘要。";
         delete contextNoteEl.dataset.error;
         contextNoteEl.hidden = false;
       } else {
@@ -4721,7 +4718,7 @@ class ProjectChat extends HTMLElement {
           ? "请先选择可用模型"
           : !enoughTokens
             ? "当前上下文不足 20K tokens，暂无需压缩"
-            : "手动压缩较早的上下文历史";
+            : "压缩早期上下文";
     }
 
     const totalsSection = this.#usageTotalsSection;

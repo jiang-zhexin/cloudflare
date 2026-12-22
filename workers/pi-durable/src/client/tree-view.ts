@@ -184,7 +184,7 @@ export function renderConversationTree(
   const matchMemo = new Map<number, boolean>();
 
   if (!branchSubtreeMatches(rootBranch, attachments, queryLower, true, matchMemo)) {
-    const empty = el("p", "tree-empty", "没有找到匹配的分支或消息节点。");
+    const empty = el("p", "tree-empty", "未找到匹配的分支或消息。");
     container.replaceChildren(empty);
     return { visibleBranches: 0 };
   }
@@ -238,7 +238,7 @@ export function renderConversationTree(
       forkStandaloneBtn.type = "button";
       forkStandaloneBtn.dataset.action = "tree-fork-standalone";
       forkStandaloneBtn.dataset.conversationId = String(branch.id);
-      forkStandaloneBtn.title = "从该分支末尾分叉为独立新对话";
+      forkStandaloneBtn.title = "分叉为独立对话";
       actions.appendChild(forkStandaloneBtn);
 
       if (!isRoot) {
@@ -259,7 +259,7 @@ export function renderConversationTree(
 
       if (branch.viewers.length > 0) {
         const viewersRow = el("div", "tree-viewers");
-        viewersRow.textContent = `正在查看：${branch.viewers.join("、")}`;
+        viewersRow.textContent = `查看中：${branch.viewers.join("、")}`;
         section.appendChild(viewersRow);
       }
     }
@@ -281,7 +281,7 @@ export function renderConversationTree(
 
     if (nodes.length === 0) {
       const emptyLeaf = el("li", "tree-empty-branch");
-      const openBtn = el("button", "tree-empty-branch-btn", "（新分支，尚未发送消息）");
+      const openBtn = el("button", "tree-empty-branch-btn", "暂无消息");
       openBtn.type = "button";
       openBtn.dataset.action = "tree-select-branch";
       openBtn.dataset.conversationId = String(branch.id);
@@ -345,7 +345,7 @@ export function renderConversationTree(
         forkBtn.dataset.action = "tree-fork-node";
         forkBtn.dataset.conversationId = String(branch.id);
         forkBtn.dataset.entryId = String(node.forkAtEntryId);
-        forkBtn.title = "从该轮次之后创建新分支";
+        forkBtn.title = "从此处创建分支";
         row.appendChild(forkBtn);
       }
 

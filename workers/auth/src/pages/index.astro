@@ -15,7 +15,6 @@ export const prerender = true;
         Account center
       </p>
       <h1>账户设置</h1>
-      <p class="intro">查看个人资料和登录方式，管理账号的登录状态。</p>
       <noscript>请启用JavaScript以查看账户信息。</noscript>
 
       <account-workspace class="workspace" hidden>
@@ -57,7 +56,7 @@ export const prerender = true;
             <h2>登录管理</h2>
             <div class="row">
               <div>
-                <strong>退出当前会话</strong>
+                <strong>当前会话</strong>
               </div>
               <button data-action="sign-out" type="button" disabled>
                 退出登录
@@ -65,10 +64,10 @@ export const prerender = true;
             </div>
             <div class="row">
               <div>
-                <strong>登出其他会话</strong>
+                <strong>其他会话</strong>
               </div>
               <button data-action="revoke-others" type="button" disabled>
-                撤销其他会话
+                全部退出
               </button>
             </div>
             <p data-status role="status"></p>
@@ -133,9 +132,6 @@ export const prerender = true;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.16em;
-  }
-  .intro {
-    margin-block-start: 0.5rem;
   }
   .workspace {
     margin-block-start: 2rem;
