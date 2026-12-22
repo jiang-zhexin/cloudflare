@@ -1,5 +1,11 @@
-import { highlightCodeElement } from "../markdown/highlight.ts";
-import type { ToolCallView, ToolCallStatus } from "../session-state.ts";
+import { updateWithBottomFollow } from "@/client/chat-layout.ts";
+import { highlightCodeElement } from "@/client/markdown/highlight.ts";
+import {
+  isToolCallActive,
+  type ToolCallView,
+  type ToolCallStatus,
+} from "@/client/session-state.ts";
+
 import { outputSections, presentTool, type Section } from "./presentation.ts";
 
 const statuses: Record<ToolCallStatus, string> = {
@@ -21,6 +27,7 @@ function renderSections(
   sections: Section[],
   template: HTMLTemplateElement,
   pending: boolean,
+  live: boolean,
 ) {
   while (container.children.length > sections.length) container.lastElementChild?.remove();
   sections.forEach(({ label, content, language }, index) => {
@@ -33,16 +40,18 @@ function renderSections(
     }
     section.classList.toggle("is-error", label === "错误");
     setText(section.querySelector(".tool-section-label")!, label);
-    section.querySelector("pre")!.setAttribute("aria-label", label);
-    const code = section.querySelector("code")!;
+    const pre = section.querySelector("pre")!;
+    pre.setAttribute("aria-label", label);
+    const code = pre.querySelector("code")!;
+    const viewport = live ? pre : undefined;
     if (language && !pending && content.length <= 100_000) {
-      highlightCodeElement(code, content, language);
-    } else {
-      if (code.dataset.highlightSig !== undefined) {
+      highlightCodeElement(code, content, language, viewport);
+    } else if (code.dataset.highlightSig !== undefined || code.textContent !== content) {
+      updateWithBottomFollow(viewport, () => {
         delete code.dataset.highlightSig;
         delete code.dataset.highlighted;
         code.textContent = content;
-      } else setText(code, content);
+      });
     }
   });
 }
@@ -63,7 +72,10 @@ function updateCall(
     meta.push(ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
   }
   const nested = call.nestedCalls ?? [];
+  const active = isToolCallActive(call.status);
+  const live = active || (details.open && details.dataset.active === "true");
   details.dataset.status = call.status;
+  details.dataset.active = String(active);
   setText(summary.querySelector(".tool-call-name")!, call.name);
   const preview = summary.querySelector<HTMLElement>(".tool-call-preview")!;
   preview.toggleAttribute("data-collapsed-only", Boolean(view.collapsedSummaryOnly));
@@ -84,6 +96,7 @@ function updateCall(
       view.inputs(),
       template,
       pending,
+      live,
     );
     const group = body.querySelector<HTMLElement>(":scope > [data-tool-nested]")!;
     group.hidden = nested.length === 0;
@@ -93,6 +106,7 @@ function updateCall(
       outputSections(call, view),
       template,
       pending,
+      live,
     );
   };
   details.ontoggle = renderBody;

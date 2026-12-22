@@ -1,5 +1,7 @@
 import type { HighlighterCore, LanguageRegistration, ThemedTokenWithVariants } from "shiki/core";
 
+import { updateWithBottomFollow } from "@/client/chat-layout.ts";
+
 const LIGHT_THEME = "vitesse-light";
 const DARK_THEME = "vitesse-dark";
 
@@ -205,7 +207,12 @@ function renderTokensToCode(
  * Asynchronously highlights `codeEl` using Shiki's JS engine and dual light/dark themes.
  * Uses token-to-DOM construction (zero innerHTML) and stale-check guards for streaming safety.
  */
-export function highlightCodeElement(codeEl: HTMLElement, code: string, rawLang: string): void {
+export function highlightCodeElement(
+  codeEl: HTMLElement,
+  code: string,
+  rawLang: string,
+  scrollContainer?: HTMLElement,
+): void {
   const lang = normalizeLang(rawLang);
   const sig = `${lang}\0${code}`;
   if (codeEl.dataset.highlightSig === sig && codeEl.dataset.highlighted === "true") {
@@ -215,21 +222,19 @@ export function highlightCodeElement(codeEl: HTMLElement, code: string, rawLang:
   codeEl.dataset.highlightSig = sig;
   codeEl.dataset.highlighted = "false";
 
-  if (!lang || !LANG_LOADERS[lang] || code.length === 0) {
-    if (codeEl.textContent !== code) codeEl.textContent = code;
-    return;
-  }
-
   const cached = tokenCache.get(sig);
   if (cached) {
-    renderTokensToCode(codeEl, cached);
+    updateWithBottomFollow(scrollContainer, () => renderTokensToCode(codeEl, cached));
     return;
   }
 
   // Keep plain code visible until Shiki finishes loading & tokenizing.
   if (codeEl.textContent !== code) {
-    codeEl.textContent = code;
+    updateWithBottomFollow(scrollContainer, () => {
+      codeEl.textContent = code;
+    });
   }
+  if (!lang || !LANG_LOADERS[lang] || code.length === 0) return;
 
   void getHighlighter()
     .then(async (highlighter) => {
@@ -242,7 +247,7 @@ export function highlightCodeElement(codeEl: HTMLElement, code: string, rawLang:
         themes: { light: LIGHT_THEME, dark: DARK_THEME },
       });
       cacheSet(sig, lines);
-      renderTokensToCode(codeEl, lines);
+      updateWithBottomFollow(scrollContainer, () => renderTokensToCode(codeEl, lines));
     })
     .catch(() => {
       // Gracefully keep plain text code on highlight error.

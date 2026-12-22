@@ -6,6 +6,7 @@ import {
   type ProjectDetail,
   type ProviderCatalogItem,
 } from "@/client/api.ts";
+import { isAtBottom, syncLiveDetails } from "@/client/chat-layout.ts";
 import {
   buildProjectSettingsUrl,
   buildProjectUrl,
@@ -158,11 +159,6 @@ function parseComposerBashInput(raw: string): ParsedBashInput | null {
     return { excludeFromContext: false, command: trimmed.slice(1).trim() };
   }
   return null;
-}
-
-function isAtBottom(viewport: HTMLElement): boolean {
-  // scrollTop can be fractional, unlike scrollHeight and clientHeight.
-  return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
 }
 
 function scrollIntoViewAsync(
@@ -2354,7 +2350,6 @@ class ProjectChat extends HTMLElement {
       detailsEl.hidden = true;
       detailsEl.open = false;
       delete detailsEl.dataset.active;
-      delete detailsEl.dataset.autoOpened;
       delete detailsEl.dataset.userToggled;
       const oldRenderer = this.#thinkingRenderers.get(key);
       if (oldRenderer) {
@@ -2369,19 +2364,7 @@ class ProjectChat extends HTMLElement {
 
     detailsEl.hidden = false;
     const isActive = Boolean(thinking.active);
-    detailsEl.dataset.active = isActive ? "true" : "false";
-
-    if (isActive && detailsEl.dataset.userToggled !== "true") {
-      detailsEl.open = true;
-      detailsEl.dataset.autoOpened = "true";
-    } else if (
-      !isActive &&
-      detailsEl.dataset.autoOpened === "true" &&
-      detailsEl.dataset.userToggled !== "true"
-    ) {
-      detailsEl.open = false;
-      delete detailsEl.dataset.autoOpened;
-    }
+    syncLiveDetails(detailsEl, isActive);
 
     if (labelEl) {
       const labelText = isActive
@@ -2422,14 +2405,7 @@ class ProjectChat extends HTMLElement {
         contentEl.hidden = false;
         let renderer = this.#thinkingRenderers.get(key);
         if (!renderer) {
-          const bodyWrap = contentEl.closest<HTMLElement>(".thinking-body");
           renderer = new MarkdownStreamRenderer(contentEl, () => {
-            if (
-              bodyWrap &&
-              bodyWrap.scrollHeight - bodyWrap.scrollTop - bodyWrap.clientHeight < 64
-            ) {
-              bodyWrap.scrollTop = bodyWrap.scrollHeight;
-            }
             if (this.#stickToBottom) {
               const vp = this.#viewport;
               if (vp) vp.scrollTop = vp.scrollHeight;
@@ -2437,7 +2413,10 @@ class ProjectChat extends HTMLElement {
           });
           this.#thinkingRenderers.set(key, renderer);
         }
-        renderer.update(thinking.text, { streaming: streaming && isActive });
+        renderer.update(thinking.text, {
+          streaming: streaming && isActive,
+          scrollContainer: detailsEl.open ? contentEl.closest(".thinking-body") : null,
+        });
       } else {
         contentEl.hidden = true;
         const oldRenderer = this.#thinkingRenderers.get(key);
@@ -3746,12 +3725,9 @@ class ProjectChat extends HTMLElement {
 
   #onClick(event: MouseEvent) {
     if (!(event.target instanceof Element)) return;
-    const thinkingSummary = event.target.closest(".thinking-summary");
-    if (thinkingSummary) {
-      const thinkingDetails = thinkingSummary.closest<HTMLDetailsElement>("[data-msg-thinking]");
-      if (thinkingDetails) {
-        thinkingDetails.dataset.userToggled = "true";
-      }
+    const summary = event.target.closest(".thinking-summary");
+    if (summary?.parentElement instanceof HTMLDetailsElement) {
+      summary.parentElement.dataset.userToggled = "true";
       return;
     }
     const actionEl = event.target.closest<HTMLElement>("[data-action]");

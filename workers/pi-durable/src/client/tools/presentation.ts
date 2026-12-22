@@ -1,4 +1,4 @@
-import type { ToolCallView } from "../session-state.ts";
+import type { ToolCallView } from "@/client/session-state.ts";
 
 type Args = Record<string, unknown>;
 export interface Section {

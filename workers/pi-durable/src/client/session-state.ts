@@ -57,6 +57,12 @@ export type ToolCallStatus =
   | "error"
   | "cancelled";
 
+export function isToolCallActive(status: ToolCallStatus): boolean {
+  return (
+    status === "pending" || status === "running" || status === "sleeping" || status === "waiting"
+  );
+}
+
 export interface ToolCallView {
   readonly callId: string;
   readonly name: string;
@@ -545,6 +551,7 @@ function buildToolCallView(
   result: ToolResultMessage | undefined,
   liveSlot: ToolSlot | undefined,
   liveNested: readonly NestedToolSlot[] | undefined,
+  fallbackStatus: "pending" | "cancelled" = "pending",
 ): ToolCallView {
   const base = { callId: call.id, name: call.name, args: call.arguments };
   if (result !== undefined) {
@@ -571,10 +578,7 @@ function buildToolCallView(
     };
   }
 
-  return {
-    ...base,
-    status: "pending",
-  };
+  return { ...base, status: fallbackStatus };
 }
 
 interface IndexedToolResult {
@@ -694,6 +698,7 @@ function entryToChatMessage(
     );
     const isError =
       firstModelMessage.stopReason === "error" || Boolean(firstModelMessage.errorMessage);
+    const interrupted = isError || firstModelMessage.stopReason === "aborted";
     const speaker = formatAssistantSpeaker(firstModelMessage.provider, firstModelMessage.model);
 
     let turnEndEntryId: number = entry.id;
@@ -709,22 +714,16 @@ function entryToChatMessage(
         indexed?.message,
         liveToolsByCallId.get(call.id),
         liveNestedByParent.get(call.id),
+        interrupted ? "cancelled" : "pending",
       );
-      if (
-        view.status === "pending" ||
-        view.status === "running" ||
-        view.status === "sleeping" ||
-        view.status === "waiting"
-      ) {
-        hasIncompleteTools = true;
-      }
+      if (isToolCallActive(view.status)) hasIncompleteTools = true;
       return view;
     });
 
     return {
       // Reuse the live row and its iframes. Retried attempts can share a task ID.
       key:
-        entry.byTaskId !== undefined && !isError && firstModelMessage.stopReason !== "aborted"
+        entry.byTaskId !== undefined && !interrupted
           ? `assistant-${entry.byTaskId}`
           : `entry-${entry.id}`,
       entryId: entry.id,

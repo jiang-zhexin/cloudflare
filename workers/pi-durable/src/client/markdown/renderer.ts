@@ -1,5 +1,7 @@
 import { Marked, type Token, type Tokens } from "marked";
 
+import { updateWithBottomFollow } from "@/client/chat-layout.ts";
+
 import { highlightCodeElement, normalizeLang } from "./highlight.ts";
 import { mathExtensions, renderMathInto, type MathToken } from "./math.ts";
 import {
@@ -454,8 +456,7 @@ function createCodeBlock(code: string, rawLang: string | undefined, shouldHighli
 }
 
 // Marked also returns a code token for an unterminated fence (e.g. an aborted reply).
-function isClosedArtifact(code: Tokens.Code): boolean {
-  if (code.lang !== "artifact") return false;
+function isClosedFence(code: Tokens.Code): boolean {
   const opening = /^ {0,3}(`{3,}|~{3,})/.exec(code.raw)?.[1];
   const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*\n*$/.exec(code.raw)?.[1];
   return !!opening && !!closing?.startsWith(opening);
@@ -745,6 +746,7 @@ interface RenderedBlockEntry {
 export interface MarkdownRenderOptions {
   readonly streaming: boolean;
   readonly allowHtml?: boolean;
+  readonly scrollContainer?: HTMLElement | null;
 }
 
 /**
@@ -760,9 +762,7 @@ export class MarkdownStreamRenderer {
   #lastText = "";
   #lastStreaming = false;
   #lastAllowHtml = true;
-  #pendingText: string | null = null;
-  #pendingStreaming = false;
-  #pendingAllowHtml = true;
+  #pending: { text: string; options: MarkdownRenderOptions } | null = null;
   #rafId: number | null = null;
 
   constructor(container: HTMLElement, onCommit?: () => void, allowArtifacts = false) {
@@ -785,18 +785,14 @@ export class MarkdownStreamRenderer {
     }
 
     if (streaming) {
-      this.#pendingText = text;
-      this.#pendingStreaming = true;
-      this.#pendingAllowHtml = allowHtml;
+      this.#pending = { text, options };
       if (this.#rafId === null) {
         this.#rafId = requestAnimationFrame(() => {
           this.#rafId = null;
-          if (this.#pendingText !== null) {
-            const nextText = this.#pendingText;
-            const nextStreaming = this.#pendingStreaming;
-            const nextAllowHtml = this.#pendingAllowHtml;
-            this.#pendingText = null;
-            this.#commit(nextText, nextStreaming, nextAllowHtml);
+          const pending = this.#pending;
+          if (pending) {
+            this.#pending = null;
+            this.#commit(pending.text, pending.options);
             this.#onCommit?.();
           }
         });
@@ -809,8 +805,8 @@ export class MarkdownStreamRenderer {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = null;
     }
-    this.#pendingText = null;
-    this.#commit(text, false, allowHtml);
+    this.#pending = null;
+    this.#commit(text, options);
   }
 
   clear(): void {
@@ -818,7 +814,7 @@ export class MarkdownStreamRenderer {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = null;
     }
-    this.#pendingText = null;
+    this.#pending = null;
     this.#lastText = "";
     this.#lastStreaming = false;
     this.#lastAllowHtml = true;
@@ -831,11 +827,12 @@ export class MarkdownStreamRenderer {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = null;
     }
-    this.#pendingText = null;
+    this.#pending = null;
     this.#entries = [];
   }
 
-  #commit(text: string, streaming: boolean, allowHtml: boolean): void {
+  #commit(text: string, options: MarkdownRenderOptions): void {
+    const { streaming, allowHtml = true, scrollContainer } = options;
     const allowHtmlChanged = allowHtml !== this.#lastAllowHtml;
     if (text === this.#lastText && streaming === this.#lastStreaming && !allowHtmlChanged) return;
     this.#lastText = text;
@@ -856,14 +853,18 @@ export class MarkdownStreamRenderer {
     const parser = allowHtml ? mdParser : mdPlainParser;
     const rawTokens = parser.lexer(text);
     const blocks = collectBlockTokens(rawTokens, allowHtml);
+    updateWithBottomFollow(scrollContainer, () => this.#renderBlocks(blocks, streaming, allowHtml));
+  }
 
+  #renderBlocks(blocks: readonly RenderBlockToken[], streaming: boolean, allowHtml: boolean): void {
     for (let i = 0; i < blocks.length; i += 1) {
       const block = blocks[i];
       if (!block) continue;
 
       const code = block.type === "code" ? (block as Tokens.Code) : null;
       const lang = normalizeLang(code?.lang);
-      const artifact = this.#allowArtifacts && allowHtml && code && isClosedArtifact(code);
+      const artifactSource = this.#allowArtifacts && allowHtml && code?.lang === "artifact";
+      const artifact = artifactSource && isClosedFence(code);
       const isActiveStreamingBlock = streaming && i === blocks.length - 1 && !artifact;
       const finalized = !isActiveStreamingBlock;
       const type = artifact ? "artifact" : block.type;
@@ -890,15 +891,18 @@ export class MarkdownStreamRenderer {
       if (code && !artifact && prev?.type === "code" && prev.lang === lang) {
         const codeEl = prev.node.querySelector<HTMLElement>("[data-md-code]");
         if (codeEl) {
+          const pre = artifactSource && !prev.finalized ? codeEl.parentElement : null;
           prev.raw = block.raw;
           prev.finalized = finalized;
-          if (finalized && lang) {
-            highlightCodeElement(codeEl, code.text, lang);
-          } else if (codeEl.textContent !== code.text) {
-            codeEl.dataset.highlighted = "false";
-            codeEl.dataset.highlightSig = "";
-            codeEl.textContent = code.text;
-          }
+          updateWithBottomFollow(pre, () => {
+            if (finalized && lang) {
+              highlightCodeElement(codeEl, code.text, lang);
+            } else if (codeEl.textContent !== code.text) {
+              codeEl.dataset.highlighted = "false";
+              codeEl.dataset.highlightSig = "";
+              codeEl.textContent = code.text;
+            }
+          });
           continue;
         }
       }
@@ -920,6 +924,10 @@ export class MarkdownStreamRenderer {
       } else {
         this.#container.appendChild(nextNode);
         this.#entries.push(nextEntry);
+      }
+      if (artifactSource && isActiveStreamingBlock) {
+        const pre = nextNode.querySelector("pre");
+        if (pre) pre.scrollTop = pre.scrollHeight;
       }
     }
 
