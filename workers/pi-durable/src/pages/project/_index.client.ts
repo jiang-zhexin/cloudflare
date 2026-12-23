@@ -86,7 +86,7 @@ import {
 
 const AUTO_LOAD_TOP_THRESHOLD_PX = 240;
 const AUTO_LOAD_ERROR_COOLDOWN_MS = 3000;
-const MAX_TREE_JUMP_PAGES = 30;
+const TREE_TARGET_NOT_FOUND = "无法定位目标历史消息。";
 const FILE_SEARCH_DEBOUNCE_MS = 120;
 const FILE_SEARCH_LIMIT = 20;
 
@@ -331,7 +331,6 @@ class ProjectChat extends HTMLElement {
   #dragDepth = 0;
   #scrollTargetEntryId: number | null = null;
   #scrollTargetConversationId: number | null = null;
-  #scrollTargetPageCount = 0;
   #scrollFlashToken = 0;
   #scrollAnchorEntryId: number | null = null;
   #scrollAnchorOffsetTop: number | null = null;
@@ -757,6 +756,10 @@ class ProjectChat extends HTMLElement {
     window.addEventListener(
       "keydown",
       (event) => {
+        if (event.key === "Escape" && this.#scrollTargetEntryId !== null && this.#session) {
+          this.#clearScrollTarget();
+          this.#syncLoadOlderIndicator(this.#session.state);
+        }
         if (event.key === "Escape" && this.#treeOpen && !(this.#wideTreeQuery?.matches ?? false)) {
           event.preventDefault();
           this.#setTreeOpen(false, true);
@@ -2059,13 +2062,8 @@ class ProjectChat extends HTMLElement {
       } else if (this.#canPageForScrollTarget(state, targetId)) {
         shouldContinueTreeJump = true;
       } else {
-        const nearestEl = this.#findNearestEntryElement(list, targetId);
-        this.#clearScrollTarget();
-        this.#syncLoadOlderIndicator(state);
-        if (nearestEl) {
-          scrolledToTarget = true;
-          void this.#scrollToAndFlash(nearestEl);
-        } else if (forceScrollBottom) {
+        this.#failScrollTarget(state);
+        if (forceScrollBottom) {
           viewport.scrollTop = viewport.scrollHeight;
         }
       }
@@ -2101,12 +2099,11 @@ class ProjectChat extends HTMLElement {
   #clearScrollTarget() {
     this.#scrollTargetEntryId = null;
     this.#scrollTargetConversationId = null;
-    this.#scrollTargetPageCount = 0;
   }
 
   #canPageForScrollTarget(state: SessionSnapshotState, targetEntryId: number): boolean {
+    // The session reducer clears hasOlder on exhaustion or when a page makes no progress.
     if (!state.hasOlder) return false;
-    if (this.#scrollTargetPageCount >= MAX_TREE_JUMP_PAGES) return false;
     return state.oldestLoadedId === null || targetEntryId < state.oldestLoadedId;
   }
 
@@ -2129,26 +2126,14 @@ class ProjectChat extends HTMLElement {
     if (!status) return;
     const searchingTarget = this.#isSearchingScrollTarget(state);
     status.hidden = !(state.loadingOlder || searchingTarget);
-    status.textContent = searchingTarget ? "正在定位历史消息…" : "加载历史消息…";
+    status.textContent = searchingTarget ? "正在定位历史消息…（Esc取消）" : "加载历史消息…";
   }
 
-  #findNearestEntryElement(list: HTMLElement, targetEntryId: number): HTMLElement | null {
-    let bestEl: HTMLElement | null = null;
-    let bestScore = Number.POSITIVE_INFINITY;
-    for (const child of list.children) {
-      if (!(child instanceof HTMLElement)) continue;
-      const rawId = child.dataset.entryId;
-      if (!rawId) continue;
-      const entryId = Number(rawId);
-      if (!Number.isSafeInteger(entryId)) continue;
-      const score =
-        entryId >= targetEntryId ? entryId - targetEntryId : targetEntryId - entryId + 1_000_000;
-      if (score < bestScore) {
-        bestScore = score;
-        bestEl = child;
-      }
-    }
-    return bestEl;
+  #failScrollTarget(state: SessionSnapshotState) {
+    this.#clearScrollTarget();
+    this.#syncLoadOlderIndicator(state);
+    this.#localRuntimeError = TREE_TARGET_NOT_FOUND;
+    this.#setRuntimeBanner(this.#localRuntimeError);
   }
 
   async #scrollToAndFlash(targetEl: HTMLElement) {
@@ -2207,23 +2192,17 @@ class ProjectChat extends HTMLElement {
       return true;
     }
     if (!this.#canPageForScrollTarget(state, targetId)) {
-      const nearestEl = this.#findNearestEntryElement(list, targetId);
-      this.#clearScrollTarget();
-      this.#syncLoadOlderIndicator(state);
-      if (nearestEl) {
-        void this.#scrollToAndFlash(nearestEl);
-      }
+      this.#failScrollTarget(state);
       return true;
     }
     if (state.loadingOlder) {
       this.#syncLoadOlderIndicator(state);
       return true;
     }
-    if (this.#session.loadOlderEntries(MAX_ENTRY_PAGE)) {
-      this.#scrollTargetPageCount++;
-      return true;
+    if (!this.#session.loadOlderEntries(MAX_ENTRY_PAGE) && this.#scrollTargetEntryId !== null) {
+      this.#failScrollTarget(this.#session.state);
     }
-    return false;
+    return true;
   }
 
   #maybeAutoLoadOlder() {
@@ -4077,7 +4056,10 @@ class ProjectChat extends HTMLElement {
         if (Number.isSafeInteger(entryId) && entryId > 0) {
           this.#scrollTargetEntryId = entryId;
           this.#scrollTargetConversationId = branchId;
-          this.#scrollTargetPageCount = 0;
+          if (this.#localRuntimeError === TREE_TARGET_NOT_FOUND) {
+            this.#localRuntimeError = null;
+            this.#setRuntimeBanner(null);
+          }
           this.#olderLoadBlockedUntil = 0;
           this.#olderLoadRequireScroll = false;
         } else {

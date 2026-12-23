@@ -2,20 +2,23 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { toStandardJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
 
+import { SEARCH_COUNT_DEFAULT, SEARCH_COUNT_MAX, SEARCH_TEXT_MAX_LENGTH } from "@/data/deepseek.ts";
+
+// https://api-docs.deepseek.com/api/search/ — maxLength counts UTF-16 units locally.
+const searchText = v.pipe(v.string(), v.minLength(1), v.maxLength(SEARCH_TEXT_MAX_LENGTH));
 const searchInput = v.object({
   query: v.pipe(
-    v.string(),
+    searchText,
     v.description(
-      "Supports site:, -site:, excluded terms, quoted phrases, lang:, after: and before:. Up to 128 Unicode characters.",
+      "Supports site:, -site:, excluded terms, quoted phrases, lang:, after: and before:. Cannot be all whitespace.",
     ),
   ),
-  count: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(50)), 10),
+  count: v.optional(
+    v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(SEARCH_COUNT_MAX)),
+    SEARCH_COUNT_DEFAULT,
+  ),
   ori_question: v.nullish(
-    v.pipe(
-      v.string(),
-      v.minLength(1),
-      v.description("Original question that triggered the search (up to 128 Unicode characters)."),
-    ),
+    v.pipe(searchText, v.description("Original question that triggered the search.")),
   ),
   localization: v.optional(v.pipe(v.string(), v.description("IP address for localized results."))),
   need_content: v.optional(
@@ -39,6 +42,7 @@ const searchOutput = v.object({
     }),
   ),
 });
+// https://api-docs.deepseek.com/api/fetch/
 const fetchInput = v.object({ url: v.pipe(v.string(), v.url(), v.maxLength(8192)) });
 const fetchOutput = v.object({ title: v.string(), content: v.string() });
 const annotations = { readOnlyHint: true, openWorldHint: true };

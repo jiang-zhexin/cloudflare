@@ -739,8 +739,7 @@ const api = baseApp
   .post("/credentials/oauth/device/start", sValidator("json", startDeviceOAuthBody), async (c) => {
     const { user } = c.get("auth");
     const { provider, enterpriseDomain } = c.req.valid("json");
-    const now = Date.now();
-    await deleteExpiredOAuthDevicePendingFlows.run(c.env.DB, { user_id: user.id, now });
+    await deleteExpiredOAuthDevicePendingFlows.run(c.env.DB, { user_id: user.id, now: Date.now() });
 
     let started;
     try {
@@ -761,6 +760,7 @@ const api = baseApp
     }
 
     const flowId = crypto.randomUUID();
+    const now = Date.now();
     const expiresAt = now + started.expiresInSeconds * 1000;
     await createOAuthDevicePendingFlow.run(c.env.DB, {
       id: flowId,
@@ -827,11 +827,13 @@ const api = baseApp
       );
     }
 
-    if (now < pending.next_poll_at - 500) {
+    // RFC 8628 §3.5: interval is a minimum; an early client request must not reach the provider.
+    if (now < pending.next_poll_at) {
       return c.json(
         {
           status: "pending" as const,
           intervalSeconds: pending.interval_seconds,
+          retryAfterSeconds: Math.ceil((pending.next_poll_at - now) / 1000),
         },
         200,
       );
@@ -878,6 +880,7 @@ const api = baseApp
         {
           status: "pending" as const,
           intervalSeconds: nextInterval,
+          retryAfterSeconds: nextInterval,
         },
         200,
       );

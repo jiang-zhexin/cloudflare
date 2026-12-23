@@ -30,20 +30,17 @@ workers/
 
 ## 核心架构原则
 
-### 1. 严格前后端分离
+### 1. 限制与约束
+
+- 任何限制与约束都应该有依据，不得想当然地创建限制，例如最大（字节、数量）限制，使用正则表达式校验字符串。
+- 任何已定义的约束都应该在在附近留下注释，说明或指向参考依据。
+
+### 2. 严格前后端分离
 
 - **前端全部静态预渲染**：`astro.config.ts` 使用 `output: "server"`，所有 `.astro` 页面显式声明 `export const prerender = true`，编译为静态 HTML/CSS/JS。不在 `.astro` 的服务端 frontmatter 中查询数据库或读取运行时请求状态；动态实体页面统一采用查询参数路由（如 `/project?id=...`、`/project/settings?id=...`）。
 - **后端统一使用 Hono 在前、Astro 在后**：顶层入口应用位于 `src/server/index.ts`，通过 `app.route("/api", api)` 等挂载各业务 Hono 子路由，未匹配请回退给 Astro。
 - **Worker 入口保持精简**：`src/index.ts` 仅导出默认 Hono `app` 及必要的 Durable Object / `WorkerEntrypoint` 类，不在入口文件中堆积路由逻辑。
 - **输入校验**：API 请求体与参数统一使用 `valibot` 配合 `@hono/standard-validator`。
-
-### 2. 统一认证与多子域约定
-
-- 认证逻辑集中在 `workers/auth`（生产域 `auth.zhexin.org`），业务 Worker（如 `pi.zhexin.org`）通过 `AUTH` Service Binding 调用 `getSession` / `getUsersByIds`，不重复实现登录与会话管理。
-- 自有服务地址只在各 Worker 的 `cloudflare.config.ts` 中按 `mode` 用 `bindings.text()` 声明（`AUTH_ORIGIN`、`PI_ORIGIN`、`MCP_ORIGIN`）。统一使用 `http(s)://host[:port]`，不带尾斜杠、路径、查询或片段。路径以 `/` 开头，直接拼接，不在运行时清理尾斜杠或从请求推导服务地址。
-- 本地开发使用 `localhost` 和固定端口。可信来源（`trustedOrigins` / CORS / WebSocket）按需使用上述 Origin 精确匹配；生产环境跨子域 Cookie 使用独立的 `COOKIE_DOMAIN`。
-- 静态页面在 Astro frontmatter 从 `cloudflare:workers` 的 `env` 读取公开配置；仅将浏览器需要的公开值通过 HTML 属性传递，不暴露 Secret。
-- 前端请求返回 `401` 时统一跳转至认证中心 `/login?callbackURL=<当前地址>`。
 
 ### 3. 数据库与 Reylo 规范
 

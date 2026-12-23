@@ -1056,6 +1056,7 @@ class WorkspaceHome extends HTMLElement {
       submitBtn.textContent = "等待授权完成…";
     }
 
+    let intervalSeconds = started.intervalSeconds;
     const schedulePoll = (delaySeconds: number) => {
       if (signal.aborted) return;
       this.#devicePollTimer = window.setTimeout(
@@ -1063,7 +1064,7 @@ class WorkspaceHome extends HTMLElement {
           this.#devicePollTimer = null;
           void runPoll();
         },
-        Math.max(delaySeconds, 1) * 1000,
+        Math.min(delaySeconds * 1000, Math.max(0, started.expiresAt - Date.now())),
       );
     };
 
@@ -1085,13 +1086,18 @@ class WorkspaceHome extends HTMLElement {
 
     const runPoll = async () => {
       if (signal.aborted) return;
+      if (Date.now() >= started.expiresAt) {
+        failFlow("授权码已过期，请重新获取。");
+        return;
+      }
       const name = this.#createNameInput?.value.trim() || initialName;
       try {
         const res = await apiClient.pollDeviceOAuth({ flowId: started.flowId, name }, signal);
         if (signal.aborted) return;
 
         if (res.status === "pending") {
-          schedulePoll(res.intervalSeconds);
+          intervalSeconds = res.intervalSeconds;
+          schedulePoll(res.retryAfterSeconds ?? intervalSeconds);
           return;
         }
         if (res.status === "failed") {
@@ -1116,7 +1122,7 @@ class WorkspaceHome extends HTMLElement {
           if (this.#createDeviceOAuthStatus) {
             this.#createDeviceOAuthStatus.textContent = "网络异常，正在重试…";
           }
-          schedulePoll(started.intervalSeconds);
+          schedulePoll(intervalSeconds);
         } else {
           failFlow(
             error instanceof ApiError || error instanceof Error
@@ -1127,7 +1133,7 @@ class WorkspaceHome extends HTMLElement {
       }
     };
 
-    schedulePoll(started.intervalSeconds);
+    schedulePoll(intervalSeconds);
   }
 
   #setGlobalStatus(message: string) {

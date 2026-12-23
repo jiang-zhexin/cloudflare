@@ -3,6 +3,7 @@ import DeepSeekIcon from "@/assets/icons/deepseek.svg";
 import McpConfigCard from "@/components/McpConfigCard.astro";
 import SiteFooter from "@/components/SiteFooter.astro";
 import SiteHeader from "@/components/SiteHeader.astro";
+import { SEARCH_COUNT_DEFAULT, SEARCH_COUNT_MAX, SEARCH_TEXT_MAX_LENGTH } from "@/data/deepseek.ts";
 import { MCP_ORIGIN } from "@/data/servers.ts";
 import Layout from "@/layouts/Layout.astro";
 
@@ -95,11 +96,15 @@ const DEEPSEEK_ENDPOINT = `${MCP_ORIGIN}/deepseek`;
             <dl class="tool-meta">
               <div>
                 <dt>返回条数</dt>
-                <dd>默认10条，最高50条</dd>
+                <dd>
+                  默认{SEARCH_COUNT_DEFAULT}条，最高{SEARCH_COUNT_MAX}条
+                </dd>
               </div>
               <div>
-                <dt>查询上限</dt>
-                <dd>128个Unicode字符</dd>
+                <dt>查询长度</dt>
+                <dd>
+                  1–{SEARCH_TEXT_MAX_LENGTH.toLocaleString("en-US")}个Unicode字符，不能全为空白
+                </dd>
               </div>
             </dl>
           </article>

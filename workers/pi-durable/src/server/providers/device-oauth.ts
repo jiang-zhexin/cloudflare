@@ -43,8 +43,8 @@ export type DeviceOAuthPollResult =
     }
   | { readonly status: "failed"; readonly message: string };
 
+// RFC 8628 §3.2: wait at least the advertised interval, or five seconds if omitted.
 const DEFAULT_POLL_INTERVAL_SECONDS = 5;
-const MAX_POLL_INTERVAL_SECONDS = 30;
 const DEFAULT_DEVICE_EXPIRY_SECONDS = 15 * 60;
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -66,11 +66,15 @@ function trustedHttpsUrl(raw: unknown): string | undefined {
   }
 }
 
-function clampPollInterval(value: unknown, fallback = DEFAULT_POLL_INTERVAL_SECONDS): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return fallback;
-  }
-  return Math.min(Math.max(Math.ceil(value), 1), MAX_POLL_INTERVAL_SECONDS);
+function parsePollInterval(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.ceil(value)
+    : DEFAULT_POLL_INTERVAL_SECONDS;
+}
+
+// RFC 8628 §3.5: slow_down adds five seconds to this and all subsequent waits.
+function slowDownInterval(current: number, advertised: unknown): number {
+  return Math.max(current + 5, parsePollInterval(advertised));
 }
 
 function positiveSeconds(value: unknown, fallback: number): number {
@@ -89,7 +93,8 @@ async function readJsonObject(response: Response): Promise<Record<string, unknow
   try {
     const parsed: unknown = await response.json();
     return asRecord(parsed) ?? {};
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") throw error;
     return {};
   }
 }
@@ -352,7 +357,7 @@ async function startGitHubCopilotDevice(
     deviceCode,
     userCode,
     verificationUri,
-    intervalSeconds: clampPollInterval(body.interval),
+    intervalSeconds: parsePollInterval(body.interval),
     expiresInSeconds: positiveSeconds(body.expires_in, DEFAULT_DEVICE_EXPIRY_SECONDS),
     meta: enterpriseDomain === undefined ? undefined : { enterpriseDomain },
   };
@@ -433,7 +438,7 @@ async function pollGitHubCopilotDevice(
   if (error === "slow_down") {
     return {
       status: "pending",
-      intervalSeconds: clampPollInterval(body.interval, currentInterval + 5),
+      intervalSeconds: slowDownInterval(currentInterval, body.interval),
     };
   }
   if (error === "expired_token") {
@@ -558,7 +563,7 @@ async function startKimiCodingDevice(
     deviceCode,
     userCode,
     verificationUri,
-    intervalSeconds: clampPollInterval(body.interval),
+    intervalSeconds: parsePollInterval(body.interval),
     expiresInSeconds: positiveSeconds(body.expires_in, DEFAULT_DEVICE_EXPIRY_SECONDS),
   };
 }
@@ -591,7 +596,7 @@ async function pollKimiCodingDevice(
   if (error === "slow_down") {
     return {
       status: "pending",
-      intervalSeconds: clampPollInterval(body.interval, currentInterval + 5),
+      intervalSeconds: slowDownInterval(currentInterval, body.interval),
     };
   }
   if (error === "expired_token") {
@@ -709,7 +714,7 @@ async function startXaiDevice(
     deviceCode,
     userCode,
     verificationUri,
-    intervalSeconds: clampPollInterval(body.interval),
+    intervalSeconds: parsePollInterval(body.interval),
     expiresInSeconds: positiveSeconds(body.expires_in, DEFAULT_DEVICE_EXPIRY_SECONDS),
   };
 }
@@ -742,7 +747,7 @@ async function pollXaiDevice(
   if (error === "slow_down") {
     return {
       status: "pending",
-      intervalSeconds: clampPollInterval(body.interval, currentInterval + 5),
+      intervalSeconds: slowDownInterval(currentInterval, body.interval),
     };
   }
   if (error === "expired_token") {
@@ -852,7 +857,7 @@ async function startRadiusDevice(
     deviceCode,
     userCode,
     verificationUri,
-    intervalSeconds: clampPollInterval(body.interval),
+    intervalSeconds: parsePollInterval(body.interval),
     expiresInSeconds: positiveSeconds(body.expires_in, DEFAULT_DEVICE_EXPIRY_SECONDS),
   };
 }
@@ -885,7 +890,7 @@ async function pollRadiusDevice(
   if (error === "slow_down") {
     return {
       status: "pending",
-      intervalSeconds: clampPollInterval(body.interval, currentInterval + 5),
+      intervalSeconds: slowDownInterval(currentInterval, body.interval),
     };
   }
   if (error === "expired_token") {
@@ -977,20 +982,43 @@ export async function pollDeviceOAuthFlow(
   },
 ): Promise<DeviceOAuthPollResult> {
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
-  switch (provider) {
-    case "github-copilot":
-      return pollGitHubCopilotDevice(
-        input.deviceCode,
-        input.meta,
-        input.currentInterval,
-        fetchImpl,
-        input.signal,
-      );
-    case "kimi-coding":
-      return pollKimiCodingDevice(input.deviceCode, input.currentInterval, fetchImpl, input.signal);
-    case "xai":
-      return pollXaiDevice(input.deviceCode, input.currentInterval, fetchImpl, input.signal);
-    case "radius":
-      return pollRadiusDevice(input.deviceCode, input.currentInterval, fetchImpl, input.signal);
+  try {
+    switch (provider) {
+      case "github-copilot":
+        return await pollGitHubCopilotDevice(
+          input.deviceCode,
+          input.meta,
+          input.currentInterval,
+          fetchImpl,
+          input.signal,
+        );
+      case "kimi-coding":
+        return await pollKimiCodingDevice(
+          input.deviceCode,
+          input.currentInterval,
+          fetchImpl,
+          input.signal,
+        );
+      case "xai":
+        return await pollXaiDevice(
+          input.deviceCode,
+          input.currentInterval,
+          fetchImpl,
+          input.signal,
+        );
+      case "radius":
+        return await pollRadiusDevice(
+          input.deviceCode,
+          input.currentInterval,
+          fetchImpl,
+          input.signal,
+        );
+    }
+  } catch (error) {
+    // RFC 8628 §3.5 recommends exponential backoff on connection timeout.
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return { status: "pending", intervalSeconds: input.currentInterval * 2 };
+    }
+    throw error;
   }
 }

@@ -253,15 +253,17 @@ interface MutableTurnNode {
   timestamp?: number;
 }
 
-export function summarizeEntriesToTreeNodes(
+export function createConversationTreeBuilder(
   conversationId: number,
-  ownEntries: readonly EntryRecord[],
-  forkAtEntryIds: ReadonlySet<number>,
-): readonly ConversationTreeNode[] {
+  forkAtEntryIds: ReadonlySet<number> = new Set(),
+) {
   const nodes: MutableTurnNode[] = [];
+  // A reply or tool result may continue a turn started on the previous scan page.
   let activeTurn: MutableTurnNode | null = null;
+  let ownEntryCount = 0;
 
-  for (const entry of ownEntries) {
+  function append(entry: EntryRecord) {
+    ownEntryCount++;
     const first = entry.model?.[0];
 
     if (entry.kind === "pi.user" && isUserMessage(first)) {
@@ -287,7 +289,7 @@ export function summarizeEntriesToTreeNodes(
       };
       nodes.push(node);
       activeTurn = node;
-      continue;
+      return;
     }
 
     if (entry.kind === "pi.assistant" && isAssistantMessage(first)) {
@@ -314,14 +316,14 @@ export function summarizeEntriesToTreeNodes(
         nodes.push(node);
         activeTurn = node;
       }
-      continue;
+      return;
     }
 
     if (entry.kind === "pi.tool-result") {
       if (activeTurn !== null) {
         activeTurn.forkAtEntryId = entry.id;
       }
-      continue;
+      return;
     }
 
     if (entry.kind === SCHEDULE_TRIGGER_ENTRY_KIND && isUserMessage(first)) {
@@ -348,7 +350,7 @@ export function summarizeEntriesToTreeNodes(
       };
       nodes.push(node);
       activeTurn = node;
-      continue;
+      return;
     }
 
     if (entry.kind === SCHEDULE_REPORT_ENTRY_KIND) {
@@ -372,7 +374,7 @@ export function summarizeEntriesToTreeNodes(
         toolCount: 0,
         timestamp: typeof data?.at === "number" ? data.at : undefined,
       });
-      continue;
+      return;
     }
 
     if (entry.kind === USER_BASH_ENTRY_KIND) {
@@ -396,7 +398,7 @@ export function summarizeEntriesToTreeNodes(
         toolCount: 0,
         timestamp: typeof data?.at === "number" ? data.at : undefined,
       });
-      continue;
+      return;
     }
 
     if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
@@ -421,18 +423,22 @@ export function summarizeEntriesToTreeNodes(
     }
   }
 
-  return nodes.map((node) => {
-    let isForkPoint = false;
-    for (const forkAt of forkAtEntryIds) {
-      if (forkAt >= node.entryId && forkAt <= node.forkAtEntryId) {
-        isForkPoint = true;
-        break;
+  function finish() {
+    const summaries: ConversationTreeNode[] = nodes.map((node) => {
+      let isForkPoint = false;
+      for (const forkAt of forkAtEntryIds) {
+        if (forkAt >= node.entryId && forkAt <= node.forkAtEntryId) {
+          isForkPoint = true;
+          break;
+        }
       }
-    }
-    return {
-      ...node,
-      toolCount: node.toolCount > 0 ? node.toolCount : undefined,
-      isForkPoint: isForkPoint || undefined,
-    };
-  });
+      return {
+        ...node,
+        toolCount: node.toolCount > 0 ? node.toolCount : undefined,
+        isForkPoint: isForkPoint || undefined,
+      };
+    });
+    return { ownEntryCount, nodes: summaries };
+  }
+  return { append, finish };
 }

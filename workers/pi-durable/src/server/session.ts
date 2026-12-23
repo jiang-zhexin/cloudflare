@@ -27,7 +27,6 @@ import {
   DEFAULT_COMPACTION_POLICY,
   defineDocFamily,
   type EntryId,
-  type EntryRecord,
   Harness,
   InboxDoc,
   type JsonObject,
@@ -58,7 +57,6 @@ import {
   InvalidClientCommand,
   isScopedModelType,
   isThinkingLevel,
-  MAX_CLIENT_FRAME_CHARACTERS,
   MAX_ENV_UPLOAD_BYTES,
   MAX_WINDOW_ENTRIES,
   normalizeScopedModelType,
@@ -86,8 +84,8 @@ import type { LockedEnvPromptContext } from "./agent/remote-context.ts";
 import type { ConversationEnvContextStore } from "./agent/system-prompt.ts";
 import {
   collectCascadeDeleteIds,
+  createConversationTreeBuilder,
   resolveTreeTopology,
-  summarizeEntriesToTreeNodes,
   type ConversationMetaEntry,
 } from "./agent/tree.ts";
 import {
@@ -392,9 +390,6 @@ function hasAgentExtension(extensions: AgentState["extensions"], name: string): 
   if (Array.isArray(extensions)) return extensions.includes(name);
   return extensions.add?.includes(name) === true && extensions.remove?.includes(name) !== true;
 }
-
-const TREE_ENTRY_SCAN_PAGE = 200;
-const MAX_TREE_ENTRIES_PER_BRANCH = 2_000;
 
 export interface UploadEnvFileOptions {
   readonly projectId: string;
@@ -2318,15 +2313,6 @@ export class Session extends DurableObject<Env> {
       return;
     }
 
-    if (message.length > MAX_CLIENT_FRAME_CHARACTERS) {
-      this.#send(socket, {
-        type: "error",
-        error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
-      });
-      socket.close(1009, "Command frame too large");
-      return;
-    }
-
     let command: ClientCommand;
     try {
       command = parseClientCommand(message);
@@ -3348,7 +3334,8 @@ export class Session extends DurableObject<Env> {
             ? undefined
             : ((rawRecord.parent.at + 1) as EntryId);
 
-        const ownEntries: EntryRecord[] = [];
+        // Batch as in #scanAllConversations, but retain only the turn summaries between pages.
+        const builder = createConversationTreeBuilder(summary.id, forkAtByParent.get(summary.id));
         let cursor: Cursor | undefined;
         do {
           const page = await tx.scanEntries(
@@ -3357,19 +3344,16 @@ export class Session extends DurableObject<Env> {
               minEntryId,
               order: "ascending",
             },
-            TREE_ENTRY_SCAN_PAGE,
+            CONVERSATION_PAGE_SIZE,
             cursor,
           );
           for (const entry of page.items) {
             if (summary.id === rootId || entry.conversationId === summary.id) {
-              ownEntries.push(entry);
+              builder.append(entry);
             }
           }
           cursor = page.next;
-        } while (cursor !== undefined && ownEntries.length < MAX_TREE_ENTRIES_PER_BRANCH);
-
-        const forkAtSet = forkAtByParent.get(summary.id) ?? new Set<number>();
-        const nodes = summarizeEntriesToTreeNodes(summary.id, ownEntries, forkAtSet);
+        } while (cursor !== undefined);
         const viewers = [...(viewersByConversation.get(summary.id) ?? [])];
 
         branches.push({
@@ -3378,8 +3362,7 @@ export class Session extends DurableObject<Env> {
           parent: summary.id === rootId ? undefined : summary.parent,
           isRunning,
           viewers,
-          ownEntryCount: ownEntries.length,
-          nodes,
+          ...builder.finish(),
         });
       }
 

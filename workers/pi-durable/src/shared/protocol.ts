@@ -21,8 +21,6 @@ export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;
 export const DEFAULT_INITIAL_WINDOW_ENTRIES = 20;
 export const MAX_WINDOW_ENTRIES = 40;
-/** Aligned with Cloudflare Workers WebSocket message size limit (32 MiB). */
-export const MAX_CLIENT_FRAME_CHARACTERS = 32 * 1024 * 1024;
 
 export const SUPPORTED_PROMPT_IMAGE_MIME_TYPES = [
   "image/png",
