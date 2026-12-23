@@ -425,3 +425,8 @@
 .md-prose .md-safe-html-inline:empty {
   display: none;
 }
+
+.md-prose a[data-sharing="true"] {
+  opacity: 0.62;
+  cursor: wait;
+}

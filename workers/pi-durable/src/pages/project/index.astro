@@ -14,6 +14,7 @@ import PencilIcon from "@/assets/icons/pencil.svg";
 import PlusIcon from "@/assets/icons/plus.svg";
 import SendIcon from "@/assets/icons/send.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
+import ShareIcon from "@/assets/icons/share.svg";
 import SquareIcon from "@/assets/icons/square.svg";
 import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
@@ -321,6 +322,16 @@ export const prerender = true;
         aria-label="图片预览"
       >
         <img class="image-lightbox-img" data-image-lightbox-img alt="图片预览" />
+        <button
+          type="button"
+          class="image-lightbox-share-btn"
+          data-action="share-image"
+          data-image-lightbox-share
+          hidden
+        >
+          <ShareIcon width={15} height={15} aria-hidden="true" />
+          <span>分享</span>
+        </button>
       </dialog>
 
       <div class="sidebar-backdrop" data-sidebar-backdrop hidden></div>
@@ -3426,7 +3437,7 @@ export const prerender = true;
   dialog.image-lightbox {
     box-sizing: border-box;
     max-inline-size: min(92dvw, 76rem);
-    max-block-size: 90dvh;
+    max-block-size: 92dvh;
     margin: auto;
     padding: 0;
     border: 0;
@@ -3435,6 +3446,12 @@ export const prerender = true;
     box-shadow: none;
     overflow: visible;
     outline: none;
+  }
+  dialog.image-lightbox[open] {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.7rem;
   }
   dialog.image-lightbox:modal {
     overscroll-behavior: contain;
@@ -3448,12 +3465,49 @@ export const prerender = true;
   .image-lightbox-img {
     display: block;
     max-inline-size: min(92dvw, 76rem);
-    max-block-size: 90dvh;
+    max-block-size: 84dvh;
     inline-size: auto;
     block-size: auto;
     border-radius: 0.65rem;
     box-shadow: 0 1.25rem 3rem oklch(0.1 0.01 65 / 0.45);
     object-fit: contain;
+  }
+  .image-lightbox-share-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.44rem 0.92rem;
+    border: 1px solid oklch(0.95 0.01 75 / 0.18);
+    border-radius: 999px;
+    background: oklch(0.18 0.01 65 / 0.84);
+    color: oklch(0.96 0.01 75);
+    font-size: 0.84rem;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    transition:
+      background-color var(--control-transition, 0s),
+      border-color var(--control-transition, 0s),
+      opacity var(--control-transition, 0s);
+  }
+  .image-lightbox-share-btn[hidden] {
+    display: none;
+  }
+  .image-lightbox-share-btn:hover,
+  .image-lightbox-share-btn:active {
+    background: oklch(0.24 0.012 65 / 0.94);
+    border-color: oklch(0.95 0.01 75 / 0.34);
+  }
+  .image-lightbox-share-btn:focus-visible {
+    border-color: var(--ring);
+    outline: 1px solid var(--ring);
+    outline-offset: 0;
+  }
+  .image-lightbox-share-btn[data-sharing="true"] {
+    opacity: 0.72;
+    cursor: wait;
   }
 
   /* Remote execution environment picker & status pill */

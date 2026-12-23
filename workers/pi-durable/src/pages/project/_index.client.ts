@@ -64,6 +64,12 @@ import {
 import { renderToolCalls } from "@/client/tools/render.ts";
 import { renderConversationTree } from "@/client/tree-view.ts";
 import {
+  isShareableImageSrc,
+  isShareableMediaLink,
+  shareImageFromButton,
+  shareMediaLink,
+} from "@/client/web-share.ts";
+import {
   BUILTIN_SANDBOX_ALIAS,
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
@@ -475,6 +481,9 @@ class ProjectChat extends HTMLElement {
   get #imageLightboxImg() {
     return this.querySelector<HTMLImageElement>("[data-image-lightbox-img]");
   }
+  get #imageLightboxShareBtn() {
+    return this.querySelector<HTMLButtonElement>("[data-image-lightbox-share]");
+  }
   get #chatInput() {
     return this.querySelector<HTMLTextAreaElement>("#chat-input");
   }
@@ -860,6 +869,14 @@ class ProjectChat extends HTMLElement {
         () => {
           lightbox.returnValue = "";
           this.#imageLightboxImg?.removeAttribute("src");
+          const shareBtn = this.#imageLightboxShareBtn;
+          if (shareBtn) {
+            shareBtn.hidden = true;
+            delete shareBtn.dataset.sharing;
+            shareBtn.removeAttribute("aria-busy");
+            delete shareBtn.dataset.shareUrl;
+            delete shareBtn.dataset.shareAlt;
+          }
         },
         { signal },
       );
@@ -2523,6 +2540,23 @@ class ProjectChat extends HTMLElement {
     if (!dialog || !img || !src) return;
     img.src = src;
     img.alt = alt;
+
+    const shareBtn = this.#imageLightboxShareBtn;
+    if (shareBtn) {
+      delete shareBtn.dataset.sharing;
+      shareBtn.removeAttribute("aria-busy");
+      if (isShareableImageSrc(src)) {
+        shareBtn.dataset.shareUrl = src;
+        shareBtn.dataset.shareAlt = alt;
+        shareBtn.setAttribute("aria-label", `分享图片：${alt}`);
+        shareBtn.hidden = false;
+      } else {
+        delete shareBtn.dataset.shareUrl;
+        delete shareBtn.dataset.shareAlt;
+        shareBtn.hidden = true;
+      }
+    }
+
     if (!dialog.open) {
       dialog.showModal();
     }
@@ -3730,11 +3764,32 @@ class ProjectChat extends HTMLElement {
       summary.parentElement.dataset.userToggled = "true";
       return;
     }
+    const mediaAnchor = event.target.closest<HTMLAnchorElement>(".md-prose a[href]");
+    if (
+      mediaAnchor &&
+      !event.defaultPrevented &&
+      event.button === 0 &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      isShareableMediaLink(mediaAnchor.href)
+    ) {
+      event.preventDefault();
+      void shareMediaLink(mediaAnchor);
+      return;
+    }
+
     const actionEl = event.target.closest<HTMLElement>("[data-action]");
     if (!actionEl) return;
 
     if (actionEl.dataset.action === "copy-code" && actionEl instanceof HTMLButtonElement) {
       void copyCodeFromButton(actionEl);
+      return;
+    }
+
+    if (actionEl.dataset.action === "share-image" && actionEl instanceof HTMLButtonElement) {
+      void shareImageFromButton(actionEl);
       return;
     }
 
