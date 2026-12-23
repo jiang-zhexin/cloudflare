@@ -15,9 +15,6 @@ export const MAX_FILE_SEARCH_QUERY_CHARACTERS = 512;
 export const MAX_FILE_SEARCH_LIMIT = 50;
 /** Aligned with Cloudflare Workers default HTTP request body limit (100 MiB). */
 export const MAX_ENV_UPLOAD_BYTES = 100 * 1024 * 1024;
-export const MAX_ENV_UPLOAD_FILENAME_CHARACTERS = 255;
-export const MAX_CONVERSATION_TITLE_CHARACTERS = 100;
-export const MAX_REQUEST_ID_CHARACTERS = 256;
 export const MAX_ENTRY_PAGE = 100;
 export const DEFAULT_INITIAL_WINDOW_ENTRIES = 20;
 export const MAX_WINDOW_ENTRIES = 40;
@@ -31,10 +28,10 @@ export const SUPPORTED_PROMPT_IMAGE_MIME_TYPES = [
 
 export type PromptImageMimeType = (typeof SUPPORTED_PROMPT_IMAGE_MIME_TYPES)[number];
 
-export const MAX_PROMPT_IMAGES = 6;
 /** Matches pi-durable's DEFAULT_IMAGE_LIMITS.maxBytes (4.5 MiB). */
 export const MAX_PROMPT_IMAGE_BASE64_CHARACTERS = DEFAULT_IMAGE_LIMITS.maxBytes;
-/** Keeps a single user message row safely below Durable Object SQLite's 8 MB row limit. */
+// Application budget for Base64 (ASCII), leaving room for text and metadata in an 8 MB SQLite row.
+// https://developers.cloudflare.com/durable-objects/platform/limits/
 export const MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS = 6_000_000;
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -69,18 +66,14 @@ const positiveInt = v.pipe(
   v.minValue(1),
   v.maxValue(Number.MAX_SAFE_INTEGER),
 );
-const requestIdSchema = v.pipe(
-  v.string(),
-  v.trim(),
-  v.minLength(1),
-  v.maxLength(MAX_REQUEST_ID_CHARACTERS),
-);
+// PiSessionClient generates UUIDs for command correlation and idempotent receipts.
+const requestIdSchema = v.pipe(v.string(), v.uuid());
+const requiredText = v.pipe(v.string(), v.trim(), v.minLength(1));
 const modelRefSchema = v.object({
-  provider: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
-  modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+  provider: requiredText,
+  modelId: requiredText,
 });
-const envGrantIdSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128));
-const envCwdSchema = v.pipe(v.string(), v.trim(), v.maxLength(1024));
+const envCwdSchema = v.pipe(v.string(), v.trim());
 export const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 
 const promptWhenBusySchema = v.picklist(["steer", "followUp"]);
@@ -92,6 +85,7 @@ export const promptImageSchema = v.object({
     v.string(),
     v.minLength(1),
     v.maxLength(MAX_PROMPT_IMAGE_BASE64_CHARACTERS),
+    // Standard Base64 alphabet and padding (RFC 4648 §4).
     v.regex(/^[A-Za-z0-9+/]+={0,2}$/, "Invalid base64 image data"),
   ),
 });
@@ -100,7 +94,6 @@ export type PromptImageInput = v.InferOutput<typeof promptImageSchema>;
 
 export const promptImagesSchema = v.pipe(
   v.array(promptImageSchema),
-  v.maxLength(MAX_PROMPT_IMAGES),
   v.check(
     (images) =>
       images.reduce((sum, img) => sum + img.data.length, 0) <=
@@ -132,12 +125,7 @@ const clientCommandSchema = v.pipe(
       type: v.literal("conversation.rename"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
-      title: v.pipe(
-        v.string(),
-        v.trim(),
-        v.minLength(1),
-        v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS),
-      ),
+      title: requiredText,
     }),
     v.object({
       type: v.literal("conversation.delete"),
@@ -152,14 +140,7 @@ const clientCommandSchema = v.pipe(
       atEntryId: v.optional(positiveInt),
       beforeEntryId: v.optional(positiveInt),
       mode: v.picklist(["branch", "fork"]),
-      title: v.optional(
-        v.pipe(
-          v.string(),
-          v.trim(),
-          v.minLength(1),
-          v.maxLength(MAX_CONVERSATION_TITLE_CHARACTERS),
-        ),
-      ),
+      title: v.optional(requiredText),
       initialPrompt: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
       initialImages: v.optional(promptImagesSchema),
       resetEnv: v.optional(v.boolean()),
@@ -185,7 +166,7 @@ const clientCommandSchema = v.pipe(
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
       thinkingLevel: v.optional(thinkingLevelSchema),
-      envGrantId: v.optional(envGrantIdSchema),
+      envGrantId: v.optional(requiredText),
       envCwd: v.optional(v.nullable(envCwdSchema)),
       content: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
       images: v.optional(promptImagesSchema),
@@ -194,7 +175,7 @@ const clientCommandSchema = v.pipe(
       type: v.literal("conversation.env"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
-      envGrantId: envGrantIdSchema,
+      envGrantId: requiredText,
       envCwd: v.optional(v.nullable(envCwdSchema)),
     }),
     v.object({
@@ -223,7 +204,7 @@ const clientCommandSchema = v.pipe(
       type: v.literal("env.fileSearch"),
       requestId: requestIdSchema,
       conversationId: v.optional(positiveInt),
-      envGrantId: v.optional(envGrantIdSchema),
+      envGrantId: v.optional(requiredText),
       envCwd: v.optional(v.nullable(envCwdSchema)),
       query: v.pipe(v.string(), v.maxLength(MAX_FILE_SEARCH_QUERY_CHARACTERS)),
       limit: v.optional(
@@ -236,7 +217,7 @@ const clientCommandSchema = v.pipe(
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
       thinkingLevel: v.optional(thinkingLevelSchema),
-      envGrantId: v.optional(envGrantIdSchema),
+      envGrantId: v.optional(requiredText),
       envCwd: v.optional(v.nullable(envCwdSchema)),
       command: v.pipe(
         v.string(),

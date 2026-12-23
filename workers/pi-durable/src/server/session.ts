@@ -123,6 +123,7 @@ import {
   createRegisteredProvider,
   createScopedProjectModels,
   isSupportedProviderId,
+  maxPromptImages,
   serializeProviderCatalogEntry,
   type ProviderCatalogEntry,
 } from "./providers/registry.ts";
@@ -157,6 +158,7 @@ const SHARED_FILE_STREAM_CHUNK_BYTES = 512 * 1024;
 const SHARED_FILE_OPEN_TIMEOUT_MS = 30_000;
 const SHARED_FILE_CHUNK_TIMEOUT_MS = 30_000;
 const ENV_UPLOAD_TIMEOUT_MS = 5 * 60_000;
+// Target ext4-compatible filenames (255 bytes per component, including any de-duplication suffix).
 const ENV_UPLOAD_MAX_FILENAME_BYTES = 255;
 const ENV_UPLOAD_MAX_DEDUP_ATTEMPTS = 1_000;
 const UTF8_ENCODER = new TextEncoder();
@@ -1936,13 +1938,17 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  #assertModelSupportsImages(model: ModelRef | undefined): void {
+  #assertModelSupportsImages(model: ModelRef | undefined, count: number): void {
     if (model === undefined) {
       throw new Error("请先选择一个支持图像输入的模型后再发送图片。");
     }
     const resolved = this.#models.getModel(model.provider, model.modelId);
     if (resolved === undefined || !resolved.input.includes("image")) {
       throw new Error("当前模型不支持图像输入，请切换到支持图像的模型后再发送图片。");
+    }
+    const limit = maxPromptImages(resolved.inputLimits?.images);
+    if (limit !== undefined && count > limit) {
+      throw new Error(`当前模型最多支持${limit}张图片，请减少图片数量或切换模型。`);
     }
   }
 
@@ -1980,7 +1986,7 @@ export class Session extends DurableObject<Env> {
       }
       const effectiveModel = input.model ?? this.#settings.defaultModel;
       if (images.length > 0) {
-        this.#assertModelSupportsImages(effectiveModel);
+        this.#assertModelSupportsImages(effectiveModel, images.length);
       }
 
       const requestedGrantId = input.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
@@ -2057,7 +2063,7 @@ export class Session extends DurableObject<Env> {
       }
       if (images.length > 0) {
         const effectiveModel = await this.#resolveConversationEffectiveModel(conversation.id);
-        this.#assertModelSupportsImages(effectiveModel);
+        this.#assertModelSupportsImages(effectiveModel, images.length);
       }
     }
 
@@ -2101,7 +2107,7 @@ export class Session extends DurableObject<Env> {
 
     if (images.length > 0) {
       const effectiveModel = await this.#resolveConversationEffectiveModel(sourceId);
-      this.#assertModelSupportsImages(effectiveModel);
+      this.#assertModelSupportsImages(effectiveModel, images.length);
     }
 
     const forkResult = await this.#harness.commit(async (tx) => {
@@ -2252,7 +2258,7 @@ export class Session extends DurableObject<Env> {
         ...(input.title !== undefined
           ? { title: input.title }
           : forkResult.isStandalone && forkResult.inheritedTitle !== undefined
-            ? { title: `${forkResult.inheritedTitle}（分支）`.slice(0, 100) }
+            ? { title: `${forkResult.inheritedTitle}（分支）` }
             : {}),
       };
       if (nextEntry.title !== undefined || nextEntry.standalone) {

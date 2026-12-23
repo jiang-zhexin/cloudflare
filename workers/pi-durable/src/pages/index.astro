@@ -300,7 +300,7 @@ export const prerender = true;
           <form class="dialog-form" data-create-project-form>
             <div class="field">
               <label for="new-project-name">项目名称</label>
-              <input id="new-project-name" name="name" type="text" maxlength="100" required />
+              <input id="new-project-name" name="name" type="text" required />
             </div>
             <p class="dialog-error" data-create-project-error role="alert" hidden></p>
             <div class="dialog-actions">
@@ -330,13 +330,7 @@ export const prerender = true;
           <form class="dialog-form" data-create-credential-form>
             <div class="field">
               <label for="cred-name">凭证名称</label>
-              <input
-                id="cred-name"
-                name="name"
-                type="text"
-                placeholder="默认使用提供商名称"
-                maxlength="100"
-              />
+              <input id="cred-name" name="name" type="text" placeholder="默认使用提供商名称" />
             </div>
             <div class="field">
               <label for="cred-provider">模型提供商</label>
@@ -376,7 +370,6 @@ export const prerender = true;
                 type="password"
                 autocomplete="off"
                 placeholder="sk-..."
-                maxlength="512"
                 required
               />
             </div>
@@ -432,7 +425,6 @@ export const prerender = true;
                   autocapitalize="none"
                   spellcheck="false"
                   placeholder="留空默认github.com，例如company.ghe.com"
-                  maxlength="255"
                 />
               </div>
               <div class="oauth-panel" data-device-oauth-panel hidden>
@@ -483,7 +475,7 @@ export const prerender = true;
           <form class="dialog-form" data-edit-credential-form>
             <div class="field">
               <label for="edit-cred-name">凭证名称</label>
-              <input id="edit-cred-name" name="name" type="text" maxlength="100" required />
+              <input id="edit-cred-name" name="name" type="text" required />
             </div>
             <div class="field">
               <label for="edit-cred-key">API Key</label>
@@ -493,7 +485,6 @@ export const prerender = true;
                 type="password"
                 autocomplete="off"
                 placeholder="留空保持不变"
-                maxlength="512"
               />
             </div>
             <p class="dialog-error" data-edit-error role="alert" hidden></p>
@@ -559,13 +550,13 @@ export const prerender = true;
             <div class="mcp-dialog-scroll">
               <div class="field">
                 <label for="mcp-name">服务器名称</label>
+                {/* @earendil-works/pi-mcp validateMcpServerConfig uses this alphabet for tool namespaces. */}
                 <input
                   id="mcp-name"
                   name="name"
                   type="text"
                   placeholder="例如：github、linear、notion"
-                  pattern="[A-Za-z0-9_\-]{1,48}"
-                  maxlength="48"
+                  pattern="[A-Za-z0-9_\-]+"
                   autocomplete="off"
                   aria-describedby="mcp-name-hint"
                   required
@@ -582,7 +573,6 @@ export const prerender = true;
                   name="url"
                   type="url"
                   placeholder="https://mcp.example.com/mcp"
-                  maxlength="2048"
                   autocomplete="off"
                   required
                 />
@@ -595,7 +585,6 @@ export const prerender = true;
                   name="description"
                   type="text"
                   placeholder="描述服务能力，供模型在codemode中发现"
-                  maxlength="250"
                   autocomplete="off"
                 />
               </div>
@@ -654,7 +643,6 @@ export const prerender = true;
                   id="mcp-authorization-key"
                   name="authorizationKey"
                   type="password"
-                  maxlength="4089"
                   autocomplete="new-password"
                   aria-describedby="mcp-authorization-hint"
                   disabled
@@ -687,7 +675,6 @@ export const prerender = true;
                         name="oauthScope"
                         type="text"
                         placeholder="默认使用服务器声明的Scope"
-                        maxlength="512"
                         autocomplete="off"
                       />
                     </div>
@@ -700,7 +687,6 @@ export const prerender = true;
                           name="oauthClientId"
                           type="text"
                           placeholder="预注册应用时填写"
-                          maxlength="512"
                           autocomplete="off"
                         />
                       </div>
@@ -711,7 +697,6 @@ export const prerender = true;
                           name="oauthClientSecret"
                           type="password"
                           placeholder="留空保持不变"
-                          maxlength="512"
                           autocomplete="new-password"
                         />
                       </div>
@@ -726,7 +711,6 @@ export const prerender = true;
                         name="oauthAuthServerMetadataUrl"
                         type="url"
                         placeholder="https://auth.example.com/.well-known/oauth-authorization-server"
-                        maxlength="2048"
                         autocomplete="off"
                       />
                     </div>
@@ -771,7 +755,6 @@ export const prerender = true;
                 name="headerKey"
                 placeholder="名称，如X-API-Key"
                 aria-label="请求头名称"
-                maxlength="128"
                 autocapitalize="none"
                 spellcheck="false"
                 autocomplete="off"
@@ -781,7 +764,6 @@ export const prerender = true;
                 name="headerValue"
                 placeholder="值"
                 aria-label="请求头值"
-                maxlength="4096"
                 autocapitalize="none"
                 spellcheck="false"
                 autocomplete="off"
@@ -987,7 +969,7 @@ export const prerender = true;
           <form class="dialog-form" data-rename-env-form>
             <div class="field">
               <label for="rename-env-name">机器名称</label>
-              <input id="rename-env-name" name="name" type="text" maxlength="100" required />
+              <input id="rename-env-name" name="name" type="text" required />
             </div>
             <p class="dialog-error" data-rename-env-error role="alert" hidden></p>
             <div class="dialog-actions">

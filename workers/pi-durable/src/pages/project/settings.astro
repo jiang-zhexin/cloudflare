@@ -86,7 +86,7 @@ const CODEMODE_MODEL_SECTIONS = [
             <form class="stack-form" data-rename-form>
               <div class="field">
                 <label for="project-name-input">项目名称</label>
-                <input id="project-name-input" name="name" type="text" maxlength="100" required />
+                <input id="project-name-input" name="name" type="text" required />
               </div>
               <SaveActions target="name" label="项目名称" />
             </form>
@@ -819,7 +819,6 @@ const CODEMODE_MODEL_SECTIONS = [
                 name="alias"
                 type="text"
                 placeholder="例如：MacBook · 主仓库"
-                maxlength="100"
                 required
               />
             </div>
@@ -830,7 +829,6 @@ const CODEMODE_MODEL_SECTIONS = [
                 name="defaultCwd"
                 type="text"
                 placeholder="留空使用远端默认目录"
-                maxlength="1024"
                 autocomplete="off"
                 spellcheck="false"
               />
@@ -870,7 +868,7 @@ const CODEMODE_MODEL_SECTIONS = [
           <form class="dialog-form" data-edit-env-grant-form>
             <div class="field">
               <label for="edit-env-alias-input">环境名称</label>
-              <input id="edit-env-alias-input" name="alias" type="text" maxlength="100" required />
+              <input id="edit-env-alias-input" name="alias" type="text" required />
             </div>
             <div class="field">
               <label for="edit-env-cwd-input">默认工作目录（可选）</label>
@@ -879,7 +877,6 @@ const CODEMODE_MODEL_SECTIONS = [
                 name="defaultCwd"
                 type="text"
                 placeholder="留空使用远端默认目录"
-                maxlength="1024"
                 autocomplete="off"
                 spellcheck="false"
               />

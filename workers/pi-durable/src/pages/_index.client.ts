@@ -15,6 +15,7 @@ import {
 } from "@/client/api.ts";
 import { formatDateTime, parseAvatarUrl } from "@/client/config.ts";
 import { copyCodeFromButton, highlightCodeElement } from "@/client/markdown/index.ts";
+import { HTTP_FIELD_NAME, isHeaderValue } from "@/shared/mcp-headers.ts";
 
 class WorkspaceHome extends HTMLElement {
   #controller?: AbortController;
@@ -2083,11 +2084,11 @@ class WorkspaceHome extends HTMLElement {
     for (const row of form.querySelectorAll<HTMLElement>("[data-mcp-header-row]")) {
       const keyInput = row.querySelector<HTMLInputElement>('input[name="headerKey"]');
       const key = keyInput?.value.trim() ?? "";
-      const value = row.querySelector<HTMLInputElement>('input[name="headerValue"]')?.value ?? "";
+      const valueInput = row.querySelector<HTMLInputElement>('input[name="headerValue"]');
+      const value = valueInput?.value ?? "";
       if (!key && !value) continue;
-      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) {
-        return invalid("请填写有效的请求头名称。", keyInput);
-      }
+      if (!HTTP_FIELD_NAME.test(key)) return invalid("请填写有效的请求头名称。", keyInput);
+      if (!isHeaderValue(value)) return invalid("请填写有效的请求头值。", valueInput);
       const normalized = key.toLowerCase();
       if (normalized === "authorization") {
         return invalid("请在认证方式中设置 Authorization。", keyInput);
@@ -2102,10 +2103,10 @@ class WorkspaceHome extends HTMLElement {
     const credentialId = String(formData.get("providerCredentialId") ?? "");
     if (
       mode === "authorization" &&
-      (key ? !/^[!-~]+$/.test(key) : this.#mcpSavedAuth !== "authorization")
+      (key ? !isHeaderValue(key) : this.#mcpSavedAuth !== "authorization")
     ) {
       return invalid(
-        "请输入 Bearer Key，不要包含 Bearer 前缀或空格。",
+        "请输入有效的 Bearer Key，无需填写 Bearer 前缀。",
         form.querySelector("#mcp-authorization-key"),
       );
     }

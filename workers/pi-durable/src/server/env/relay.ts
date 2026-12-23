@@ -16,12 +16,10 @@ const PONG_RESPONSE = JSON.stringify({ version: PROTOCOL_VERSION, type: "pong" }
 export interface EnvHostLiveStatus {
   readonly online: boolean;
   readonly connectedAt?: number;
-  readonly name?: string;
 }
 
 interface HostSocketAttachment {
   readonly connectedAt: number;
-  readonly name?: string;
 }
 
 interface PendingChannelRoute {
@@ -38,10 +36,7 @@ export function formatHostRejectMessage(code?: number): string {
 function isHostSocketAttachment(value: unknown): value is HostSocketAttachment {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
-  return (
-    typeof record.connectedAt === "number" &&
-    (record.name === undefined || typeof record.name === "string")
-  );
+  return typeof record.connectedAt === "number";
 }
 
 function getAttachment(socket: WebSocket): HostSocketAttachment | null {
@@ -102,7 +97,6 @@ export class EnvRelay extends DurableObject<Env> {
 
     const url = new URL(request.url);
     const replace = url.searchParams.get("replace") === "1";
-    const nameParam = url.searchParams.get("name")?.trim();
 
     const existing = this.ctx
       .getWebSockets(HOST_SOCKET_TAG)
@@ -125,7 +119,6 @@ export class EnvRelay extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [HOST_SOCKET_TAG]);
     const attachment: HostSocketAttachment = {
       connectedAt: Date.now(),
-      name: nameParam?.slice(0, 128) || undefined,
     };
     server.serializeAttachment(attachment);
 
@@ -192,7 +185,6 @@ export class EnvRelay extends DurableObject<Env> {
     return {
       online: true,
       connectedAt: attachment?.connectedAt,
-      name: attachment?.name,
     };
   }
 

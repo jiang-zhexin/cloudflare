@@ -120,7 +120,7 @@ export const envGateway = new Hono<GatewayEnv>()
       const rawCode = body.code?.trim();
       const serverId = body.server_id?.trim();
       const rawName = body.name?.trim();
-      if (!rawCode || !serverId || serverId.length > 128) {
+      if (!rawCode || !serverId) {
         return c.json(
           { error: "invalid_request", error_description: "Missing code or server_id" },
           400,
@@ -187,9 +187,7 @@ export const envGateway = new Hono<GatewayEnv>()
         sha256Hex(refreshToken),
       ]);
       const accessExpiresAt = now + ENV_ACCESS_TOKEN_TTL_SECONDS * 1000;
-      const resolvedName =
-        (rawName && rawName.length > 0 ? rawName : consumed.default_name)?.slice(0, 100) ||
-        "My Machine";
+      const resolvedName = rawName || consumed.default_name || "My Machine";
 
       if (consumed.target_host_id === null) {
         await createUserEnvHost.run(c.env.DB, {
@@ -205,10 +203,7 @@ export const envGateway = new Hono<GatewayEnv>()
       } else {
         await rotateEnvHostTokens.run(c.env.DB, {
           id: serverId,
-          name:
-            rawName && rawName.length > 0
-              ? rawName.slice(0, 100)
-              : (existingHost?.name ?? resolvedName),
+          name: rawName || (existingHost?.name ?? resolvedName),
           access_token_hash: accessHash,
           access_expires_at: accessExpiresAt,
           refresh_token_hash: refreshHash,

@@ -22,6 +22,7 @@ import type {
   Models,
   ModelsStore,
   ModelThinkingLevel,
+  ModelImageInputLimits,
   ModelType,
   ModelTypeMap,
   OAuthCredential,
@@ -635,11 +636,21 @@ export function createScopedProjectModels(
   };
 }
 
+// pi-ai limits the whole request (including history) and/or one message.
+// A new message alone must fit both; only the provider sees the final request.
+export function maxPromptImages(limits?: ModelImageInputLimits): number | undefined {
+  const { maxPerMessage, maxPerRequest } = limits ?? {};
+  if (maxPerMessage === undefined) return maxPerRequest;
+  if (maxPerRequest === undefined) return maxPerMessage;
+  return Math.min(maxPerMessage, maxPerRequest);
+}
+
 export interface ProviderModelCatalogEntry {
   readonly id: string;
   readonly name: string;
   readonly reasoning: boolean;
   readonly thinkingLevels: readonly ModelThinkingLevel[];
+  readonly maxPromptImages?: number;
   readonly supportsImages: boolean;
   readonly contextWindow: number;
 }
@@ -760,6 +771,7 @@ export function serializeProviderCatalogEntry(
       name: model.name,
       reasoning: model.reasoning,
       thinkingLevels: getSupportedThinkingLevels(model),
+      maxPromptImages: maxPromptImages(model.inputLimits?.images),
       supportsImages: model.input.includes("image"),
       contextWindow: model.contextWindow,
     })),

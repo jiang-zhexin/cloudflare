@@ -53,7 +53,6 @@ export const mediaApp = new Hono<MediaEnv>()
 
       if (
         projectId.length === 0 ||
-        projectId.length > 128 ||
         !Number.isSafeInteger(entryId) ||
         entryId <= 0 ||
         !Number.isSafeInteger(index) ||
@@ -104,7 +103,6 @@ export const mediaApp = new Hono<MediaEnv>()
 
       if (
         projectId.length === 0 ||
-        projectId.length > 128 ||
         !Number.isSafeInteger(conversationId) ||
         conversationId <= 0 ||
         !Number.isSafeInteger(submissionId) ||
@@ -153,7 +151,6 @@ export const mediaApp = new Hono<MediaEnv>()
 
       if (
         projectId.length === 0 ||
-        projectId.length > 128 ||
         grantId === null ||
         !SHARE_HASH_RE.test(hash) ||
         !SHARE_TOKEN_RE.test(token) ||

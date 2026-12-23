@@ -7,13 +7,13 @@ import { batch } from "reylo";
 import * as v from "valibot";
 
 import { isBuiltinToolId } from "@/shared/builtin-tools.ts";
+import { HTTP_FIELD_NAME, isHeaderValue } from "@/shared/mcp-headers.ts";
 import {
   BUILTIN_SANDBOX_ALIAS,
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
   BUILTIN_SANDBOX_HOST_NAME,
   MAX_ENV_UPLOAD_BYTES,
-  MAX_ENV_UPLOAD_FILENAME_CHARACTERS,
   SCOPED_MODEL_TYPES,
   thinkingLevelSchema,
 } from "@/shared/protocol.ts";
@@ -145,20 +145,20 @@ type AppEnv = {
   };
 };
 
-const nameSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(100));
-const apiKeySchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(512));
+const requiredText = v.pipe(v.string(), v.trim(), v.minLength(1));
+const optionalText = v.optional(v.pipe(v.string(), v.trim()));
 const providerSchema = v.picklist(SUPPORTED_PROVIDER_IDS);
 const apiKeyProviderSchema = v.picklist(API_KEY_PROVIDER_IDS);
 
 const createCredentialBody = v.object({
-  name: nameSchema,
+  name: requiredText,
   provider: apiKeyProviderSchema,
-  apiKey: apiKeySchema,
+  apiKey: requiredText,
 });
 
 const updateCredentialBody = v.object({
-  name: v.optional(nameSchema),
-  apiKey: v.optional(apiKeySchema),
+  name: v.optional(requiredText),
+  apiKey: v.optional(requiredText),
 });
 
 const callbackOAuthStartBody = v.object({
@@ -167,36 +167,35 @@ const callbackOAuthStartBody = v.object({
 
 const callbackOAuthCompleteBody = v.object({
   provider: v.picklist(CALLBACK_OAUTH_PROVIDER_IDS),
-  callbackUrl: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(4096)),
-  name: nameSchema,
+  callbackUrl: requiredText,
+  name: requiredText,
 });
 
 const startDeviceOAuthBody = v.object({
   provider: v.picklist(DEVICE_OAUTH_PROVIDER_IDS),
-  enterpriseDomain: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(255))),
+  enterpriseDomain: optionalText,
 });
 
 const pollDeviceOAuthBody = v.object({
-  flowId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
-  name: nameSchema,
+  flowId: requiredText,
+  name: requiredText,
 });
 
 const createProjectBody = v.object({
-  name: nameSchema,
+  name: requiredText,
 });
 
 const renameProjectBody = v.object({
-  name: nameSchema,
+  name: requiredText,
 });
 
 const modelRefSchema = v.object({
   provider: providerSchema,
-  modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+  modelId: requiredText,
 });
 
 const scopedModelRefSchema = v.object({
-  provider: providerSchema,
-  modelId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+  ...modelRefSchema.entries,
   type: v.optional(v.picklist(SCOPED_MODEL_TYPES)),
 });
 
@@ -216,35 +215,35 @@ const builtinToolsPatchSchema = v.pipe(
 const updateSettingsBody = v.object({
   defaultModel: v.optional(v.nullable(modelRefSchema)),
   defaultThinkingLevel: v.optional(v.nullable(thinkingLevelSchema)),
-  enabledModels: v.optional(v.nullable(v.pipe(v.array(scopedModelRefSchema), v.maxLength(5000)))),
+  enabledModels: v.optional(v.nullable(v.array(scopedModelRefSchema))),
   builtinTools: v.optional(v.nullable(builtinToolsPatchSchema)),
-  defaultEnvGrantId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
+  defaultEnvGrantId: v.optional(requiredText),
 });
 
 const createEnvEnrollmentCodeBody = v.object({
-  name: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(100))),
-  targetHostId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
+  name: optionalText,
+  targetHostId: v.optional(requiredText),
 });
 
 const updateEnvHostBody = v.object({
-  name: nameSchema,
+  name: requiredText,
 });
 
 const createProjectEnvGrantBody = v.object({
-  hostId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
-  alias: nameSchema,
-  defaultCwd: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(1024))),
+  hostId: requiredText,
+  alias: requiredText,
+  defaultCwd: optionalText,
 });
 
 const updateProjectEnvGrantBody = v.object({
-  alias: nameSchema,
-  defaultCwd: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(1024))),
+  alias: requiredText,
+  defaultCwd: optionalText,
 });
 
 const ENV_ENROLLMENT_CODE_TTL_MS = 10 * 60 * 1000;
 
 const bindCredentialBody = v.object({
-  credentialId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+  credentialId: requiredText,
 });
 
 const projectProvidersQuery = v.object({
@@ -252,12 +251,7 @@ const projectProvidersQuery = v.object({
 });
 
 const uploadEnvFileQuery = v.object({
-  filename: v.pipe(
-    v.string(),
-    v.trim(),
-    v.minLength(1),
-    v.maxLength(MAX_ENV_UPLOAD_FILENAME_CHARACTERS),
-  ),
+  filename: requiredText,
   conversationId: v.optional(
     v.pipe(
       v.string(),
@@ -266,8 +260,8 @@ const uploadEnvFileQuery = v.object({
       v.safeInteger(),
     ),
   ),
-  envGrantId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
-  envCwd: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(1024))),
+  envGrantId: v.optional(requiredText),
+  envCwd: optionalText,
 });
 
 const addMemberBody = v.object({
@@ -289,11 +283,10 @@ const mcpHeadersSchema = v.pipe(
       key: v.pipe(
         v.string(),
         v.trim(),
-        v.maxLength(128),
-        v.regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "请求头名称格式不正确。"),
+        v.regex(HTTP_FIELD_NAME, "请求头名称格式不正确。"),
         v.check((key) => !isAuthorizationHeader(key), "请在认证方式中设置 Authorization。"),
       ),
-      value: v.pipe(v.string(), v.maxLength(4096)),
+      value: v.pipe(v.string(), v.check(isHeaderValue, "请求头值格式不正确。")),
     }),
   ),
   v.check(
@@ -310,22 +303,22 @@ const mcpHttpConfigSchema = v.object({
     v.object({ kind: v.literal("oauth"), settings: v.optional(mcpOAuthConfigSchema) }),
     v.object({
       kind: v.literal("authorization"),
-      key: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(4089), v.regex(/^[!-~]+$/))),
+      key: v.optional(v.pipe(requiredText, v.check(isHeaderValue, "Bearer Key 不能用于请求头。"))),
     }),
     v.object({
       kind: v.literal("provider"),
-      credentialId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+      credentialId: requiredText,
     }),
   ]),
 });
 
 const createMcpServerBody = v.object({
-  name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(48)),
+  name: requiredText,
   config: mcpHttpConfigSchema,
 });
 
 const updateMcpServerBody = v.object({
-  name: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(48))),
+  name: v.optional(requiredText),
   config: v.optional(mcpHttpConfigSchema),
 });
 
@@ -383,7 +376,7 @@ async function validateMcpConfigInput(
 }
 
 const grantProjectMcpBody = v.object({
-  mcpServerId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+  mcpServerId: requiredText,
 });
 
 function isUniqueConstraintError(error: unknown): boolean {

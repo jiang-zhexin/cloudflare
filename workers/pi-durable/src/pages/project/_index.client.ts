@@ -36,7 +36,7 @@ import {
   getAvailableProjectProviders,
   getModelThinkingLevels,
   isModelEnabledInSet,
-  modelSupportsImages,
+  type ProviderModelItem,
   resolveDefaultProjectModel,
 } from "@/client/models.ts";
 import { PiSessionClient } from "@/client/session-client.ts";
@@ -76,7 +76,6 @@ import {
   BUILTIN_SANDBOX_HOST_NAME,
   MAX_ENTRY_PAGE,
   MAX_ENV_UPLOAD_BYTES,
-  MAX_PROMPT_IMAGES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
   type ConversationSummary,
   type FileSearchMatchItem,
@@ -320,13 +319,13 @@ class ProjectChat extends HTMLElement {
   #messageTextByEntryId = new Map<number, string>();
   #messageImagesByEntryId = new Map<number, readonly ChatMessageImage[]>();
   #pendingImages: PendingPromptImage[] = [];
-  #forkEditLoadController: AbortController | null = null;
-  #compressingImageCount = 0;
+  #imageLoadController = new AbortController();
+  #imageQueue: Promise<void> | null = null;
   readonly #activeUploads = new Map<string, ActiveEnvUpload>();
   #uploadSeq = 0;
   #attachMenuPointerDown = false;
   #attachMenuEnterOnOpen = false;
-  #activeModelSupportsImages = false;
+  #activeCatalogModel?: ProviderModelItem;
   #localRuntimeError: string | null = null;
   #dragDepth = 0;
   #scrollTargetEntryId: number | null = null;
@@ -835,7 +834,7 @@ class ProjectChat extends HTMLElement {
         if (!input?.files || input.files.length === 0) return;
         const files = [...input.files];
         input.value = "";
-        void this.#addImageFiles(files);
+        this.#queueImages(files.filter(isImageFile));
       },
       { signal },
     );
@@ -1492,7 +1491,9 @@ class ProjectChat extends HTMLElement {
     const setupHash: "#credentials" | "#models" =
       needsKey || missingKeyForActiveModel ? "#credentials" : "#models";
 
-    this.#activeModelSupportsImages = modelSupportsImages(this.#providers, activeModel);
+    this.#activeCatalogModel = activeModel
+      ? findCatalogModel(this.#providers, activeModel.provider, activeModel.modelId)?.model
+      : undefined;
 
     const supportedThinkingLevels = getModelThinkingLevels(this.#providers, activeModel);
     this.#activeThinkingLevels = supportedThinkingLevels;
@@ -2542,8 +2543,9 @@ class ProjectChat extends HTMLElement {
   }
 
   #clearPendingImages() {
-    this.#forkEditLoadController?.abort();
-    this.#forkEditLoadController = null;
+    this.#imageLoadController.abort();
+    this.#imageLoadController = new AbortController();
+    this.#imageQueue = null;
     this.#pendingImages = [];
     this.#renderComposerAttachments();
   }
@@ -2665,9 +2667,19 @@ class ProjectChat extends HTMLElement {
       : `${action}（Enter发送，Shift+Enter换行）`;
   }
 
+  #imageCountError(count: number): string | null {
+    if (!count) return null;
+    if (!this.#activeCatalogModel?.supportsImages)
+      return "当前模型不支持图片，请切换模型或移除图片。";
+    const limit = this.#activeCatalogModel.maxPromptImages;
+    return limit !== undefined && count > limit
+      ? `当前模型最多支持${limit}张图片，请减少图片数量或切换模型。`
+      : null;
+  }
+
   #syncComposerImageState(isLoadingConversation = false) {
     const hasImages = this.#pendingImages.length > 0;
-    const unsupported = !this.#activeModelSupportsImages;
+    const imageError = this.#imageCountError(this.#pendingImages.length);
     const bashMode = this.#getActiveBashMode();
     const bashRunning = this.#session?.state.activeBash !== null;
     const uploadingFiles = this.#activeUploads.size > 0;
@@ -2677,13 +2689,9 @@ class ProjectChat extends HTMLElement {
     }
 
     if (this.#attachImageBtn) {
-      const atLimit = this.#pendingImages.length >= MAX_PROMPT_IMAGES;
-      this.#attachImageBtn.disabled = isLoadingConversation || unsupported || atLimit;
-      this.#attachImageBtn.title = unsupported
-        ? "当前模型不支持图片"
-        : atLimit
-          ? `单条消息最多添加 ${MAX_PROMPT_IMAGES} 张图片`
-          : "添加图片（支持粘贴或拖拽）";
+      const addError = this.#imageCountError(this.#pendingImages.length + 1);
+      this.#attachImageBtn.disabled = isLoadingConversation || addError !== null;
+      this.#attachImageBtn.title = addError ?? "添加图片（支持粘贴或拖拽）";
     }
 
     if (this.#attachFileBtn) {
@@ -2694,7 +2702,7 @@ class ProjectChat extends HTMLElement {
     }
 
     if (this.#composerImageNotice) {
-      if (this.#compressingImageCount > 0) {
+      if (this.#imageQueue !== null) {
         this.#composerImageNotice.textContent = "正在处理图片…";
         this.#composerImageNotice.dataset.tone = "info";
         this.#composerImageNotice.hidden = false;
@@ -2702,8 +2710,8 @@ class ProjectChat extends HTMLElement {
         this.#composerImageNotice.textContent = "运行命令前请移除图片。";
         this.#composerImageNotice.dataset.tone = "warning";
         this.#composerImageNotice.hidden = false;
-      } else if (hasImages && unsupported) {
-        this.#composerImageNotice.textContent = "当前模型不支持图片，请切换模型或移除图片。";
+      } else if (imageError !== null) {
+        this.#composerImageNotice.textContent = imageError;
         this.#composerImageNotice.dataset.tone = "warning";
         this.#composerImageNotice.hidden = false;
       } else {
@@ -2715,9 +2723,9 @@ class ProjectChat extends HTMLElement {
 
     const disabled =
       isLoadingConversation ||
-      this.#compressingImageCount > 0 ||
+      this.#imageQueue !== null ||
       uploadingFiles ||
-      (hasImages && unsupported) ||
+      imageError !== null ||
       this.#activeEnvRevoked ||
       (bashMode !== null && (bashMode.command.length === 0 || hasImages || bashRunning));
     if (this.#sendBtn) this.#sendBtn.disabled = disabled;
@@ -3258,55 +3266,65 @@ class ProjectChat extends HTMLElement {
     }
   }
 
-  async #addImageFiles(files: readonly File[]) {
-    const imageFiles = files.filter((file) => isImageFile(file));
-    if (imageFiles.length === 0) return;
-
-    if (!this.#activeModelSupportsImages) {
-      this.#localRuntimeError = "当前模型不支持图片，请切换模型。";
-      this.#renderSession();
-      return;
+  async #prepareComposerImage(source: File | ChatMessageImage, index: number, signal: AbortSignal) {
+    if (source instanceof File) return compressPromptImage(source);
+    if (source.data) {
+      return createPendingImageFromStored({ mimeType: source.mimeType, data: source.data }, index);
     }
+    const url = this.#resolveChatImageSrc(source);
+    if (!url) throw new Error(`无法加载历史图片${index + 1}。`);
+    return loadPendingImageFromUrl(url, source.mimeType, index, signal);
+  }
 
-    const remainingSlots = MAX_PROMPT_IMAGES - this.#pendingImages.length;
-    if (remainingSlots <= 0) {
-      this.#localRuntimeError = `单条消息最多添加 ${MAX_PROMPT_IMAGES} 张图片。`;
-      this.#renderSession();
-      return;
-    }
-
-    const selected = imageFiles.slice(0, remainingSlots);
-    let firstError: string | null =
-      imageFiles.length > remainingSlots
-        ? `单条消息最多添加 ${MAX_PROMPT_IMAGES} 张图片，已自动选取前 ${remainingSlots} 张。`
-        : null;
-
-    this.#compressingImageCount += selected.length;
-    this.#syncComposerImageState();
-
-    try {
-      for (const file of selected) {
-        try {
-          const compressed = await compressPromptImage(file);
-          if (!this.isConnected) return;
-          const currentTotal = this.#pendingImages.reduce((sum, item) => sum + item.data.length, 0);
-          if (currentTotal + compressed.data.length > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
-            firstError ??= "图片总大小超限，请减少图片数量。";
-            continue;
+  #queueImages(sources: readonly File[] | readonly ChatMessageImage[]) {
+    if (sources.length === 0) return;
+    const { signal } = this.#imageLoadController;
+    // Serialize picker, paste, drop and fork loads so batches share one size budget.
+    if (!this.#imageQueue) this.#localRuntimeError = null;
+    const task = (this.#imageQueue ?? Promise.resolve())
+      .then(async () => {
+        if (signal.aborted) return;
+        // Restore edited messages even if the new model requires removing some images before sending.
+        if (sources[0] instanceof File) {
+          const error = this.#imageCountError(this.#pendingImages.length + sources.length);
+          if (error) {
+            this.#localRuntimeError ??= error;
+            return;
           }
-          this.#pendingImages = [...this.#pendingImages, compressed];
-          this.#renderComposerAttachments();
-        } catch (error) {
-          firstError ??= error instanceof Error ? error.message : "图片处理失败，请尝试其他图片。";
-        } finally {
-          this.#compressingImageCount = Math.max(0, this.#compressingImageCount - 1);
-          this.#syncComposerImageState();
         }
-      }
-    } finally {
-      this.#localRuntimeError = firstError;
-      this.#renderSession();
-    }
+        let pending = this.#pendingImages;
+        let total = pending.reduce((sum, item) => sum + item.data.length, 0);
+        for (const [index, source] of sources.entries()) {
+          if (signal.aborted) return;
+          try {
+            const image = await this.#prepareComposerImage(source, index, signal);
+            if (signal.aborted) return;
+            // Removing a thumbnail replaces the list while compression is in progress.
+            if (pending !== this.#pendingImages) {
+              pending = this.#pendingImages;
+              total = pending.reduce((sum, item) => sum + item.data.length, 0);
+            }
+            if (total + image.data.length > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
+              this.#localRuntimeError ??= "部分图片未添加：图片总大小超限，请减少图片数量。";
+              continue;
+            }
+            total += image.data.length;
+            pending.push(image);
+          } catch (error) {
+            if (signal.aborted) return;
+            this.#localRuntimeError ??=
+              error instanceof Error ? error.message : "图片处理失败，请尝试其他图片。";
+          }
+        }
+      })
+      .finally(() => {
+        if (this.#imageQueue !== task) return;
+        this.#imageQueue = null;
+        this.#renderComposerAttachments();
+        this.#renderSession();
+      });
+    this.#imageQueue = task;
+    this.#syncComposerImageState();
   }
 
   #onPaste(event: ClipboardEvent) {
@@ -3329,7 +3347,7 @@ class ProjectChat extends HTMLElement {
       event.preventDefault();
     }
     if (imageFiles.length > 0) {
-      void this.#addImageFiles(imageFiles);
+      this.#queueImages(imageFiles);
     }
     if (otherFiles.length > 0) {
       void this.#uploadEnvFiles(otherFiles);
@@ -3355,7 +3373,7 @@ class ProjectChat extends HTMLElement {
     event.preventDefault();
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect =
-        this.#activeModelSupportsImages || !this.#activeEnvRevoked ? "copy" : "none";
+        this.#activeCatalogModel?.supportsImages || !this.#activeEnvRevoked ? "copy" : "none";
     }
   }
 
@@ -3377,7 +3395,7 @@ class ProjectChat extends HTMLElement {
     const files = event.dataTransfer?.files ? [...event.dataTransfer.files] : [];
     if (files.length === 0) return;
 
-    if (!this.#activeModelSupportsImages) {
+    if (!this.#activeCatalogModel?.supportsImages) {
       void this.#uploadEnvFiles(files);
       return;
     }
@@ -3392,7 +3410,7 @@ class ProjectChat extends HTMLElement {
       }
     }
     if (imageFiles.length > 0) {
-      void this.#addImageFiles(imageFiles);
+      this.#queueImages(imageFiles);
     }
     if (otherFiles.length > 0) {
       void this.#uploadEnvFiles(otherFiles);
@@ -3451,7 +3469,7 @@ class ProjectChat extends HTMLElement {
     event.preventDefault();
     const input = this.#chatInput;
     if (!input || !this.#session) return;
-    if (this.#compressingImageCount > 0 || this.#activeUploads.size > 0) return;
+    if (this.#imageQueue !== null || this.#activeUploads.size > 0) return;
 
     const content = input.value.trim();
     const images = this.#pendingImages;
@@ -3509,8 +3527,9 @@ class ProjectChat extends HTMLElement {
       return;
     }
 
-    if (images.length > 0 && !this.#activeModelSupportsImages) {
-      this.#localRuntimeError = "当前模型不支持图片，请切换模型或移除图片。";
+    const imageError = this.#imageCountError(images.length);
+    if (imageError !== null) {
+      this.#localRuntimeError = imageError;
       this.#renderSession();
       return;
     }
@@ -3933,50 +3952,7 @@ class ProjectChat extends HTMLElement {
         const originalImages = this.#messageImagesByEntryId.get(entryId) ?? [];
         this.#setPendingForkEdit({ conversationId: convId, beforeEntryId: entryId });
         this.#clearPendingImages();
-        if (originalImages.length > 0) {
-          const loadController = new AbortController();
-          this.#forkEditLoadController = loadController;
-          this.#compressingImageCount += originalImages.length;
-          this.#renderComposerAttachments();
-          this.#syncComposerImageState();
-          void Promise.all(
-            originalImages.map(async (img, idx): Promise<PendingPromptImage | null> => {
-              if (img.data !== undefined && img.data.length > 0) {
-                return createPendingImageFromStored(
-                  { mimeType: img.mimeType, data: img.data },
-                  idx,
-                );
-              }
-              const url = this.#resolveChatImageSrc(img);
-              if (url === null) return null;
-              return loadPendingImageFromUrl(url, img.mimeType, idx, loadController.signal);
-            }),
-          )
-            .then((loaded) => {
-              if (this.#forkEditLoadController !== loadController) return;
-              this.#forkEditLoadController = null;
-              this.#pendingImages = loaded.filter(
-                (item): item is PendingPromptImage => item !== null,
-              );
-              this.#localRuntimeError = null;
-            })
-            .catch((error) => {
-              if (this.#forkEditLoadController !== loadController) return;
-              this.#forkEditLoadController = null;
-              if (error instanceof DOMException && error.name === "AbortError") return;
-              this.#localRuntimeError =
-                error instanceof Error ? error.message : "加载原消息图片失败。";
-            })
-            .finally(() => {
-              this.#compressingImageCount = Math.max(
-                0,
-                this.#compressingImageCount - originalImages.length,
-              );
-              this.#renderComposerAttachments();
-              this.#syncComposerImageState();
-              this.#renderSession();
-            });
-        }
+        this.#queueImages(originalImages);
         const input = this.#chatInput;
         if (input) {
           input.value = originalText;
