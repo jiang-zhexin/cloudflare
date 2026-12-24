@@ -13,6 +13,7 @@ import {
   parseConversationIdParam,
 } from "@/client/config.ts";
 import { formatBannerError, formatRunFailureBanner } from "@/client/error-format.ts";
+import { formatBytes } from "@/client/format-bytes.ts";
 import {
   compressPromptImage,
   createImageDataUrl,
@@ -116,12 +117,6 @@ interface ActiveEnvUpload {
 
 function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
-}
-
-function formatUploadBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function findAtMentionToken(value: string, cursor: number): AtMentionToken | null {
@@ -3116,7 +3111,7 @@ class ProjectChat extends HTMLElement {
     }
 
     const pct = Math.min(100, Math.max(0, Math.round((upload.loaded / upload.total) * 100)));
-    meta.textContent = `${pct}% · ${formatUploadBytes(upload.loaded)} / ${formatUploadBytes(upload.total)}`;
+    meta.textContent = `${pct}% · ${formatBytes(upload.loaded)} / ${formatBytes(upload.total)}`;
     progress.value = pct;
   }
 

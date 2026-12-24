@@ -68,6 +68,7 @@ export interface ToolCallView {
   readonly name: string;
   readonly status: ToolCallStatus;
   readonly args?: unknown;
+  readonly details?: ToolResultMessage["details"];
   readonly subject?: NonNullable<CodemodeNestedCall["subject"]>;
   readonly durationMs?: number;
   readonly error?: string;
@@ -538,6 +539,7 @@ function mapLiveNestedSlots(
       callId: slot.callId.slice(slot.parentCallId.length + 1),
       name: slot.name,
       args: slot.arguments,
+      details: slot.details,
       output: slot.output || undefined,
       status,
       durationMs: slot.summary?.durationMs,
@@ -560,6 +562,7 @@ function buildToolCallView(
     return {
       ...base,
       status: result.isError ? "error" : "ok",
+      details: result.details,
       output: output || undefined,
       images: images.length > 0 ? images : undefined,
       isError: result.isError || undefined,
@@ -573,6 +576,7 @@ function buildToolCallView(
     return {
       ...base,
       status,
+      details: liveSlot.details,
       output: liveSlot.output || undefined,
       nestedCalls,
     };
@@ -1160,6 +1164,7 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
             callId: first.toolCallId,
             name: first.toolName,
             status: first.isError ? "error" : "ok",
+            details: first.details,
             output: output || undefined,
             images: images.length > 0 ? images : undefined,
             isError: first.isError || undefined,

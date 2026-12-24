@@ -1,30 +1,12 @@
-import type { JsonValue } from "@earendil-works/chord/json";
 import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { bool, int, lit, map, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
+import { env } from "cloudflare:workers";
 
 import { withToolPrompt } from "@/server/agent/system-prompt.ts";
 import type { BuiltinToolExposure } from "@/shared/builtin-tools.ts";
+import { isSupportedPromptImageMimeType } from "@/shared/protocol.ts";
 
 import { callersForExposure } from "./shared.ts";
-
-const FETCH_TIMEOUT_MS = 15_000;
-
-const SUPPORTED_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-const TEXT_APPLICATION_MIME_TYPES = new Set([
-  "application/json",
-  "application/ld+json",
-  "application/xml",
-  "application/xhtml+xml",
-  "application/javascript",
-  "application/ecmascript",
-  "application/x-www-form-urlencoded",
-  "application/yaml",
-  "application/x-yaml",
-  "application/toml",
-  "application/graphql",
-  "application/sql",
-]);
 
 const fetchParameters = obj(
   {
@@ -35,6 +17,12 @@ const fetchParameters = obj(
     redirect: opt(
       oneOf(["follow", "error", "manual"], {
         description: "How redirects are handled (default: follow).",
+      }),
+    ),
+    responseType: opt(
+      oneOf(["raw", "markdown"], {
+        description:
+          "Convert supported documents to Markdown (default) or use raw for the original text or Base64 binary. Unsupported formats use raw. Supported images are always returned directly.",
       }),
     ),
   },
@@ -54,340 +42,72 @@ const fetchStructuredOutputSchema = obj({
   url: str(),
   redirected: bool(),
   headers: map(str()),
-  body: opt(union([str(), fetchImageSchema])),
+  bodyType: oneOf(["text", "markdown", "base64", "image"]),
+  body: union([str(), fetchImageSchema]),
 });
 
-function parseMimeType(contentType: string | null): string {
-  if (!contentType) return "";
-  return (contentType.split(";")[0] ?? "").trim().toLowerCase();
+type FetchBody =
+  | { bodyType: "text" | "markdown" | "base64"; body: string }
+  | { bodyType: "image"; body: { type: "image"; data: string; mimeType: string } };
+
+// https://mimesniff.spec.whatwg.org/#binary-data-byte
+function isBinaryDataByte(byte: number): boolean {
+  return (
+    byte <= 0x08 ||
+    byte === 0x0b ||
+    (byte >= 0x0e && byte <= 0x1a) ||
+    (byte >= 0x1c && byte <= 0x1f)
+  );
 }
 
-function isHtmlMimeType(mimeType: string): boolean {
-  return mimeType === "text/html" || mimeType === "application/xhtml+xml";
-}
+let markdownExtensions: Map<string, string> | undefined;
 
-function isTextMimeType(mimeType: string): boolean {
-  if (mimeType.startsWith("text/")) return true;
-  if (mimeType === "image/svg+xml") return true;
-  if (TEXT_APPLICATION_MIME_TYPES.has(mimeType)) return true;
-  if (mimeType.endsWith("+json") || mimeType.endsWith("+xml")) return true;
-  return false;
-}
-
-function looksLikeText(bytes: Uint8Array): boolean {
-  const sampleLen = Math.min(bytes.length, 512);
-  for (let i = 0; i < sampleLen; i++) {
-    if (bytes[i] === 0) return false;
+async function markdownExtension(mimeType: string): Promise<string | undefined> {
+  if (!markdownExtensions) {
+    const formats = await env.AI.toMarkdown().supported();
+    markdownExtensions = new Map(
+      formats.map((format) => [format.mimeType.toLowerCase(), format.extension]),
+    );
   }
-  return true;
+  return markdownExtensions.get(mimeType);
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK_SIZE = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
-    binary += String.fromCharCode(...slice);
+async function readBody(
+  bytes: Uint8Array<ArrayBuffer>,
+  mimeType: string,
+  url: string,
+  responseType: "raw" | "markdown",
+): Promise<FetchBody> {
+  if (bytes.length === 0) return { bodyType: "text", body: "" };
+
+  if (isSupportedPromptImageMimeType(mimeType)) {
+    return { bodyType: "image", body: { type: "image", data: bytes.toBase64(), mimeType } };
   }
-  return btoa(binary);
-}
 
-const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-};
-
-function decodeHtmlEntities(input: string): string {
-  return input.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (match, entity: string) => {
-    if (entity.startsWith("#x") || entity.startsWith("#X")) {
-      const code = Number.parseInt(entity.slice(2), 16);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    }
-    if (entity.startsWith("#")) {
-      const code = Number.parseInt(entity.slice(1), 10);
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    }
-    return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? match;
-  });
-}
-
-function normalizeExtractedText(parts: readonly string[]): string {
-  const decoded = decodeHtmlEntities(parts.join(""));
-  const lines = decoded
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => line.replace(/[ \t\f\v]+/g, " ").trim());
-
-  const collapsed: string[] = [];
-  let blankStreak = 0;
-  for (const line of lines) {
-    if (line.length === 0) {
-      blankStreak++;
-      if (blankStreak === 1 && collapsed.length > 0) {
-        collapsed.push("");
+  if (responseType === "markdown" && mimeType && !mimeType.startsWith("image/")) {
+    const extension = await markdownExtension(mimeType);
+    if (extension) {
+      const result = await env.AI.toMarkdown(
+        {
+          name: `document${extension.startsWith(".") ? "" : "."}${extension}`,
+          blob: new Blob([bytes], { type: mimeType }),
+        },
+        { conversionOptions: { html: { hostname: url } } },
+      );
+      if (result.format === "error") {
+        throw new Error(`Markdown conversion failed: ${result.error}`);
       }
-    } else {
-      blankStreak = 0;
-      collapsed.push(line);
+      return { bodyType: result.format, body: result.data };
     }
   }
-  while (collapsed.length > 0 && collapsed[collapsed.length - 1] === "") {
-    collapsed.pop();
-  }
-  return collapsed.join("\n");
+
+  return bytes.some(isBinaryDataByte)
+    ? { bodyType: "base64", body: bytes.toBase64() }
+    : { bodyType: "text", body: new TextDecoder().decode(bytes) };
 }
 
-const HTML_NAMESPACE_URI = "http://www.w3.org/1999/xhtml";
-
-const VOID_HTML_ELEMENTS = new Set([
-  "area",
-  "base",
-  "br",
-  "col",
-  "embed",
-  "hr",
-  "img",
-  "input",
-  "link",
-  "meta",
-  "param",
-  "source",
-  "track",
-  "wbr",
-]);
-
-const SKIP_HTML_TAGS = new Set([
-  "head",
-  "script",
-  "style",
-  "noscript",
-  "template",
-  "svg",
-  "iframe",
-]);
-
-const CHROME_HTML_TAGS = new Set(["nav", "header", "footer", "aside"]);
-const CHROME_ARIA_ROLES = new Set(["navigation", "banner", "contentinfo"]);
-const MAIN_HTML_TAGS = new Set(["main", "article"]);
-
-const BLOCK_HTML_TAGS = new Set([
-  "p",
-  "div",
-  "section",
-  "article",
-  "main",
-  "header",
-  "footer",
-  "nav",
-  "aside",
-  "blockquote",
-  "pre",
-  "li",
-  "ul",
-  "ol",
-  "tr",
-  "dt",
-  "dd",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "figcaption",
-  "figure",
-]);
-
-const EXTRACTED_ELEMENT_SELECTOR = [
-  "title",
-  "head",
-  "script",
-  "style",
-  "noscript",
-  "template",
-  "svg",
-  "iframe",
-  "nav",
-  "header",
-  "footer",
-  "aside",
-  '[role="navigation"]',
-  '[role="banner"]',
-  '[role="contentinfo"]',
-  '[aria-hidden="true"]',
-  "main",
-  "article",
-  '[role="main"]',
-  "p",
-  "div",
-  "section",
-  "blockquote",
-  "pre",
-  "li",
-  "ul",
-  "ol",
-  "tr",
-  "dt",
-  "dd",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "figcaption",
-  "figure",
-  "td",
-  "th",
-  "br",
-  "hr",
-].join(", ");
-
-async function extractHtmlMainContent(response: Response): Promise<string> {
-  const titleParts: string[] = [];
-  const bodyParts: string[] = [];
-  const cleanBodyParts: string[] = [];
-  const mainParts: string[] = [];
-
-  let titleDepth = 0;
-  let skipDepth = 0;
-  let chromeDepth = 0;
-  let mainDepth = 0;
-
-  const pushToActive = (text: string): void => {
-    if (skipDepth > 0) return;
-    bodyParts.push(text);
-    if (chromeDepth === 0) {
-      cleanBodyParts.push(text);
-      if (mainDepth > 0) {
-        mainParts.push(text);
-      }
-    }
-  };
-
-  // Use a single element handler because Cloudflare's HTMLRewriter.Element.onEndTag()
-  // replaces any previously registered end-tag callback on the same element.
-  const rewriter = new HTMLRewriter()
-    .on(EXTRACTED_ELEMENT_SELECTOR, {
-      element(el) {
-        const tag = el.tagName.toLowerCase();
-
-        if (tag === "br" || tag === "hr") {
-          pushToActive("\n");
-          return;
-        }
-        if (el.namespaceURI === HTML_NAMESPACE_URI && VOID_HTML_ELEMENTS.has(tag)) {
-          return;
-        }
-        if (tag === "td" || tag === "th") {
-          pushToActive(" ");
-        }
-
-        const isTitle = tag === "title";
-        const isSkip = SKIP_HTML_TAGS.has(tag);
-        const role = el.getAttribute("role")?.toLowerCase();
-        const isChrome =
-          CHROME_HTML_TAGS.has(tag) ||
-          (role !== undefined && CHROME_ARIA_ROLES.has(role)) ||
-          el.getAttribute("aria-hidden") === "true";
-        const isMain = MAIN_HTML_TAGS.has(tag) || role === "main";
-        const isBlock = BLOCK_HTML_TAGS.has(tag);
-
-        if (isBlock) {
-          pushToActive("\n");
-        }
-
-        if (!isTitle && !isSkip && !isChrome && !isMain && !isBlock) {
-          return;
-        }
-
-        const onEnd = (): void => {
-          if (isBlock) pushToActive("\n");
-          if (isTitle) titleDepth = Math.max(0, titleDepth - 1);
-          if (isSkip) skipDepth = Math.max(0, skipDepth - 1);
-          if (isChrome) chromeDepth = Math.max(0, chromeDepth - 1);
-          if (isMain) mainDepth = Math.max(0, mainDepth - 1);
-        };
-
-        try {
-          el.onEndTag(onEnd);
-        } catch (error) {
-          // workerd's Element does not expose selfClosing/canHaveContent; self-closing
-          // foreign elements (e.g. <svg/>, <path aria-hidden="true"/>) have no end tag.
-          if (
-            el.namespaceURI !== HTML_NAMESPACE_URI &&
-            error instanceof Error &&
-            error.message.includes("No end tag")
-          ) {
-            return;
-          }
-          throw error;
-        }
-
-        if (isTitle) titleDepth++;
-        if (isSkip) skipDepth++;
-        if (isChrome) chromeDepth++;
-        if (isMain) mainDepth++;
-      },
-    })
-    .onDocument({
-      text(chunk) {
-        if (titleDepth > 0) {
-          titleParts.push(chunk.text);
-          return;
-        }
-        pushToActive(chunk.text);
-      },
-    });
-
-  await rewriter.transform(response).arrayBuffer();
-
-  const title = normalizeExtractedText(titleParts).replace(/\n+/g, " ").trim();
-  const mainText = normalizeExtractedText(mainParts);
-  const cleanBodyText = normalizeExtractedText(cleanBodyParts);
-  const bodyText = normalizeExtractedText(bodyParts);
-
-  const selected =
-    mainText.length >= 120 || (mainText.length > 0 && cleanBodyText.length < 240)
-      ? mainText
-      : cleanBodyText.length >= 80 || (cleanBodyText.length > 0 && bodyText.length < 160)
-        ? cleanBodyText
-        : bodyText;
-
-  if (title.length > 0 && selected.length > 0 && !selected.startsWith(title)) {
-    return `# ${title}\n\n${selected}`;
-  }
-  return selected || (title.length > 0 ? `# ${title}` : "");
-}
-
-function formatStatusLine(meta: {
-  readonly status: number;
-  readonly statusText: string;
-  readonly url: string;
-  readonly contentType: string;
-}): string {
-  const statusPart = meta.statusText ? `${meta.status} ${meta.statusText}` : String(meta.status);
-  const lines = [`HTTP ${statusPart}`, `URL: ${meta.url}`];
-  if (meta.contentType) {
-    lines.push(`Content-Type: ${meta.contentType}`);
-  }
-  return lines.join("\n");
-}
-
-function headersToRecord(headers: Headers): Record<string, string> {
-  const record: Record<string, string> = {};
-  headers.forEach((value, key) => {
-    record[key] = value;
-  });
-  return record;
+function fetchError(message: string): ToolExecutionResult {
+  return { output: [{ type: "text", text: message }], isError: true };
 }
 
 export function createFetchTool(exposure: BuiltinToolExposure) {
@@ -395,142 +115,76 @@ export function createFetchTool(exposure: BuiltinToolExposure) {
     defineTool({
       name: "fetch",
       description:
-        "Perform an HTTP request using the Fetch API (15s timeout). Returns text responses (with HTML main content extracted) or supported images directly. When fetching web pages or documentation, it is recommended to include the `Accept: text/markdown` header so servers supporting Markdown content negotiation return cleaner output.",
+        "Perform an HTTP request. When fetching web pages or documentation, include the `Accept: text/markdown` header so servers that support content negotiation can return Markdown directly. Otherwise, supported documents are converted to Markdown by default. Check bodyType for the actual body representation: markdown, text, base64, or image.",
       parameters: fetchParameters,
       structuredOutputSchema: fetchStructuredOutputSchema,
       callers: callersForExposure(exposure),
       execute: async (args, _api, context): Promise<ToolExecutionResult> => {
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(args.url);
-        } catch {
-          return {
-            output: [{ type: "text", text: `Invalid URL: ${args.url}` }],
-            isError: true,
-          };
-        }
-
-        const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-        const signal = context.abortSignal
-          ? AbortSignal.any([context.abortSignal, timeoutSignal])
-          : timeoutSignal;
-
-        const init: RequestInit = {
-          signal,
-          method: args.method,
-          headers: args.headers,
-          body: args.body,
-          redirect: args.redirect,
-        };
+        const parsedUrl = URL.parse(args.url);
+        if (!parsedUrl) return fetchError(`Invalid URL: ${args.url}`);
 
         let response: Response;
+        let bytes: Uint8Array<ArrayBuffer>;
         try {
-          response = await fetch(parsedUrl.toString(), init);
+          response = await fetch(parsedUrl, {
+            signal: context.abortSignal,
+            method: args.method,
+            headers: args.headers,
+            body: args.body,
+            redirect: args.redirect,
+          });
+          bytes = new Uint8Array(await response.arrayBuffer());
         } catch (error) {
-          const message =
-            timeoutSignal.aborted && !context.abortSignal?.aborted
-              ? `Fetch timed out after ${FETCH_TIMEOUT_MS / 1000}s`
-              : error instanceof Error
-                ? error.message
-                : String(error);
-          return {
-            output: [{ type: "text", text: `Fetch failed: ${message}` }],
-            isError: true,
-          };
+          return fetchError(
+            `Fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
 
-        const headers = headersToRecord(response.headers);
-        const finalUrl = response.url || parsedUrl.toString();
-        const contentTypeHeader = response.headers.get("content-type") ?? "";
-        const mimeType = parseMimeType(contentTypeHeader);
-
-        const baseMeta = {
-          ok: response.ok,
-          status: response.status,
-          statusText: response.statusText,
-          url: finalUrl,
-          redirected: response.redirected,
-          headers,
-        };
-        const statusHeader = formatStatusLine({
-          status: response.status,
-          statusText: response.statusText,
-          url: finalUrl,
-          contentType: contentTypeHeader,
-        });
-
-        const details: JsonValue = {
-          status: response.status,
-          url: finalUrl,
-          ...(mimeType ? { contentType: mimeType } : {}),
-        };
-
-        if (SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          const imageBlock = {
-            type: "image" as const,
-            data: bytesToBase64(bytes),
-            mimeType,
-          };
-          return {
-            output: [{ type: "text", text: statusHeader }, imageBlock],
-            structuredOutput: {
-              ...baseMeta,
-              body: imageBlock,
-            },
-            details,
-          };
+        const url = response.url || parsedUrl.href;
+        const contentType = response.headers.get("content-type") ?? "";
+        const mimeType = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+        let content: FetchBody;
+        try {
+          content = await readBody(bytes, mimeType, url, args.responseType ?? "markdown");
+          context.abortSignal?.throwIfAborted();
+        } catch (error) {
+          return fetchError(error instanceof Error ? error.message : String(error));
         }
 
-        if (isHtmlMimeType(mimeType)) {
-          const extracted = await extractHtmlMainContent(response);
-          const outputText = extracted ? `${statusHeader}\n\n${extracted}` : statusHeader;
-          return {
-            output: [{ type: "text", text: outputText }],
-            structuredOutput: {
-              ...baseMeta,
-              body: extracted,
-            },
-            details,
-          };
+        const { status, statusText, ok, redirected } = response;
+        const lines = [`HTTP ${status} ${statusText}`.trimEnd(), `URL: ${url}`];
+        if (contentType) lines.push(`Content-Type: ${contentType}`);
+        if (content.bodyType === "base64") {
+          lines.push(
+            "",
+            `[Binary response: ${mimeType || "unknown MIME type"}, ${bytes.byteLength} bytes]`,
+          );
+        } else if (content.bodyType !== "image" && content.body) {
+          lines.push("", content.body);
         }
 
-        if (isTextMimeType(mimeType) || mimeType === "") {
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          if (mimeType === "" && bytes.byteLength > 0 && !looksLikeText(bytes)) {
-            const note = `[Binary response omitted (${bytes.byteLength} bytes)]`;
-            return {
-              output: [{ type: "text", text: `${statusHeader}\n\n${note}` }],
-              structuredOutput: baseMeta,
-              details,
-            };
-          }
-
-          const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-          const outputText = decoded ? `${statusHeader}\n\n${decoded}` : statusHeader;
-          return {
-            output: [{ type: "text", text: outputText }],
-            structuredOutput: {
-              ...baseMeta,
-              body: decoded,
-            },
-            details,
-          };
-        }
-
-        await response.body?.cancel().catch(() => undefined);
-        const contentLength = response.headers.get("content-length");
-        const sizeInfo = contentLength ? `, ${contentLength} bytes` : "";
-        const note = `[Binary response omitted: ${mimeType}${sizeInfo}]`;
+        const summary = { type: "text" as const, text: lines.join("\n") };
         return {
-          output: [{ type: "text", text: `${statusHeader}\n\n${note}` }],
-          structuredOutput: baseMeta,
-          details,
+          output: content.bodyType === "image" ? [summary, content.body] : [summary],
+          structuredOutput: {
+            ok,
+            status,
+            statusText,
+            url,
+            redirected,
+            headers: Object.fromEntries(response.headers),
+            ...content,
+          },
+          details: {
+            status,
+            url,
+            ...(mimeType ? { contentType: mimeType } : {}),
+            bodyType: content.bodyType,
+            byteLength: bytes.byteLength,
+          },
         };
       },
     }),
-    {
-      snippet: "Fetch web pages, APIs, or images over HTTP(S)",
-    },
+    { snippet: "Fetch web pages, documents, APIs, images, or binary data over HTTP(S)" },
   );
 }

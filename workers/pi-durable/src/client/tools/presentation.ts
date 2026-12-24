@@ -1,3 +1,4 @@
+import { formatBytes } from "@/client/format-bytes.ts";
 import type { ToolCallView } from "@/client/session-state.ts";
 
 type Args = Record<string, unknown>;
@@ -16,7 +17,7 @@ interface Presentation {
   output?: (text: string) => Section[];
 }
 
-type Renderer = (args: Args) => Presentation | undefined;
+type Renderer = (args: Args, call: ToolCallView) => Presentation | undefined;
 
 function isObject(value: unknown): value is Args {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -124,24 +125,72 @@ function script(key: string, language: string): Renderer {
   };
 }
 
-const fetchRequest: Renderer = ({ url, method = "GET", headers, body, ...extra }) => {
-  if (typeof url !== "string" || typeof method !== "string") return;
+function fetchResponseBody(content: string, bodyType: unknown, mimeType?: string): Section {
+  if (bodyType === "base64") return { label: "base64", content };
+  const label = "response body";
+  if (bodyType === "markdown") return { label, content, language: "markdown" };
+  if (bodyType !== "text" || !mimeType) return { label, content };
+  if (mimeType === "application/json" || mimeType.endsWith("+json")) {
+    return textOrJson(label, content);
+  }
+  if (mimeType === "text/markdown") return { label, content, language: "markdown" };
+  if (mimeType === "text/html") return { label, content, language: "html" };
+  if (mimeType === "text/xml" || mimeType === "application/xml" || mimeType.endsWith("+xml")) {
+    return { label, content, language: "xml" };
+  }
+  return { label, content };
+}
+
+const fetchRequest: Renderer = ({ url, method = "GET", headers, body, ...extra }, { details }) => {
+  if (typeof method !== "string" || (url !== undefined && typeof url !== "string")) return;
+  const { status, contentType, bodyType, byteLength } = isObject(details) ? details : {};
+  const mimeType = typeof contentType === "string" ? contentType : undefined;
+  const meta: string[] = [];
+  if (typeof status === "number") meta.push(String(status));
+  if (mimeType) meta.push(mimeType);
+  if ((bodyType === "base64" || bodyType === "image") && typeof byteLength === "number") {
+    meta.push(formatBytes(byteLength));
+  }
   return {
-    summary: `${method} ${url}`,
+    summary: url === undefined ? undefined : `${method} ${url}`,
+    meta: meta.join(" · "),
     extra,
     inputs: () => {
       const sections: Section[] = [];
-      if (headers !== undefined) sections.push(json("请求头", headers));
+      const lines: string[] = [];
+      const fields = isObject(headers) ? Object.entries(headers) : [];
+      if (url !== undefined) {
+        let target: URL | undefined;
+        try {
+          target = new URL(url);
+        } catch {
+          // A partial or invalid URL is still visible in the summary.
+        }
+        if (target && (target.protocol === "http:" || target.protocol === "https:")) {
+          // RFC 9112 §3.2.1: HTTP/1.1 origin-form for display, not the negotiated wire protocol.
+          lines.push(`${method} ${target.pathname}${target.search} HTTP/1.1`);
+          if (!fields.some(([key]) => key.toLowerCase() === "host")) {
+            lines.push(`Host: ${target.host}`);
+          }
+        }
+      }
+      for (const [key, value] of fields) lines.push(`${key}: ${value}`);
+      if (lines.length) {
+        sections.push({ label: "request", content: lines.join("\n"), language: "http" });
+      }
       if (body !== undefined)
-        sections.push(typeof body === "string" ? textOrJson("请求体", body) : json("请求体", body));
+        sections.push(
+          typeof body === "string" ? textOrJson("request body", body) : json("request body", body),
+        );
       return sections;
     },
     output: (text) => {
       const boundary = text.indexOf("\n\n");
-      if (!text.startsWith("HTTP ") || boundary < 0) return [textOrJson("响应", text)];
+      if (!text.startsWith("HTTP ")) return [{ label: "response", content: text }];
+      if (boundary < 0) return [{ label: "response", content: text, language: "http" }];
       return [
-        { label: "响应", content: text.slice(0, boundary) },
-        textOrJson("响应体", text.slice(boundary + 2)),
+        { label: "response", content: text.slice(0, boundary), language: "http" },
+        fetchResponseBody(text.slice(boundary + 2), bodyType, mimeType),
       ];
     },
   };
@@ -208,8 +257,11 @@ const renderers = new Map<string, Renderer>([
   ["share_file", shareFile],
 ]);
 
-export function presentTool({ name, args, subject }: ToolCallView): Presentation {
-  const view = (isObject(args) ? renderers.get(name)?.(args) : undefined) ?? {
+export function presentTool(call: ToolCallView): Presentation {
+  const { name, args, subject } = call;
+  // A fetch result may be loaded without the assistant entry that supplied its arguments.
+  const input = name === "fetch" && args === undefined ? {} : args;
+  const view = (isObject(input) ? renderers.get(name)?.(input, call) : undefined) ?? {
     inputs: () => {
       if (args === undefined) return [];
       if (typeof args === "string") return [{ label: "参数预览", content: args, language: "json" }];

@@ -52,6 +52,7 @@ export default defineConfig(({ mode }) => {
         }),
         SESSIONS: bindings.durableObject({ exportName: "Session" as const, worker }),
         ENV_RELAYS: bindings.durableObject({ exportName: "EnvRelay" as const, worker }),
+        AI: bindings.ai({ dev: { remote: true } }),
         DB: bindings.d1({ name: "pi-durable", id: "bb2cb5c7-6330-49c9-bce7-06b3b0cb46c0" }),
       },
     },
