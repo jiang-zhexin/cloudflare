@@ -75,6 +75,7 @@ import { xiaomiTokenPlanCnProvider } from "@earendil-works/pi-ai/providers/xiaom
 import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiaomi-token-plan-sgp";
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
+import { env } from "cloudflare:workers";
 
 import { agyApi } from "./agy/api.ts";
 import { agyCredential, fetchAgyModels, AGY_IMAGE_API, AGY_PROVIDER_ID } from "./agy/core.ts";
@@ -88,74 +89,74 @@ import {
 } from "./device-oauth.ts";
 import { createWorkersOpenAIChatGPTOAuth, OPENAI_PROVIDER_ID } from "./openai-chatgpt-oauth.ts";
 
-function workersAgyProvider(fetchImpl?: FetchFunction): Provider {
+function workersAgyProvider(): Provider {
   return createProvider({
     id: AGY_PROVIDER_ID,
     name: "Antigravity",
-    auth: { oauth: createWorkersAgyOAuth(fetchImpl) },
+    auth: { oauth: createWorkersAgyOAuth() },
     models: [],
     fetchModels: async ({ credential, signal }) => {
       if (credential?.type !== "oauth") {
         throw new Error("Antigravity 凭证缺失，请重新授权。");
       }
-      return fetchAgyModels(agyCredential(credential), signal, fetchImpl);
+      return fetchAgyModels(agyCredential(credential), signal);
     },
     images: { [AGY_IMAGE_API]: agyImagesApi },
     api: agyApi,
   }) as Provider;
 }
 
-function workersOpenAIProvider(fetchImpl?: FetchFunction): Provider {
+function workersOpenAIProvider(): Provider {
   const base = openaiProvider();
   return {
     ...base,
     auth: {
       ...base.auth,
-      oauth: createWorkersOpenAIChatGPTOAuth(fetchImpl),
+      oauth: createWorkersOpenAIChatGPTOAuth(),
     },
   };
 }
 
-function workersGitHubCopilotProvider(fetchImpl?: FetchFunction): Provider {
+function workersGitHubCopilotProvider(): Provider {
   const base = githubCopilotProvider() as Provider;
   return {
     ...base,
     auth: {
       ...base.auth,
-      oauth: createWorkersGitHubCopilotOAuth(fetchImpl),
+      oauth: createWorkersGitHubCopilotOAuth(),
     },
   };
 }
 
-function workersKimiCodingProvider(fetchImpl?: FetchFunction): Provider {
+function workersKimiCodingProvider(): Provider {
   const base = kimiCodingProvider() as Provider;
   return {
     ...base,
     auth: {
       ...base.auth,
-      oauth: createWorkersKimiCodingOAuth(fetchImpl),
+      oauth: createWorkersKimiCodingOAuth(),
     },
   };
 }
 
-function workersXaiProvider(fetchImpl?: FetchFunction): Provider {
+function workersXaiProvider(): Provider {
   const base = xaiProvider() as Provider;
   return {
     ...base,
     auth: {
       ...base.auth,
-      oauth: createWorkersXaiOAuth(fetchImpl),
+      oauth: createWorkersXaiOAuth(),
     },
   };
 }
 
-function workersRadiusProvider(fetchImpl?: FetchFunction): Provider {
+function workersRadiusProvider(): Provider {
   const base = radiusProvider() as Provider;
   return {
     ...base,
     auth: {
       ...base.auth,
-      oauth: createWorkersRadiusOAuth(fetchImpl),
+      oauth: createWorkersRadiusOAuth(),
     },
   };
 }
@@ -240,17 +241,12 @@ export type CallbackOAuthProviderId = "openai" | "agy";
 
 interface ProviderRegistryEntry<TId extends string = string> {
   readonly id: TId;
-  readonly factory: (fetchImpl?: FetchFunction) => Provider;
+  readonly factory: () => Provider;
   readonly authTypes: readonly ProviderAuthType[];
   readonly oauthFlow?: ProviderOAuthFlow;
   readonly oauthLabel?: string;
-  /**
-   * 仅对接入了 Cloudflare 且对 CN 地区存在访问限制的提供商启用 `cleanFetch`：
-   * 在 workerd 中，浏览器事件（WebSocket / fetch / RPC）会让 DO 的 `IoContext` 继承请求来源的地域信息，
-   * 通过 DO `alarm()` 派发出站请求可剥离该地域上下文以绕过 Cloudflare 地区拦截；
-   * 未受影响的提供商直接走 `globalThis.fetch`，避免每次请求额外增加一次 alarm 调度开销。
-   */
-  readonly cleanFetch?: boolean;
+  /** Default SDK transport for providers routed through Cloudflare Gateway. */
+  readonly useGateway?: boolean;
 }
 
 const defineProvider = <const TId extends string>(
@@ -264,7 +260,7 @@ const PROVIDER_REGISTRY = [
     authTypes: ["oauth"],
     oauthFlow: "callback_url",
     oauthLabel: "Sign in with Google (Antigravity)",
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "ant-ling",
@@ -275,7 +271,7 @@ const PROVIDER_REGISTRY = [
     id: "anthropic",
     factory: () => anthropicProvider() as Provider,
     authTypes: ["api_key"],
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "baseten",
@@ -313,7 +309,7 @@ const PROVIDER_REGISTRY = [
     id: "groq",
     factory: () => groqProvider() as Provider,
     authTypes: ["api_key"],
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "huggingface",
@@ -331,7 +327,7 @@ const PROVIDER_REGISTRY = [
     id: "meta",
     factory: () => metaProvider() as Provider,
     authTypes: ["api_key"],
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "minimax",
@@ -347,7 +343,7 @@ const PROVIDER_REGISTRY = [
     id: "mistral",
     factory: () => mistralProvider() as Provider,
     authTypes: ["api_key"],
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "moonshotai",
@@ -370,7 +366,7 @@ const PROVIDER_REGISTRY = [
     authTypes: ["api_key", "oauth"],
     oauthFlow: "callback_url",
     oauthLabel: "Sign in with ChatGPT",
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "opencode",
@@ -413,7 +409,7 @@ const PROVIDER_REGISTRY = [
     authTypes: ["api_key", "oauth"],
     oauthFlow: "device_code",
     oauthLabel: "Sign in with Radius",
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "together",
@@ -424,7 +420,7 @@ const PROVIDER_REGISTRY = [
     id: "typesafe",
     factory: () => typesafeProvider() as Provider,
     authTypes: ["api_key"],
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "vercel-ai-gateway",
@@ -437,7 +433,7 @@ const PROVIDER_REGISTRY = [
     authTypes: ["api_key", "oauth"],
     oauthFlow: "device_code",
     oauthLabel: "Sign in with X",
-    cleanFetch: true,
+    useGateway: true,
   }),
   defineProvider({
     id: "xiaomi",
@@ -504,22 +500,19 @@ export function getProviderAuthTypes(providerId: string): readonly ProviderAuthT
   return PROVIDER_REGISTRY_BY_ID.get(providerId)?.authTypes ?? [];
 }
 
-export function createRegisteredProvider(
-  providerId: string,
-  fetchImpl?: FetchFunction,
-): Provider | undefined {
+export function createRegisteredProvider(providerId: string): Provider | undefined {
   const entry = PROVIDER_REGISTRY_BY_ID.get(providerId);
   if (entry === undefined) return undefined;
-  const scopedFetch = entry.cleanFetch === true ? fetchImpl : undefined;
-  const provider = entry.factory(scopedFetch);
-  return scopedFetch === undefined ? provider : withDefaultFetch(provider, scopedFetch);
+  const provider = entry.factory();
+  return entry.useGateway
+    ? withDefaultFetch(provider, (input, init) => env.GATEWAY.fetch(input, init))
+    : provider;
 }
 
 export function createProjectModels(
   credentials: CredentialStore,
   options?: {
     readonly modelsStore?: ModelsStore;
-    readonly fetchImpl?: FetchFunction;
   },
 ): MutableModels {
   const models = createModels({
@@ -527,7 +520,7 @@ export function createProjectModels(
     modelsStore: options?.modelsStore,
   });
   for (const entry of PROVIDER_REGISTRY) {
-    const provider = createRegisteredProvider(entry.id, options?.fetchImpl);
+    const provider = createRegisteredProvider(entry.id);
     if (provider !== undefined) {
       models.setProvider(provider);
     }

@@ -1,9 +1,10 @@
-import type { FetchFunction, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import type { OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import {
   assertRadiusCredentialGateway,
   DEFAULT_RADIUS_GATEWAY,
 } from "@earendil-works/pi-ai/providers/radius-config";
+import { env } from "cloudflare:workers";
 
 export const DEVICE_OAUTH_PROVIDER_IDS = [
   "github-copilot",
@@ -233,12 +234,11 @@ function parseCopilotCatalog(raw: unknown, allowPolicyFallback: boolean) {
 async function fetchCopilotModels(
   copilotToken: string,
   enterpriseDomain: string | undefined,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ) {
   const baseUrl = getCopilotBaseUrl(copilotToken, enterpriseDomain);
   const allowPolicyFallback = baseUrl === "https://api.individual.githubcopilot.com";
-  const response = await fetchImpl(`${baseUrl}/models`, {
+  const response = await fetch(`${baseUrl}/models`, {
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${copilotToken}`,
@@ -258,7 +258,6 @@ async function enableCopilotPolicyModels(
   copilotToken: string,
   modelIds: readonly string[],
   enterpriseDomain: string | undefined,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (modelIds.length === 0) return [];
@@ -266,7 +265,7 @@ async function enableCopilotPolicyModels(
   const enabled: string[] = [];
   for (const modelId of modelIds) {
     try {
-      const response = await fetchImpl(`${baseUrl}/models/${encodeURIComponent(modelId)}/policy`, {
+      const response = await fetch(`${baseUrl}/models/${encodeURIComponent(modelId)}/policy`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -290,12 +289,11 @@ async function enableCopilotPolicyModels(
 async function exchangeGitHubForCopilotToken(
   githubAccessToken: string,
   enterpriseDomain: string | undefined,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<OAuthCredential> {
   const domain = enterpriseDomain ?? "github.com";
   const urls = getCopilotUrls(domain);
-  const response = await fetchImpl(urls.copilotTokenUrl, {
+  const response = await fetch(urls.copilotTokenUrl, {
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${githubAccessToken}`,
@@ -324,12 +322,11 @@ async function exchangeGitHubForCopilotToken(
 
 async function startGitHubCopilotDevice(
   enterpriseDomain: string | undefined,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<DeviceOAuthStartResult> {
   const domain = enterpriseDomain ?? "github.com";
   const urls = getCopilotUrls(domain);
-  const response = await fetchImpl(urls.deviceCodeUrl, {
+  const response = await fetch(urls.deviceCodeUrl, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -367,7 +364,6 @@ async function pollGitHubCopilotDevice(
   deviceCode: string,
   meta: Record<string, unknown> | undefined,
   currentInterval: number,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<DeviceOAuthPollResult> {
   const enterpriseDomain =
@@ -376,7 +372,7 @@ async function pollGitHubCopilotDevice(
       : undefined;
   const domain = enterpriseDomain ?? "github.com";
   const urls = getCopilotUrls(domain);
-  const response = await fetchImpl(urls.accessTokenUrl, {
+  const response = await fetch(urls.accessTokenUrl, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -395,23 +391,16 @@ async function pollGitHubCopilotDevice(
     const baseCred = await exchangeGitHubForCopilotToken(
       body.access_token,
       enterpriseDomain,
-      fetchImpl,
       signal,
     );
     let availableModelIds: string[] | undefined;
     let availableClassifierModelIds: string[] | undefined;
     try {
-      const catalog = await fetchCopilotModels(
-        baseCred.access,
-        enterpriseDomain,
-        fetchImpl,
-        signal,
-      );
+      const catalog = await fetchCopilotModels(baseCred.access, enterpriseDomain, signal);
       const enabledIds = await enableCopilotPolicyModels(
         baseCred.access,
         catalog.policyModelIds,
         enterpriseDomain,
-        fetchImpl,
         signal,
       );
       availableModelIds = [...new Set([...catalog.availableModelIds, ...enabledIds])];
@@ -454,9 +443,7 @@ async function pollGitHubCopilotDevice(
   };
 }
 
-export function createWorkersGitHubCopilotOAuth(
-  fetchImpl: FetchFunction = globalThis.fetch,
-): OAuthAuth {
+export function createWorkersGitHubCopilotOAuth(): OAuthAuth {
   return {
     name: "GitHub Copilot",
     isSubscription: true,
@@ -472,14 +459,12 @@ export function createWorkersGitHubCopilotOAuth(
       const baseCred = await exchangeGitHubForCopilotToken(
         credential.refresh,
         enterpriseDomain,
-        fetchImpl,
         signal,
       );
       try {
         const { availableModelIds, classifierModelIds } = await fetchCopilotModels(
           baseCred.access,
           enterpriseDomain,
-          fetchImpl,
           signal,
         );
         return {
@@ -534,11 +519,8 @@ function parseKimiTokenResponse(body: Record<string, unknown>, operation: string
   };
 }
 
-async function startKimiCodingDevice(
-  fetchImpl: FetchFunction,
-  signal?: AbortSignal,
-): Promise<DeviceOAuthStartResult> {
-  const response = await fetchImpl(`${KIMI_OAUTH_HOST}/api/oauth/device_authorization`, {
+async function startKimiCodingDevice(signal?: AbortSignal): Promise<DeviceOAuthStartResult> {
+  const response = await fetch(`${KIMI_OAUTH_HOST}/api/oauth/device_authorization`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -571,10 +553,9 @@ async function startKimiCodingDevice(
 async function pollKimiCodingDevice(
   deviceCode: string,
   currentInterval: number,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<DeviceOAuthPollResult> {
-  const response = await fetchImpl(`${KIMI_OAUTH_HOST}/api/oauth/token`, {
+  const response = await fetch(`${KIMI_OAUTH_HOST}/api/oauth/token`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -612,9 +593,7 @@ async function pollKimiCodingDevice(
   };
 }
 
-export function createWorkersKimiCodingOAuth(
-  fetchImpl: FetchFunction = globalThis.fetch,
-): OAuthAuth {
+export function createWorkersKimiCodingOAuth(): OAuthAuth {
   return {
     name: "Kimi Code (subscription)",
     isSubscription: true,
@@ -623,7 +602,7 @@ export function createWorkersKimiCodingOAuth(
       throw new Error("Kimi Code OAuth login is initiated from the dashboard UI.");
     },
     async refresh(credential: OAuthCredential, signal?: AbortSignal): Promise<OAuthCredential> {
-      const response = await fetchImpl(`${KIMI_OAUTH_HOST}/api/oauth/token`, {
+      const response = await fetch(`${KIMI_OAUTH_HOST}/api/oauth/token`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -679,11 +658,8 @@ function parseXaiTokenResponse(
   };
 }
 
-async function startXaiDevice(
-  fetchImpl: FetchFunction,
-  signal?: AbortSignal,
-): Promise<DeviceOAuthStartResult> {
-  const response = await fetchImpl(XAI_DEVICE_CODE_URL, {
+async function startXaiDevice(signal?: AbortSignal): Promise<DeviceOAuthStartResult> {
+  const response = await env.GATEWAY.fetch(XAI_DEVICE_CODE_URL, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -722,10 +698,9 @@ async function startXaiDevice(
 async function pollXaiDevice(
   deviceCode: string,
   currentInterval: number,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<DeviceOAuthPollResult> {
-  const response = await fetchImpl(XAI_TOKEN_URL, {
+  const response = await env.GATEWAY.fetch(XAI_TOKEN_URL, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -763,7 +738,7 @@ async function pollXaiDevice(
   };
 }
 
-export function createWorkersXaiOAuth(fetchImpl: FetchFunction = globalThis.fetch): OAuthAuth {
+export function createWorkersXaiOAuth(): OAuthAuth {
   return {
     name: "xAI (Grok/X subscription)",
     isSubscription: true,
@@ -772,7 +747,7 @@ export function createWorkersXaiOAuth(fetchImpl: FetchFunction = globalThis.fetc
       throw new Error("xAI OAuth login is initiated from the dashboard UI.");
     },
     async refresh(credential: OAuthCredential, signal?: AbortSignal): Promise<OAuthCredential> {
-      const response = await fetchImpl(XAI_TOKEN_URL, {
+      const response = await env.GATEWAY.fetch(XAI_TOKEN_URL, {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -823,22 +798,22 @@ function parseRadiusTokenResponse(body: Record<string, unknown>): OAuthCredentia
   };
 }
 
-async function startRadiusDevice(
-  fetchImpl: FetchFunction,
-  signal?: AbortSignal,
-): Promise<DeviceOAuthStartResult> {
-  const response = await fetchImpl(new URL("/v1/oauth/device", DEFAULT_RADIUS_GATEWAY).href, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded",
+async function startRadiusDevice(signal?: AbortSignal): Promise<DeviceOAuthStartResult> {
+  const response = await env.GATEWAY.fetch(
+    new URL("/v1/oauth/device", DEFAULT_RADIUS_GATEWAY).href,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        client_id: RADIUS_CLIENT_ID,
+        scope: RADIUS_SCOPE,
+      }),
+      signal: withTimeout(signal),
     },
-    body: new URLSearchParams({
-      client_id: RADIUS_CLIENT_ID,
-      scope: RADIUS_SCOPE,
-    }),
-    signal: withTimeout(signal),
-  });
+  );
   const body = await readJsonObject(response);
   if (!response.ok) {
     const detail = oauthErrorDetail(body);
@@ -865,22 +840,24 @@ async function startRadiusDevice(
 async function pollRadiusDevice(
   deviceCode: string,
   currentInterval: number,
-  fetchImpl: FetchFunction,
   signal?: AbortSignal,
 ): Promise<DeviceOAuthPollResult> {
-  const response = await fetchImpl(new URL("/v1/oauth/token", DEFAULT_RADIUS_GATEWAY).href, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded",
+  const response = await env.GATEWAY.fetch(
+    new URL("/v1/oauth/token", DEFAULT_RADIUS_GATEWAY).href,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        client_id: RADIUS_CLIENT_ID,
+        device_code: deviceCode,
+      }),
+      signal: withTimeout(signal),
     },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-      client_id: RADIUS_CLIENT_ID,
-      device_code: deviceCode,
-    }),
-    signal: withTimeout(signal),
-  });
+  );
   const body = await readJsonObject(response);
   if (response.ok) {
     return { status: "complete", credential: parseRadiusTokenResponse(body) };
@@ -906,7 +883,7 @@ async function pollRadiusDevice(
   };
 }
 
-export function createWorkersRadiusOAuth(fetchImpl: FetchFunction = globalThis.fetch): OAuthAuth {
+export function createWorkersRadiusOAuth(): OAuthAuth {
   return {
     name: "Radius",
     loginLabel: "Sign in with Radius",
@@ -915,19 +892,22 @@ export function createWorkersRadiusOAuth(fetchImpl: FetchFunction = globalThis.f
     },
     async refresh(credential: OAuthCredential, signal?: AbortSignal): Promise<OAuthCredential> {
       assertRadiusCredentialGateway(credential, DEFAULT_RADIUS_GATEWAY);
-      const response = await fetchImpl(new URL("/v1/oauth/token", DEFAULT_RADIUS_GATEWAY).href, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/x-www-form-urlencoded",
+      const response = await env.GATEWAY.fetch(
+        new URL("/v1/oauth/token", DEFAULT_RADIUS_GATEWAY).href,
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            client_id: RADIUS_CLIENT_ID,
+            refresh_token: credential.refresh,
+          }),
+          signal: withTimeout(signal),
         },
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          client_id: RADIUS_CLIENT_ID,
-          refresh_token: credential.refresh,
-        }),
-        signal: withTimeout(signal),
-      });
+      );
       const body = await readJsonObject(response);
       if (!response.ok) {
         const detail = oauthErrorDetail(body);
@@ -952,22 +932,20 @@ export async function startDeviceOAuthFlow(
   provider: DeviceOAuthProviderId,
   options?: {
     readonly enterpriseDomain?: string;
-    readonly fetchImpl?: FetchFunction;
     readonly signal?: AbortSignal;
   },
 ): Promise<DeviceOAuthStartResult> {
-  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
   switch (provider) {
     case "github-copilot": {
       const enterpriseDomain = normalizeGitHubEnterpriseDomain(options?.enterpriseDomain);
-      return startGitHubCopilotDevice(enterpriseDomain, fetchImpl, options?.signal);
+      return startGitHubCopilotDevice(enterpriseDomain, options?.signal);
     }
     case "kimi-coding":
-      return startKimiCodingDevice(fetchImpl, options?.signal);
+      return startKimiCodingDevice(options?.signal);
     case "xai":
-      return startXaiDevice(fetchImpl, options?.signal);
+      return startXaiDevice(options?.signal);
     case "radius":
-      return startRadiusDevice(fetchImpl, options?.signal);
+      return startRadiusDevice(options?.signal);
   }
 }
 
@@ -977,11 +955,9 @@ export async function pollDeviceOAuthFlow(
     readonly deviceCode: string;
     readonly currentInterval: number;
     readonly meta?: Record<string, unknown>;
-    readonly fetchImpl?: FetchFunction;
     readonly signal?: AbortSignal;
   },
 ): Promise<DeviceOAuthPollResult> {
-  const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   try {
     switch (provider) {
       case "github-copilot":
@@ -989,30 +965,14 @@ export async function pollDeviceOAuthFlow(
           input.deviceCode,
           input.meta,
           input.currentInterval,
-          fetchImpl,
           input.signal,
         );
       case "kimi-coding":
-        return await pollKimiCodingDevice(
-          input.deviceCode,
-          input.currentInterval,
-          fetchImpl,
-          input.signal,
-        );
+        return await pollKimiCodingDevice(input.deviceCode, input.currentInterval, input.signal);
       case "xai":
-        return await pollXaiDevice(
-          input.deviceCode,
-          input.currentInterval,
-          fetchImpl,
-          input.signal,
-        );
+        return await pollXaiDevice(input.deviceCode, input.currentInterval, input.signal);
       case "radius":
-        return await pollRadiusDevice(
-          input.deviceCode,
-          input.currentInterval,
-          fetchImpl,
-          input.signal,
-        );
+        return await pollRadiusDevice(input.deviceCode, input.currentInterval, input.signal);
     }
   } catch (error) {
     // RFC 8628 §3.5 recommends exponential backoff on connection timeout.

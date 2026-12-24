@@ -1,4 +1,4 @@
-import type { FetchFunction, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import type { OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 
 import {
   agyCredential,
@@ -74,7 +74,6 @@ async function createPkcePair(): Promise<{ verifier: string; challenge: string }
 async function requestToken(
   params: Record<string, string>,
   signal: AbortSignal,
-  fetchImpl: FetchFunction = globalThis.fetch,
 ): Promise<GoogleToken> {
   const token = await agyJsonRequest<GoogleToken>(
     TOKEN_URL,
@@ -88,7 +87,6 @@ async function requestToken(
       }).toString(),
     },
     signal,
-    fetchImpl,
   );
 
   if (
@@ -163,17 +161,12 @@ export function parseAgyCallbackUrl(rawInput: string): ParsedAgyCallback {
   return { code, state };
 }
 
-async function fetchAccountEmail(
-  access: string,
-  signal: AbortSignal,
-  fetchImpl?: FetchFunction,
-): Promise<string | undefined> {
+async function fetchAccountEmail(access: string, signal: AbortSignal): Promise<string | undefined> {
   try {
     const profile = await agyJsonRequest<{ email?: unknown }>(
       USERINFO_URL,
       { headers: { Authorization: `Bearer ${access}` } },
       signal,
-      fetchImpl,
     );
     return typeof profile.email === "string" && profile.email.trim().length > 0
       ? profile.email.trim()
@@ -189,7 +182,6 @@ export async function exchangeAgyAuthorizationCode(input: {
   readonly codeVerifier: string;
   readonly redirectUri: string;
   readonly signal: AbortSignal;
-  readonly fetchImpl?: FetchFunction;
 }): Promise<AgyOAuthCredential> {
   const token = await requestToken(
     {
@@ -199,14 +191,13 @@ export async function exchangeAgyAuthorizationCode(input: {
       redirect_uri: input.redirectUri,
     },
     input.signal,
-    input.fetchImpl,
   );
   if (!token.refresh_token) {
     throw new AgyOAuthCallbackError("Google 未返回 refresh token，请重新授权并同意全部权限。");
   }
 
-  const backend = await onboardAgy(token.access_token, input.signal, input.fetchImpl);
-  const accountId = await fetchAccountEmail(token.access_token, input.signal, input.fetchImpl);
+  const backend = await onboardAgy(token.access_token, input.signal);
+  const accountId = await fetchAccountEmail(token.access_token, input.signal);
 
   return {
     type: "oauth",
@@ -222,13 +213,11 @@ export async function exchangeAgyAuthorizationCode(input: {
 export async function refreshAgyToken(
   credential: OAuthCredential,
   signal: AbortSignal,
-  fetchImpl?: FetchFunction,
 ): Promise<AgyOAuthCredential> {
   const current = agyCredential(credential);
   const token = await requestToken(
     { grant_type: "refresh_token", refresh_token: current.refresh },
     signal,
-    fetchImpl,
   );
   return {
     ...current,
@@ -242,7 +231,7 @@ export async function refreshAgyToken(
  * Pure Web-API Antigravity OAuth implementation for Cloudflare Workers.
  * The interactive loopback callback is replaced by an explicit callback-URL exchange.
  */
-export function createWorkersAgyOAuth(fetchImpl?: FetchFunction): OAuthAuth {
+export function createWorkersAgyOAuth(): OAuthAuth {
   return {
     name: "Antigravity",
     isSubscription: true,
@@ -250,9 +239,7 @@ export function createWorkersAgyOAuth(fetchImpl?: FetchFunction): OAuthAuth {
     login() {
       return Promise.reject(new Error("请在模型凭证中发起 Antigravity 授权。"));
     },
-    refresh(credential, signal) {
-      return refreshAgyToken(credential, signal, fetchImpl);
-    },
+    refresh: refreshAgyToken,
     async toAuth(credential) {
       const { access, project, endpoint } = agyCredential(credential);
       return { apiKey: access, baseUrl: endpoint, headers: { [AGY_PROJECT_HEADER]: project } };

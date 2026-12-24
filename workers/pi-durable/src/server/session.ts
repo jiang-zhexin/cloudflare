@@ -3,12 +3,7 @@ import { posix, win32 } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import { OutputBuffer } from "@earendil-works/chord/output";
-import type {
-  FetchFunction,
-  ImageContent,
-  ModelThinkingLevel,
-  TextContent,
-} from "@earendil-works/pi-ai";
+import type { ImageContent, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
@@ -477,15 +472,6 @@ function sanitizeUploadFilename(raw: string, isWindows: boolean): string | null 
   return formatUploadFilename(stem, ext);
 }
 
-interface PendingCleanFetch {
-  readonly input: Parameters<FetchFunction>[0];
-  readonly init: Parameters<FetchFunction>[1];
-  readonly signal: AbortSignal | undefined;
-  readonly resolve: (response: Promise<Response>) => void;
-  readonly reject: (reason?: unknown) => void;
-  readonly cleanup: () => void;
-}
-
 function isCompactionCutCandidate(
   contributions: ContextView["contributions"],
   index: number,
@@ -570,7 +556,6 @@ export class Session extends DurableObject<Env> {
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
-  readonly #pendingCleanFetches: PendingCleanFetch[] = [];
   #needsResume = false;
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
@@ -578,59 +563,6 @@ export class Session extends DurableObject<Env> {
   readonly #fileSearches = new Map<string, CachedFileSearch>();
   readonly #activeUserBash = new Map<ConversationId, ActiveUserBash>();
   #alarmWrites: Promise<void> = Promise.resolve();
-
-  /**
-   * Dispatch outbound AI provider / OAuth fetches from the synchronous head of `alarm()`.
-   * In workerd, any inbound browser event (WebSocket message/close, fetch, RPC) replaces
-   * the DO's active `IoContext` with that eyeball request's geo context; routing each
-   * outbound fetch through a fresh alarm tick ensures `globalThis.fetch` always executes
-   * inside a non-eyeball alarm context before any `await`.
-   */
-  readonly #cleanFetch: FetchFunction = ((
-    input: Parameters<FetchFunction>[0],
-    init?: Parameters<FetchFunction>[1],
-  ): Promise<Response> => {
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    if (signal?.aborted) {
-      return Promise.reject(
-        signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
-      );
-    }
-
-    return new Promise<Response>((resolve, reject) => {
-      const onAbort = () => {
-        const index = this.#pendingCleanFetches.indexOf(entry);
-        if (index !== -1) {
-          this.#pendingCleanFetches.splice(index, 1);
-        }
-        reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-      };
-
-      const entry: PendingCleanFetch = {
-        input,
-        init,
-        signal,
-        resolve,
-        reject,
-        cleanup: () => {
-          signal?.removeEventListener("abort", onAbort);
-        },
-      };
-
-      signal?.addEventListener("abort", onAbort, { once: true });
-      this.#pendingCleanFetches.push(entry);
-
-      const wake: Wake = this.#harness ? this.#harness.wake() : { active: false };
-      void this.#arm(wake).catch((error) => {
-        const index = this.#pendingCleanFetches.indexOf(entry);
-        if (index !== -1) {
-          this.#pendingCleanFetches.splice(index, 1);
-          entry.cleanup();
-          reject(error);
-        }
-      });
-    });
-  }) as FetchFunction;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -663,7 +595,6 @@ export class Session extends DurableObject<Env> {
     this.#modelsStore = new D1ProjectModelsStore(this.env.DB, () => this.#projectId);
     this.#models = createProjectModels(this.#credentials, {
       modelsStore: this.#modelsStore,
-      fetchImpl: this.#cleanFetch,
     });
     if (this.#projectId !== undefined) {
       await this.#restoreDynamicCatalogsFromCache();
@@ -880,7 +811,7 @@ export class Session extends DurableObject<Env> {
   }
 
   #resetDynamicProviderInMemory(providerId: string): void {
-    const fresh = createRegisteredProvider(providerId, this.#cleanFetch);
+    const fresh = createRegisteredProvider(providerId);
     if (fresh !== undefined) {
       this.#models.setProvider(fresh);
     }
@@ -1773,7 +1704,6 @@ export class Session extends DurableObject<Env> {
 
   async destroy(): Promise<void> {
     this.#needsResume = false;
-    this.#rejectPendingCleanFetches(new Error("Project session destroyed"));
     for (const socket of this.#connections()) {
       await this.#stopView(socket);
       try {
@@ -1845,17 +1775,10 @@ export class Session extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    // Synchronously dispatch queued outbound fetches BEFORE any `await` so
-    // `globalThis.fetch` always captures this alarm's clean non-eyeball IoContext.
-    const hadPendingFetches = this.#flushPendingCleanFetches();
     const wake = this.#harness.wake();
     const wakeDue = wake.at !== undefined && wake.at <= Date.now();
     const hasWork = this.#needsResume || wake.active || wakeDue;
     if (!hasWork) {
-      await this.#arm(wake);
-      return;
-    }
-    if (hadPendingFetches && !this.#needsResume && !wakeDue) {
       await this.#arm(wake);
       return;
     }
@@ -3543,41 +3466,9 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  #flushPendingCleanFetches(): boolean {
-    if (this.#pendingCleanFetches.length === 0) return false;
-    const batch = this.#pendingCleanFetches.splice(0);
-    for (const entry of batch) {
-      entry.cleanup();
-      if (entry.signal?.aborted) {
-        entry.reject(
-          entry.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
-        );
-        continue;
-      }
-      try {
-        entry.resolve(
-          entry.init === undefined
-            ? globalThis.fetch(entry.input)
-            : globalThis.fetch(entry.input, entry.init),
-        );
-      } catch (error) {
-        entry.reject(error);
-      }
-    }
-    return true;
-  }
-
-  #rejectPendingCleanFetches(error: Error): void {
-    const batch = this.#pendingCleanFetches.splice(0);
-    for (const entry of batch) {
-      entry.cleanup();
-      entry.reject(error);
-    }
-  }
-
   #arm(wake: Wake): Promise<void> {
     const write = this.#alarmWrites.then(async () => {
-      if (this.#pendingCleanFetches.length > 0 || this.#needsResume) {
+      if (this.#needsResume) {
         await this.ctx.storage.setAlarm(Date.now());
         return;
       }

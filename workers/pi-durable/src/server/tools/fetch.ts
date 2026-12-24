@@ -126,7 +126,7 @@ export function createFetchTool(exposure: BuiltinToolExposure) {
         let response: Response;
         let bytes: Uint8Array<ArrayBuffer>;
         try {
-          response = await fetch(parsedUrl, {
+          response = await env.GATEWAY.fetch(parsedUrl, {
             signal: context.abortSignal,
             method: args.method,
             headers: args.headers,

@@ -1,11 +1,11 @@
 import type {
-  FetchFunction,
   ImageModel,
   Model,
   ModelThinkingLevel,
   OAuthCredential,
   ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
+import { env } from "cloudflare:workers";
 
 const PROD_ENDPOINT = "https://cloudcode-pa.googleapis.com";
 const DAILY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
@@ -77,9 +77,8 @@ export async function agyJsonRequest<T>(
   url: string,
   init: RequestInit,
   signal: AbortSignal,
-  fetchImpl: FetchFunction = globalThis.fetch,
 ): Promise<T> {
-  const response = await fetchImpl(url, { ...init, redirect: "error", signal });
+  const response = await env.GATEWAY.fetch(url, { ...init, redirect: "error", signal });
   const body = (await response.json().catch(() => undefined)) as
     | {
         error?: string | { message?: string };
@@ -107,7 +106,6 @@ export function agyRpc<T>(
   method: string,
   body: unknown,
   signal: AbortSignal,
-  fetchImpl?: FetchFunction,
 ): Promise<T> {
   return agyJsonRequest<T>(
     `${agyEndpoint(endpoint)}/v1internal:${method}`,
@@ -121,7 +119,6 @@ export function agyRpc<T>(
       body: JSON.stringify(body),
     },
     signal,
-    fetchImpl,
   );
 }
 
@@ -147,7 +144,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export async function onboardAgy(
   access: string,
   signal: AbortSignal,
-  fetchImpl?: FetchFunction,
 ): Promise<{ project: string; endpoint: string }> {
   const loadCodeAssist = (endpoint: string) =>
     agyRpc<LoadCodeAssistResult>(
@@ -156,7 +152,6 @@ export async function onboardAgy(
       "loadCodeAssist",
       { metadata: { ideType: "ANTIGRAVITY" } },
       signal,
-      fetchImpl,
     );
 
   let result = await loadCodeAssist(PROD_ENDPOINT);
@@ -176,7 +171,6 @@ export async function onboardAgy(
       "onboardUser",
       { tierId: "free-tier", metadata: { ideType: "ANTIGRAVITY" } },
       signal,
-      fetchImpl,
     );
     const operationName = operation.name;
 
@@ -191,7 +185,6 @@ export async function onboardAgy(
           headers: { Authorization: `Bearer ${access}`, "User-Agent": AGY_USER_AGENT },
         },
         signal,
-        fetchImpl,
       );
     }
 
@@ -211,7 +204,6 @@ export async function onboardAgy(
 export async function fetchAgyModels(
   credential: AgyOAuthCredential,
   signal: AbortSignal,
-  fetchImpl?: FetchFunction,
 ): Promise<(Model<"google-generative-ai"> | ImageModel<typeof AGY_IMAGE_API>)[]> {
   const catalog = await agyRpc<AgyModelCatalog>(
     credential.access,
@@ -219,7 +211,6 @@ export async function fetchAgyModels(
     "fetchAvailableModels",
     { project: credential.project },
     signal,
-    fetchImpl,
   );
 
   const backendIds = catalog.agentModelSorts.flatMap((sort) =>
