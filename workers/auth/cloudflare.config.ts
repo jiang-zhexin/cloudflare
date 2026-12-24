@@ -4,7 +4,7 @@ import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
 export const worker = defineWorker({
   name: "auth",
-  compatibilityDate: "2026-12-01",
+  compatibilityDate: "2026-12-22",
   compatibilityFlags: ["global_fetch_strictly_public"],
   entrypoint: entrypoint,
   workersDev: false,

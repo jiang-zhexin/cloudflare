@@ -4,7 +4,7 @@ import * as entrypoint from "./src/index" with { type: "cf-worker" };
 
 export const worker = defineWorker({
   name: "unkernel-sandbox",
-  compatibilityDate: "2026-12-01",
+  compatibilityDate: "2026-12-22",
   entrypoint: entrypoint,
   workersDev: false,
   observability: {
