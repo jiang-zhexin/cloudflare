@@ -24,6 +24,10 @@ export default defineConfig({
     ...worker,
     env: {
       ASSETS: bindings.assets(),
+      GATEWAY: bindings.vpcNetwork({
+        networkId: "cf1:network",
+        dev: { remote: true },
+      }),
     },
   },
 });

@@ -1,6 +1,6 @@
 import { resolve4 } from "node:dns/promises";
 
-import { connect } from "cloudflare:sockets";
+import { env } from "cloudflare:workers";
 import type { NetBackend, NetConnection, NetConnectionEvents } from "unkernel/web";
 
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -42,7 +42,10 @@ class CloudflareTcpConnection implements NetConnection {
   ) {
     this.#events = events;
     this.#onDispose = onDispose;
-    this.#socket = connect({ hostname: addr.host, port: addr.port }, { allowHalfOpen: true });
+    this.#socket = env.GATEWAY.connect(
+      { hostname: addr.host, port: addr.port },
+      { allowHalfOpen: true },
+    );
 
     this.#connectTimer = setTimeout(() => {
       this.#fail(new Error(`TCP connect timeout to ${addr.host}:${addr.port}`));
