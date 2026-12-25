@@ -37,6 +37,8 @@ class WorkspaceHome extends HTMLElement {
   #renamingEnvHostId: string | null = null;
   #deletingEnvHostId: string | null = null;
   #enrollingTargetHostId: string | null = null;
+  #sshProbeSeq = 0;
+  #editSshProbeSeq = 0;
   #sshPendingSetup: ProbeSshEnvHostResult | null = null;
   #editingSshHostId: string | null = null;
   #editSshHostKeyPending: ProbeSshEnvHostResult | null = null;
@@ -464,35 +466,43 @@ class WorkspaceHome extends HTMLElement {
     this.#sshProbeForm?.addEventListener("submit", (event) => void this.#onSshProbe(event), {
       signal,
     });
-    this.#sshProbeForm?.addEventListener(
-      "input",
-      () => {
-        if (this.#sshPendingSetup !== null) {
-          this.#clearSshProbeResult();
-        }
-      },
-      { signal },
+    const endpointTemplate = this.querySelector<HTMLTemplateElement>(
+      "[data-ssh-endpoint-template]",
     );
+    for (const form of [this.#sshProbeForm, this.#editSshForm]) {
+      if (!form || !endpointTemplate) continue;
+      const editing = form === this.#editSshForm;
+      const fields = endpointTemplate.content.cloneNode(true) as DocumentFragment;
+      if (editing) {
+        for (const input of fields.querySelectorAll("input")) input.id = "edit-" + input.id;
+        for (const label of fields.querySelectorAll("label"))
+          label.htmlFor = "edit-" + label.htmlFor;
+      }
+      const container = form.querySelector<HTMLElement>("[data-ssh-endpoint]");
+      container?.replaceChildren(fields);
+      container?.addEventListener(
+        "input",
+        (event) => {
+          const target = event.target;
+          if (!(target instanceof HTMLInputElement)) return;
+          if (target.name === "transport") this.#syncSshTransport(form);
+          if (editing) {
+            this.#editSshProbeSeq++;
+            if (this.#editSshHostKeyPending) this.#clearEditSshProbedHostKey();
+          } else {
+            this.#sshProbeSeq++;
+            if (this.#sshPendingSetup) this.#clearSshProbeResult();
+          }
+        },
+        { signal },
+      );
+    }
     this.#sshConnectForm?.addEventListener("submit", (event) => void this.#onSshConnect(event), {
       signal,
     });
     this.#editSshForm?.addEventListener("submit", (event) => void this.#onEditSshSubmit(event), {
       signal,
     });
-    this.#editSshForm?.addEventListener(
-      "input",
-      (event) => {
-        const target = event.target;
-        if (
-          target instanceof HTMLInputElement &&
-          (target.name === "host" || target.name === "port") &&
-          this.#editSshHostKeyPending !== null
-        ) {
-          this.#clearEditSshProbedHostKey();
-        }
-      },
-      { signal },
-    );
     this.#editSshForm?.addEventListener(
       "change",
       (event) => {
@@ -510,6 +520,8 @@ class WorkspaceHome extends HTMLElement {
       (event) => {
         if ((event as ToggleEvent).newState === "closed") {
           this.#editSshKeyRequestSeq += 1;
+          this.#editSshProbeSeq++;
+          this.#editSshForm?.reset();
           this.#clearEditSshProbeFeedback();
           this.#editingSshHostId = null;
           this.#editSshHostKeyPending = null;
@@ -2515,7 +2527,9 @@ class WorkspaceHome extends HTMLElement {
   }
 
   #resetSshEnrollState() {
+    this.#sshProbeSeq++;
     this.#sshProbeForm?.reset();
+    if (this.#sshProbeForm) this.#syncSshTransport(this.#sshProbeForm);
     this.#sshConnectForm?.reset();
     this.#clearSshProbeResult();
     if (this.#sshProbeForm) this.#sshProbeForm.hidden = false;
@@ -2606,6 +2620,36 @@ class WorkspaceHome extends HTMLElement {
     if (keyInput) keyInput.required = mode === "imported";
   }
 
+  #syncSshTransport(form: HTMLFormElement) {
+    const tunnel =
+      form.querySelector<HTMLInputElement>('[name="transport"]:checked')?.value ===
+      "cloudflare-tunnel";
+    const port = form.querySelector<HTMLInputElement>('[name="port"]')!;
+    port.disabled = tunnel;
+    form.querySelector<HTMLElement>("[data-ssh-port]")!.hidden = tunnel;
+    form.querySelector<HTMLElement>("[data-ssh-host-label]")!.textContent = tunnel
+      ? "Tunnel域名"
+      : "主机地址";
+    form.querySelector<HTMLInputElement>('[name="host"]')!.placeholder = tunnel
+      ? "ssh.example.com"
+      : "example.com 或 IP";
+    const access = form.querySelector<HTMLFieldSetElement>("[data-ssh-access]")!;
+    access.hidden = !tunnel;
+    access.disabled = !tunnel;
+  }
+
+  #readSshEndpoint(data: FormData) {
+    const transport = data.get("transport") === "cloudflare-tunnel" ? "cloudflare-tunnel" : "tcp";
+    return {
+      transport,
+      host: String(data.get("host") ?? "").trim(),
+      port: transport === "tcp" ? this.#parsePortInput(String(data.get("port") ?? "")) : 22,
+      username: String(data.get("username") ?? "").trim(),
+      accessClientId: String(data.get("accessClientId") ?? "").trim(),
+      accessClientSecret: String(data.get("accessClientSecret") ?? "").trim(),
+    } as const;
+  }
+
   #parsePortInput(raw: string): number | null {
     const trimmed = raw.trim();
     if (!/^\d+$/.test(trimmed)) return null;
@@ -2619,10 +2663,8 @@ class WorkspaceHome extends HTMLElement {
     const form = this.#sshProbeForm;
     if (!form) return;
 
-    const formData = new FormData(form);
-    const host = String(formData.get("host") ?? "").trim();
-    const port = this.#parsePortInput(String(formData.get("port") ?? "22"));
-    const username = String(formData.get("username") ?? "").trim();
+    const endpoint = this.#readSshEndpoint(new FormData(form));
+    const { host, port, username } = endpoint;
     if (!host || !username) return;
 
     if (port === null) {
@@ -2645,8 +2687,10 @@ class WorkspaceHome extends HTMLElement {
       this.#sshProbeError.textContent = "";
     }
 
+    const seq = ++this.#sshProbeSeq;
     try {
-      const result = await apiClient.probeSshEnvHost({ host, port, username });
+      const result = await apiClient.probeSshEnvHost({ ...endpoint, port });
+      if (seq !== this.#sshProbeSeq) return;
       this.#sshPendingSetup = result;
 
       // Reset step 2 name default for the newly probed target.
@@ -2669,11 +2713,11 @@ class WorkspaceHome extends HTMLElement {
         trustBtn.focus();
       }
     } catch (error) {
-      if (error instanceof UnauthorizedError) return;
+      if (seq !== this.#sshProbeSeq || error instanceof UnauthorizedError) return;
       this.#clearSshProbeResult();
       if (this.#sshProbeError) {
         this.#sshProbeError.textContent =
-          error instanceof ApiError ? error.message : "探测 SSH 主机指纹失败，请检查地址和端口。";
+          error instanceof ApiError ? error.message : "探测 SSH 主机指纹失败，请检查连接配置。";
         this.#sshProbeError.hidden = false;
       }
     } finally {
@@ -2746,13 +2790,18 @@ class WorkspaceHome extends HTMLElement {
     form.reset();
 
     const nameInput = form.querySelector<HTMLInputElement>("#edit-ssh-name");
-    const hostInput = form.querySelector<HTMLInputElement>("#edit-ssh-host");
-    const portInput = form.querySelector<HTMLInputElement>("#edit-ssh-port");
-    const userInput = form.querySelector<HTMLInputElement>("#edit-ssh-username");
     if (nameInput) nameInput.value = host.name;
-    if (hostInput) hostInput.value = host.ssh.host;
-    if (portInput) portInput.value = String(host.ssh.port);
-    if (userInput) userInput.value = host.ssh.username;
+    const ssh = host.ssh;
+    form.querySelector<HTMLInputElement>(`[name="transport"][value="${ssh.transport}"]`)!.checked =
+      true;
+    form.querySelector<HTMLInputElement>('[name="host"]')!.value = ssh.host;
+    form.querySelector<HTMLInputElement>('[name="port"]')!.value = String(ssh.port);
+    form.querySelector<HTMLInputElement>('[name="username"]')!.value = ssh.username;
+    form.querySelector<HTMLInputElement>('[name="accessClientId"]')!.value =
+      ssh.accessClientId ?? "";
+    form.querySelector<HTMLInputElement>('[name="accessClientSecret"]')!.placeholder =
+      ssh.accessClientId ? "留空保留，清空两项移除" : "";
+    this.#syncSshTransport(form);
 
     const algoEl = form.querySelector<HTMLElement>("[data-edit-ssh-current-algo]");
     const fpEl = form.querySelector<HTMLElement>("[data-edit-ssh-current-fingerprint]");
@@ -2835,13 +2884,11 @@ class WorkspaceHome extends HTMLElement {
     const current = this.#envHosts.find((item) => item.id === hostId);
     if (!form || !hostId || !current || !current.ssh) return;
 
-    const formData = new FormData(form);
-    const host = String(formData.get("host") ?? "").trim();
-    const port = this.#parsePortInput(String(formData.get("port") ?? ""));
-    const username = String(formData.get("username") ?? "").trim();
+    const endpoint = this.#readSshEndpoint(new FormData(form));
+    const { host, port, username } = endpoint;
     if (!host || !username || port === null) {
       if (this.#editSshError) {
-        this.#editSshError.textContent = "请先填写有效的主机地址、端口（1-65535）和用户名。";
+        this.#editSshError.textContent = "请先填写有效的连接地址、用户名和直连端口（如适用）。";
         this.#editSshError.hidden = false;
       }
       return;
@@ -2856,13 +2903,14 @@ class WorkspaceHome extends HTMLElement {
     }
 
     let showUnchangedFeedback = false;
+    const seq = ++this.#editSshProbeSeq;
     try {
       const result = await apiClient.probeSshEnvHost({
-        host,
+        ...endpoint,
         port,
-        username,
         targetHostId: hostId,
       });
+      if (seq !== this.#editSshProbeSeq) return;
       this.#editSshHostKeyPending = result;
 
       const probedBox = form.querySelector<HTMLElement>("[data-edit-ssh-probed-box]");
@@ -2884,11 +2932,11 @@ class WorkspaceHome extends HTMLElement {
         if (probedBox) probedBox.hidden = false;
       }
     } catch (error) {
-      if (error instanceof UnauthorizedError) return;
+      if (seq !== this.#editSshProbeSeq || error instanceof UnauthorizedError) return;
       this.#clearEditSshProbedHostKey();
       if (this.#editSshError) {
         this.#editSshError.textContent =
-          error instanceof ApiError ? error.message : "重新探测失败，请检查主机地址和端口。";
+          error instanceof ApiError ? error.message : "重新探测失败，请检查连接配置。";
         this.#editSshError.hidden = false;
       }
     } finally {
@@ -2958,9 +3006,8 @@ class WorkspaceHome extends HTMLElement {
 
     const formData = new FormData(form);
     const name = String(formData.get("name") ?? "").trim();
-    const host = String(formData.get("host") ?? "").trim();
-    const port = this.#parsePortInput(String(formData.get("port") ?? ""));
-    const username = String(formData.get("username") ?? "").trim();
+    const endpoint = this.#readSshEndpoint(formData);
+    const { host, port, username, transport } = endpoint;
     const rawKeyAction = String(formData.get("editSshKeyAction") ?? "keep");
     const keyAction: "keep" | "rotate_managed" | "import" =
       rawKeyAction === "rotate_managed" || rawKeyAction === "import" ? rawKeyAction : "keep";
@@ -2968,23 +3015,28 @@ class WorkspaceHome extends HTMLElement {
 
     if (!name || !host || !username || port === null) {
       if (this.#editSshError) {
-        this.#editSshError.textContent = "请填写完整的名称、主机地址、端口（1-65535）和用户名。";
+        this.#editSshError.textContent = "请填写有效的名称、连接地址、用户名和直连端口（如适用）。";
         this.#editSshError.hidden = false;
       }
       return;
     }
 
-    const endpointChanged = host !== current.ssh.host || port !== current.ssh.port;
+    const endpointChanged =
+      transport !== current.ssh.transport || host !== current.ssh.host || port !== current.ssh.port;
     const hostKeySetup = this.#editSshHostKeyPending;
     const keySetup = this.#editSshKeyPending;
     const trustCheckbox = form.querySelector<HTMLInputElement>("#edit-ssh-trust-host-key");
 
     if (
       endpointChanged &&
-      (!hostKeySetup || hostKeySetup.host !== host || hostKeySetup.port !== port)
+      (!hostKeySetup ||
+        hostKeySetup.transport !== transport ||
+        hostKeySetup.host !== host ||
+        hostKeySetup.port !== port)
     ) {
       if (this.#editSshError) {
-        this.#editSshError.textContent = "修改主机地址或端口后，请先点击「重新探测」获取主机指纹。";
+        this.#editSshError.textContent =
+          "修改网络连接、地址或端口后，请先点击「重新探测」获取主机指纹。";
         this.#editSshError.hidden = false;
       }
       return;
@@ -3009,6 +3061,8 @@ class WorkspaceHome extends HTMLElement {
 
     const needsConnectionTest =
       endpointChanged ||
+      endpoint.accessClientId !== (current.ssh.accessClientId ?? "") ||
+      endpoint.accessClientSecret !== "" ||
       username !== current.ssh.username ||
       hostKeySetup !== null ||
       keyAction !== "keep";
@@ -3026,9 +3080,8 @@ class WorkspaceHome extends HTMLElement {
     try {
       const { host: updated } = await apiClient.updateSshEnvHost(hostId, {
         name,
-        host,
+        ...endpoint,
         port,
-        username,
         keyAction,
         ...(hostKeySetup
           ? {

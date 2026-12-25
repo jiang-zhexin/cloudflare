@@ -9,6 +9,8 @@ select
   h."last_connected_at",
   h."created_at",
   h."updated_at",
+  s."transport",
+  s."access_client_id",
   s."ssh_host",
   s."ssh_port",
   s."ssh_username",

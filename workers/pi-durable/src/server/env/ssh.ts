@@ -11,9 +11,11 @@ import {
   connect,
   fingerprintOf,
   openSocket,
+  openTunnel,
   parsePrivateKey,
   readHostKey,
   type SshClient,
+  type TunnelOptions,
 } from "@workeryard/undershell/workers";
 
 const HEX = "0123456789abcdef";
@@ -76,9 +78,13 @@ export interface DetectedSshPlatform extends RemotePlatform {
   readonly hostname: string | null;
 }
 
-export interface SshConnectionConfig {
+interface SshConnectOptions {
   readonly host: string;
   readonly port: number;
+  readonly tunnel?: TunnelOptions;
+}
+
+export interface SshConnectionConfig extends SshConnectOptions {
   readonly username: string;
   readonly hostKeyFingerprint: string;
 }
@@ -231,6 +237,9 @@ export function formatSshError(error: unknown): string {
   if (/host key.*not the .* expected/i.test(message)) {
     return `远端主机指纹不匹配：${message}。如果服务器已重装或更换了主机密钥，请手动重新探测并更新主机指纹。`;
   }
+  if (message.includes("Cloudflare Access wants")) {
+    return "Cloudflare Access 拒绝连接，请检查 Client ID、Client Secret 和 Service Auth 策略。";
+  }
   if (/Cloudflare's own IP ranges|behind Cloudflare/i.test(message)) {
     return `无法直接连接该地址：Cloudflare Worker 不能向 Cloudflare 代理的 IP 段发起 TCP 连接（${message}）。`;
   }
@@ -240,8 +249,16 @@ export function formatSshError(error: unknown): string {
   return message || "SSH 连接失败。";
 }
 
-export async function probeSshHostKey(host: string, port: number): Promise<ProbedSshHostKey> {
-  const socket = await openSocket(host, port, PROBE_TIMEOUT_MS);
+export async function probeSshHostKey({
+  host,
+  port,
+  tunnel,
+}: SshConnectOptions): Promise<ProbedSshHostKey> {
+  const socket = await (
+    tunnel ? openTunnel(tunnel) : openSocket(host, port, PROBE_TIMEOUT_MS)
+  ).catch((error: unknown) => {
+    throw new Error(formatSshError(error), { cause: error });
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const { hostKey: key } = await Promise.race([
@@ -688,11 +705,8 @@ export async function testSshConnection(
   try {
     signal?.throwIfAborted();
     client = await connect({
-      host: config.host,
-      port: config.port,
-      username: config.username,
+      ...config,
       auth: { kind: "privateKey", privateKey },
-      hostKeyFingerprint: config.hostKeyFingerprint,
       timeoutMs: CONNECT_TIMEOUT_MS,
     });
     return await detectSshPlatform(client, config.host, signal);
@@ -733,11 +747,8 @@ export async function openSshPiEnvTransport(
   let session;
   try {
     client = await connect({
-      host: config.host,
-      port: config.port,
-      username: config.username,
+      ...config,
       auth: { kind: "privateKey", privateKey },
-      hostKeyFingerprint: config.hostKeyFingerprint,
       timeoutMs: CONNECT_TIMEOUT_MS,
       keepalive: {
         intervalMs: KEEPALIVE_INTERVAL_MS,

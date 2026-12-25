@@ -31,6 +31,7 @@ import {
   INTERNAL_ENV_CHANNEL_ID_HEADER,
   INTERNAL_ENV_HOST_ID_HEADER,
 } from "./relay.ts";
+import { sshConnectOptions } from "./ssh-endpoint.ts";
 import {
   openSshPiEnvTransport,
   remotePlatformToHostOsArch,
@@ -587,8 +588,7 @@ export class ProjectEnvManager {
 
     const transport = await openSshPiEnvTransport({
       config: {
-        host: row.ssh_host,
-        port: row.ssh_port,
+        ...sshConnectOptions(row),
         username: row.ssh_username,
         hostKeyFingerprint: row.host_key_fingerprint,
       },

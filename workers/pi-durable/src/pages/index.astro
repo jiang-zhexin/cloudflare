@@ -884,6 +884,92 @@ export const prerender = true;
           </div>
         </div>
 
+        <template data-ssh-endpoint-template>
+          <fieldset class="auth-mode-fieldset">
+            <legend>网络连接</legend>
+            <div class="auth-mode-options">
+              <span class="auth-mode-option">
+                <input id="ssh-tcp" type="radio" name="transport" value="tcp" checked />
+                <label for="ssh-tcp">标准</label>
+              </span>
+              <span class="auth-mode-option">
+                <input id="ssh-tunnel" type="radio" name="transport" value="cloudflare-tunnel" />
+                <label for="ssh-tunnel">Cloudflare Tunnel</label>
+              </span>
+            </div>
+          </fieldset>
+          <div class="ssh-target-grid">
+            <div class="field">
+              <label for="ssh-host-input" data-ssh-host-label>
+                主机地址
+              </label>
+              <input
+                id="ssh-host-input"
+                name="host"
+                type="text"
+                required
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="next"
+                placeholder="example.com 或 IP"
+              />
+            </div>
+            <div class="field" data-ssh-port>
+              <label for="ssh-port-input">端口</label>
+              <input
+                id="ssh-port-input"
+                name="port"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]+"
+                value="22"
+                required
+                enterkeyhint="next"
+              />
+            </div>
+            <div class="field">
+              <label for="ssh-username-input">用户名</label>
+              <input
+                id="ssh-username-input"
+                name="username"
+                type="text"
+                required
+                autocomplete="username"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="done"
+                placeholder="root"
+              />
+            </div>
+          </div>
+          <fieldset class="auth-mode-fieldset" data-ssh-access hidden disabled>
+            <legend>Cloudflare Access（可选）</legend>
+            <div class="field">
+              <label for="ssh-client-id">Client ID</label>
+              <input
+                id="ssh-client-id"
+                name="accessClientId"
+                type="text"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                placeholder="xxxxxxxx.access"
+              />
+            </div>
+            <div class="field">
+              <label for="ssh-client-secret">Client Secret</label>
+              <input
+                id="ssh-client-secret"
+                name="accessClientSecret"
+                type="password"
+                autocomplete="new-password"
+              />
+            </div>
+          </fieldset>
+        </template>
+
         <dialog
           id="enroll-env-host-dialog"
           class="env-host-dialog"
@@ -906,7 +992,7 @@ export const prerender = true;
                     value="ssh"
                     checked
                   />
-                  <label for="env-connect-mode-ssh">SSH远程登录</label>
+                  <label for="env-connect-mode-ssh">SSH远程连接</label>
                 </span>
                 <span class="auth-mode-option">
                   <input
@@ -915,7 +1001,7 @@ export const prerender = true;
                     name="envConnectMode"
                     value="agent"
                   />
-                  <label for="env-connect-mode-agent">pi-env agent</label>
+                  <label for="env-connect-mode-agent">中继连接</label>
                 </span>
               </div>
             </fieldset>
@@ -986,52 +1072,9 @@ export const prerender = true;
             <div class="dialog-form" data-enroll-ssh-panel>
               <form class="dialog-form" data-ssh-probe-form>
                 <p class="field-hint env-enroll-hint">
-                  通过SSH直接连接目标机器，首次连接会探测主机指纹并按需部署pi-env。
+                  通过SSH连接目标机器，首次连接会探测主机指纹并按需部署pi-env。
                 </p>
-                <div class="ssh-target-grid">
-                  <div class="field">
-                    <label for="ssh-host-input">主机地址</label>
-                    <input
-                      id="ssh-host-input"
-                      name="host"
-                      type="text"
-                      required
-                      autocorrect="off"
-                      autocapitalize="none"
-                      spellcheck="false"
-                      enterkeyhint="next"
-                      placeholder="example.com 或 IP"
-                    />
-                  </div>
-                  <div class="field">
-                    <label for="ssh-port-input">端口</label>
-                    <input
-                      id="ssh-port-input"
-                      name="port"
-                      type="text"
-                      inputmode="numeric"
-                      pattern="[0-9]+"
-                      value="22"
-                      required
-                      enterkeyhint="next"
-                    />
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="ssh-username-input">用户名</label>
-                  <input
-                    id="ssh-username-input"
-                    name="username"
-                    type="text"
-                    required
-                    autocomplete="username"
-                    autocorrect="off"
-                    autocapitalize="none"
-                    spellcheck="false"
-                    enterkeyhint="done"
-                    placeholder="root"
-                  />
-                </div>
+                <div class="dialog-form" data-ssh-endpoint></div>
                 <div class="field" data-ssh-probe-result hidden>
                   <span class="field-label">主机密钥指纹</span>
                   <div class="md-prose env-cmd-prose">
@@ -1242,43 +1285,7 @@ export const prerender = true;
               <label for="edit-ssh-name">机器名称</label>
               <input id="edit-ssh-name" name="name" type="text" required />
             </div>
-            <div class="ssh-target-grid">
-              <div class="field">
-                <label for="edit-ssh-host">主机地址</label>
-                <input
-                  id="edit-ssh-host"
-                  name="host"
-                  type="text"
-                  required
-                  autocorrect="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                />
-              </div>
-              <div class="field">
-                <label for="edit-ssh-port">端口</label>
-                <input
-                  id="edit-ssh-port"
-                  name="port"
-                  type="text"
-                  inputmode="numeric"
-                  pattern="[0-9]+"
-                  required
-                />
-              </div>
-            </div>
-            <div class="field">
-              <label for="edit-ssh-username">用户名</label>
-              <input
-                id="edit-ssh-username"
-                name="username"
-                type="text"
-                required
-                autocorrect="off"
-                autocapitalize="none"
-                spellcheck="false"
-              />
-            </div>
+            <div class="dialog-form" data-ssh-endpoint></div>
 
             <div class="field">
               <span class="field-label">主机指纹</span>
@@ -2571,7 +2578,19 @@ export const prerender = true;
   .ssh-target-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 5.5rem;
+    gap: 0.75rem 0.65rem;
+  }
+  [data-ssh-port]:not([hidden]) + .field {
+    grid-column: 1 / -1;
+  }
+  .ssh-target-grid:has([data-ssh-port][hidden]),
+  [data-ssh-access] {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
     gap: 0.65rem;
+    min-inline-size: 0;
+  }
+  [data-ssh-endpoint] .field {
+    min-inline-size: 0;
   }
   .ssh-checkbox-row {
     display: flex;

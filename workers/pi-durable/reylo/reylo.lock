@@ -1,6 +1,6 @@
 # On a conflict, keep main's and run reylo migrate dev
 version: 1
-schema: d66e1b27
+schema: c6afd8b9
 migrations:
   - name: 20261130060617_init.sql
     checksum: 1788cce4
@@ -24,3 +24,5 @@ migrations:
     checksum: c2d4ed1b
   - name: 20261225030044_env_ssh_hosts.sql
     checksum: 59200f50
+  - name: 20261225063528_ssh_cloudflare_tunnel.sql
+    checksum: 2c29a8c2

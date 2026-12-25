@@ -1,5 +1,8 @@
 insert into "user_env_ssh_host" (
   "host_id",
+  "transport",
+  "access_client_id",
+  "access_client_secret",
   "ssh_host",
   "ssh_port",
   "ssh_username",
@@ -15,6 +18,9 @@ insert into "user_env_ssh_host" (
 )
 values (
   :host_id,
+  :transport,
+  :access_client_id,
+  :access_client_secret,
   :ssh_host,
   :ssh_port,
   :ssh_username,

@@ -1,5 +1,8 @@
 update "user_env_ssh_host"
 set
+  "transport" = :transport,
+  "access_client_id" = :access_client_id,
+  "access_client_secret" = :access_client_secret,
   "ssh_host" = :ssh_host,
   "ssh_port" = :ssh_port,
   "ssh_username" = :ssh_username,

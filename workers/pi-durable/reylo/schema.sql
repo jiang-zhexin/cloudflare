@@ -140,7 +140,10 @@ create table "user_env_ssh_host" (
   "public_key" text not null,
   "public_key_fingerprint" text not null,
   "private_key" text not null,
-  "updated_at" integer not null
+  "updated_at" integer not null,
+  "transport" text not null default 'tcp' check ("transport" in ('tcp', 'cloudflare-tunnel')),
+  "access_client_id" text,
+  "access_client_secret" text
 );
 
 create table "ssh_setup_pending" (
@@ -158,7 +161,10 @@ create table "ssh_setup_pending" (
   "public_key_fingerprint" text not null,
   "private_key" text not null,
   "expires_at" integer not null,
-  "created_at" integer not null
+  "created_at" integer not null,
+  "transport" text not null default 'tcp' check ("transport" in ('tcp', 'cloudflare-tunnel')),
+  "access_client_id" text,
+  "access_client_secret" text
 );
 
 create table "env_enrollment_code" (

@@ -87,6 +87,7 @@ import {
   INTERNAL_ENV_HOST_ID_HEADER,
   type EnvHostLiveStatus,
 } from "./env/relay.ts";
+import { resolveSshEndpoint, sshConnectOptions, sshEndpointInfo } from "./env/ssh-endpoint.ts";
 import {
   generateManagedEd25519Key,
   normalizeHostKeyFingerprint,
@@ -262,7 +263,11 @@ const sshFieldSchema = v.pipe(
 // TCP port range per RFC 793.
 const sshPortSchema = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(65535));
 
+const sshTransportSchema = v.picklist(["tcp", "cloudflare-tunnel"]);
 const probeSshEnvHostBody = v.object({
+  transport: v.optional(sshTransportSchema, "tcp"),
+  accessClientId: optionalText,
+  accessClientSecret: optionalText,
   host: sshFieldSchema,
   port: v.optional(sshPortSchema, 22),
   username: sshFieldSchema,
@@ -279,6 +284,9 @@ const createSshEnvHostBody = v.object({
 
 const updateSshEnvHostBody = v.object({
   name: v.optional(requiredText),
+  transport: v.optional(sshTransportSchema),
+  accessClientId: optionalText,
+  accessClientSecret: optionalText,
   host: v.optional(sshFieldSchema),
   port: v.optional(sshPortSchema),
   username: v.optional(sshFieldSchema),
@@ -1974,6 +1982,7 @@ const api = baseApp
           row.ssh_port !== null &&
           row.ssh_username !== null
             ? {
+                ...sshEndpointInfo(row),
                 host: row.ssh_host,
                 port: row.ssh_port,
                 username: row.ssh_username,
@@ -1992,24 +2001,26 @@ const api = baseApp
   })
   .post("/env-hosts/ssh/probe", sValidator("json", probeSshEnvHostBody), async (c) => {
     const { user } = c.get("auth");
-    const { host, port, username, targetHostId } = c.req.valid("json");
+    const body = c.req.valid("json");
+    const { username, targetHostId } = body;
     const now = Date.now();
     await deleteExpiredSshSetupPending.run(c.env.DB, { now });
 
-    let resolvedTargetHostId: string | null = null;
-    if (targetHostId !== undefined) {
-      const existing = await getUserEnvHost.run(c.env.DB, { id: targetHostId, user_id: user.id });
-      if (existing === null || existing.kind !== "ssh") {
-        return c.json({ error: "SSH 执行机器不存在。" }, 404);
-      }
-      resolvedTargetHostId = existing.id;
+    const existing =
+      targetHostId === undefined
+        ? null
+        : await getEnvSshHostForConnect.run(c.env.DB, { id: targetHostId });
+    if (targetHostId !== undefined && existing?.user_id !== user.id) {
+      return c.json({ error: "SSH 执行机器不存在。" }, 404);
     }
 
+    let endpoint;
     let hostKey;
     let managedKey;
     try {
+      endpoint = resolveSshEndpoint(body, existing);
       [hostKey, managedKey] = await Promise.all([
-        probeSshHostKey(host, port),
+        probeSshHostKey(sshConnectOptions(endpoint)),
         generateManagedEd25519Key(),
       ]);
     } catch (error) {
@@ -2024,9 +2035,8 @@ const api = baseApp
     await createSshSetupPending.run(c.env.DB, {
       id: setupId,
       user_id: user.id,
-      target_host_id: resolvedTargetHostId,
-      ssh_host: host,
-      ssh_port: port,
+      target_host_id: existing?.id ?? null,
+      ...endpoint,
       ssh_username: username,
       host_key_algorithm: hostKey.algorithm,
       host_key_fingerprint: hostKey.fingerprint,
@@ -2042,8 +2052,9 @@ const api = baseApp
     return c.json(
       {
         setupId,
-        host,
-        port,
+        ...sshEndpointInfo(endpoint),
+        host: endpoint.ssh_host,
+        port: endpoint.ssh_port,
         username,
         hostKey,
         managedKey: {
@@ -2100,8 +2111,7 @@ const api = baseApp
     try {
       detected = await testSshConnection(
         {
-          host: pending.ssh_host,
-          port: pending.ssh_port,
+          ...sshConnectOptions(pending),
           username: pending.ssh_username,
           hostKeyFingerprint: pending.host_key_fingerprint,
         },
@@ -2128,6 +2138,9 @@ const api = baseApp
       }),
       createUserEnvSshConfig.bindParams({
         host_id: hostId,
+        transport: pending.transport,
+        access_client_id: pending.access_client_id,
+        access_client_secret: pending.access_client_secret,
         ssh_host: pending.ssh_host,
         ssh_port: pending.ssh_port,
         ssh_username: pending.ssh_username,
@@ -2160,6 +2173,7 @@ const api = baseApp
           createdAt: savedAt,
           updatedAt: savedAt,
           ssh: {
+            ...sshEndpointInfo(pending),
             host: pending.ssh_host,
             port: pending.ssh_port,
             username: pending.ssh_username,
@@ -2193,6 +2207,7 @@ const api = baseApp
       id: keySetupId,
       user_id: user.id,
       target_host_id: hostId,
+      transport: existing.transport,
       ssh_host: existing.ssh_host,
       ssh_port: existing.ssh_port,
       ssh_username: existing.ssh_username,
@@ -2233,10 +2248,26 @@ const api = baseApp
     }
 
     const nextName = body.name ?? existing.name;
-    const nextHost = body.host ?? existing.ssh_host;
-    const nextPort = body.port ?? existing.ssh_port;
     const nextUsername = body.username ?? existing.ssh_username;
-    const endpointChanged = nextHost !== existing.ssh_host || nextPort !== existing.ssh_port;
+    let endpoint;
+    try {
+      endpoint = resolveSshEndpoint(
+        {
+          host: body.host ?? existing.ssh_host,
+          port: body.port ?? existing.ssh_port,
+          transport: body.transport ?? existing.transport,
+          accessClientId: body.accessClientId ?? existing.access_client_id ?? undefined,
+          accessClientSecret: body.accessClientSecret,
+        },
+        existing,
+      );
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "SSH 连接配置无效。" }, 400);
+    }
+    const endpointChanged =
+      endpoint.transport !== existing.transport ||
+      endpoint.ssh_host !== existing.ssh_host ||
+      endpoint.ssh_port !== existing.ssh_port;
 
     let hostKeyPending = null;
     if (body.hostKeySetupId !== undefined) {
@@ -2260,14 +2291,13 @@ const api = baseApp
       }
     }
 
-    if (endpointChanged) {
-      if (
-        hostKeyPending === null ||
-        hostKeyPending.ssh_host !== nextHost ||
-        hostKeyPending.ssh_port !== nextPort
-      ) {
-        return c.json({ error: "修改主机地址或端口后，请先重新探测并确认主机指纹。" }, 400);
-      }
+    if (
+      (endpointChanged || hostKeyPending !== null) &&
+      (hostKeyPending?.transport !== endpoint.transport ||
+        hostKeyPending.ssh_host !== endpoint.ssh_host ||
+        hostKeyPending.ssh_port !== endpoint.ssh_port)
+    ) {
+      return c.json({ error: "修改网络连接、地址或端口后，请先重新探测并确认主机指纹。" }, 400);
     }
 
     const nextHostKeyAlgorithm = hostKeyPending
@@ -2326,6 +2356,8 @@ const api = baseApp
 
     const connectionConfigChanged =
       endpointChanged ||
+      endpoint.access_client_id !== existing.access_client_id ||
+      endpoint.access_client_secret !== existing.access_client_secret ||
       nextUsername !== existing.ssh_username ||
       hostKeyPending !== null ||
       body.keyAction !== "keep";
@@ -2340,8 +2372,7 @@ const api = baseApp
       try {
         detected = await testSshConnection(
           {
-            host: nextHost,
-            port: nextPort,
+            ...sshConnectOptions(endpoint),
             username: nextUsername,
             hostKeyFingerprint: nextHostKeyFingerprint,
           },
@@ -2380,8 +2411,7 @@ const api = baseApp
       }),
       updateUserEnvSshConfig.bindParams({
         host_id: hostId,
-        ssh_host: nextHost,
-        ssh_port: nextPort,
+        ...endpoint,
         ssh_username: nextUsername,
         host_key_algorithm: nextHostKeyAlgorithm,
         host_key_fingerprint: nextHostKeyFingerprint,
@@ -2419,8 +2449,9 @@ const api = baseApp
           lastConnectedAt: nextLastConnectedAt,
           updatedAt: savedAt,
           ssh: {
-            host: nextHost,
-            port: nextPort,
+            ...sshEndpointInfo(endpoint),
+            host: endpoint.ssh_host,
+            port: endpoint.ssh_port,
             username: nextUsername,
             hostKeyAlgorithm: nextHostKeyAlgorithm,
             hostKeyFingerprint: nextHostKeyFingerprint,
