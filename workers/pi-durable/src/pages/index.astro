@@ -886,6 +886,7 @@ export const prerender = true;
 
         <dialog
           id="enroll-env-host-dialog"
+          class="env-host-dialog"
           popover="auto"
           data-enroll-env-dialog
           aria-labelledby="enroll-env-title"
@@ -894,67 +895,567 @@ export const prerender = true;
             连接执行机器
           </h1>
           <div class="dialog-form">
-            <p class="field-hint env-enroll-hint">
-              在目标机器上运行以下命令完成配对并启动后台服务：
-            </p>
-            <div class="md-prose env-cmd-prose">
-              <div class="md-code-block" data-lang="bash">
-                <div class="md-code-head">
-                  <span class="md-code-lang">bash</span>
-                  <button
-                    type="button"
-                    class="md-copy-btn"
-                    data-action="copy-enroll-env-cmd"
-                    data-enroll-env-copy
-                    aria-label="复制 bash 代码"
-                    disabled
-                  >
-                    复制
-                  </button>
+            <fieldset class="auth-mode-fieldset" data-enroll-mode-fieldset>
+              <legend>连接方式</legend>
+              <div class="auth-mode-options">
+                <span class="auth-mode-option">
+                  <input
+                    id="env-connect-mode-ssh"
+                    type="radio"
+                    name="envConnectMode"
+                    value="ssh"
+                    checked
+                  />
+                  <label for="env-connect-mode-ssh">SSH远程登录</label>
+                </span>
+                <span class="auth-mode-option">
+                  <input
+                    id="env-connect-mode-agent"
+                    type="radio"
+                    name="envConnectMode"
+                    value="agent"
+                  />
+                  <label for="env-connect-mode-agent">pi-env agent</label>
+                </span>
+              </div>
+            </fieldset>
+
+            <div class="dialog-form" data-enroll-agent-panel hidden>
+              <p class="field-hint env-enroll-hint">
+                在目标机器上运行以下命令完成配对并启动后台服务：
+              </p>
+              <div class="md-prose env-cmd-prose">
+                <div class="md-code-block" data-lang="bash">
+                  <div class="md-code-head">
+                    <span class="md-code-lang">bash</span>
+                    <button
+                      type="button"
+                      class="md-copy-btn"
+                      data-action="copy-enroll-env-cmd"
+                      data-enroll-env-copy
+                      aria-label="复制 bash 代码"
+                      disabled
+                    >
+                      复制
+                    </button>
+                  </div>
+                  <pre
+                    class="md-code-pre"
+                    role="region"
+                    aria-label="bash 代码块"
+                    tabindex="0"
+                  ><code data-md-code data-enroll-env-command>正在生成配对命令…</code></pre>
                 </div>
-                <pre
-                  class="md-code-pre"
-                  role="region"
-                  aria-label="bash 代码块"
-                  tabindex="0"
-                ><code data-md-code data-enroll-env-command>正在生成配对命令…</code></pre>
+              </div>
+              <p class="field-hint env-enroll-hint" data-enroll-env-hint role="status"></p>
+              <p class="dialog-error" data-enroll-env-error role="alert" hidden></p>
+              <details class="env-downloads" data-env-downloads>
+                <summary class="env-downloads-summary">
+                  <span>
+                    尚未安装 <code>pi-env</code>？
+                  </span>
+                </summary>
+                <ul class="env-downloads-list">
+                  {piEnvDownloads.map((item) => (
+                    <li>
+                      <a class="env-download-link" href={item.href} download={item.filename}>
+                        {item.name}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+              <div class="dialog-actions">
+                <button
+                  type="button"
+                  data-action="regenerate-enroll-env-cmd"
+                  data-enroll-env-regenerate
+                >
+                  重新生成
+                </button>
+                <button
+                  type="button"
+                  popovertarget="enroll-env-host-dialog"
+                  popovertargetaction="hide"
+                >
+                  关闭
+                </button>
               </div>
             </div>
-            <p class="field-hint env-enroll-hint" data-enroll-env-hint role="status"></p>
-            <p class="dialog-error" data-enroll-env-error role="alert" hidden></p>
-            <details class="env-downloads" data-env-downloads>
-              <summary class="env-downloads-summary">
-                <span>
-                  尚未安装 <code>pi-env</code>？
+
+            <div class="dialog-form" data-enroll-ssh-panel>
+              <form class="dialog-form" data-ssh-probe-form>
+                <p class="field-hint env-enroll-hint">
+                  通过SSH直接连接目标机器，首次连接会探测主机指纹并按需部署pi-env。
+                </p>
+                <div class="ssh-target-grid">
+                  <div class="field">
+                    <label for="ssh-host-input">主机地址</label>
+                    <input
+                      id="ssh-host-input"
+                      name="host"
+                      type="text"
+                      required
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      enterkeyhint="next"
+                      placeholder="example.com 或 IP"
+                    />
+                  </div>
+                  <div class="field">
+                    <label for="ssh-port-input">端口</label>
+                    <input
+                      id="ssh-port-input"
+                      name="port"
+                      type="text"
+                      inputmode="numeric"
+                      pattern="[0-9]+"
+                      value="22"
+                      required
+                      enterkeyhint="next"
+                    />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="ssh-username-input">用户名</label>
+                  <input
+                    id="ssh-username-input"
+                    name="username"
+                    type="text"
+                    required
+                    autocomplete="username"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    enterkeyhint="done"
+                    placeholder="root"
+                  />
+                </div>
+                <div class="field" data-ssh-probe-result hidden>
+                  <span class="field-label">主机密钥指纹</span>
+                  <div class="md-prose env-cmd-prose">
+                    <div class="md-code-block" data-lang="text">
+                      <div class="md-code-head">
+                        <span class="md-code-lang" data-ssh-host-key-algo></span>
+                        <button
+                          type="button"
+                          class="md-copy-btn"
+                          data-action="copy-enroll-env-cmd"
+                          aria-label="复制主机指纹"
+                        >
+                          复制
+                        </button>
+                      </div>
+                      <pre
+                        class="md-code-pre"
+                        role="region"
+                        aria-label="主机密钥指纹"
+                        tabindex="0"
+                      ><code data-md-code data-ssh-host-fingerprint></code></pre>
+                    </div>
+                  </div>
+                </div>
+                <p class="dialog-error" data-ssh-probe-error role="alert" hidden></p>
+                <div class="dialog-actions">
+                  <button
+                    type="button"
+                    popovertarget="enroll-env-host-dialog"
+                    popovertargetaction="hide"
+                  >
+                    取消
+                  </button>
+                  <button type="submit" class="primary" data-ssh-probe-submit>
+                    获取主机指纹
+                  </button>
+                  <button
+                    type="button"
+                    class="primary"
+                    data-action="ssh-trust-fingerprint"
+                    data-ssh-trust-btn
+                    hidden
+                  >
+                    信任该指纹
+                  </button>
+                </div>
+              </form>
+
+              <form class="dialog-form" data-ssh-connect-form hidden>
+                <div class="field">
+                  <label for="ssh-name-input">机器名称</label>
+                  <input id="ssh-name-input" name="name" type="text" required />
+                </div>
+
+                <fieldset class="auth-mode-fieldset">
+                  <legend>登录密钥</legend>
+                  <div class="auth-mode-options">
+                    <span class="auth-mode-option">
+                      <input
+                        id="ssh-auth-managed"
+                        type="radio"
+                        name="sshAuthMode"
+                        value="managed"
+                        checked
+                      />
+                      <label for="ssh-auth-managed">平台生成密钥</label>
+                    </span>
+                    <span class="auth-mode-option">
+                      <input
+                        id="ssh-auth-imported"
+                        type="radio"
+                        name="sshAuthMode"
+                        value="imported"
+                      />
+                      <label for="ssh-auth-imported">导入已有私钥</label>
+                    </span>
+                  </div>
+                </fieldset>
+
+                <div class="dialog-form" data-ssh-managed-key-panel>
+                  <p class="field-hint env-enroll-hint">
+                    将以下专用公钥写入目标机器的authorized_keys，然后点击测试连接：
+                  </p>
+                  <div class="md-prose env-cmd-prose">
+                    <div class="md-code-block" data-lang="text">
+                      <div class="md-code-head">
+                        <span class="md-code-lang">ssh-ed25519公钥</span>
+                        <button
+                          type="button"
+                          class="md-copy-btn"
+                          data-action="copy-enroll-env-cmd"
+                          aria-label="复制公钥"
+                        >
+                          复制
+                        </button>
+                      </div>
+                      <pre
+                        class="md-code-pre"
+                        role="region"
+                        aria-label="SSH 公钥"
+                        tabindex="0"
+                      ><code data-md-code data-ssh-managed-pubkey></code></pre>
+                    </div>
+                  </div>
+                  <details class="env-downloads" data-ssh-install-snippets>
+                    <summary class="env-downloads-summary">
+                      <span>快捷写入命令（Linux / macOS / Windows）</span>
+                    </summary>
+                    <div class="ssh-snippets">
+                      <div class="md-prose env-cmd-prose">
+                        <div class="md-code-block" data-lang="bash">
+                          <div class="md-code-head">
+                            <span class="md-code-lang">Linux / macOS</span>
+                            <button
+                              type="button"
+                              class="md-copy-btn"
+                              data-action="copy-enroll-env-cmd"
+                              aria-label="复制 Linux / macOS 命令"
+                            >
+                              复制
+                            </button>
+                          </div>
+                          <pre
+                            class="md-code-pre"
+                            role="region"
+                            aria-label="Linux / macOS 命令"
+                            tabindex="0"
+                          ><code data-md-code data-ssh-posix-snippet></code></pre>
+                        </div>
+                      </div>
+                      <div class="md-prose env-cmd-prose">
+                        <div class="md-code-block" data-lang="powershell">
+                          <div class="md-code-head">
+                            <span class="md-code-lang">Windows PowerShell</span>
+                            <button
+                              type="button"
+                              class="md-copy-btn"
+                              data-action="copy-enroll-env-cmd"
+                              aria-label="复制 PowerShell 命令"
+                            >
+                              复制
+                            </button>
+                          </div>
+                          <pre
+                            class="md-code-pre"
+                            role="region"
+                            aria-label="Windows PowerShell 命令"
+                            tabindex="0"
+                          ><code data-md-code data-ssh-windows-snippet></code></pre>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="dialog-form" data-ssh-imported-key-panel hidden>
+                  <div class="field">
+                    <label for="ssh-private-key-input">私钥内容（无口令）</label>
+                    <textarea
+                      id="ssh-private-key-input"
+                      name="privateKey"
+                      class="ssh-key-textarea"
+                      rows="6"
+                      autocorrect="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    ></textarea>
+                    <p class="field-hint env-enroll-hint">
+                      支持OpenSSH、PKCS#1、SEC1、PKCS#8格式私钥（Ed25519 / RSA / ECDSA）。
+                    </p>
+                  </div>
+                </div>
+
+                <p class="dialog-error" data-ssh-connect-error role="alert" hidden></p>
+                <div class="dialog-actions">
+                  <button type="button" class="dialog-action-back" data-action="ssh-back-to-probe">
+                    返回上一步
+                  </button>
+                  <button
+                    type="button"
+                    popovertarget="enroll-env-host-dialog"
+                    popovertargetaction="hide"
+                  >
+                    取消
+                  </button>
+                  <button type="submit" class="primary" data-ssh-connect-submit>
+                    测试并连接
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </dialog>
+
+        <dialog
+          id="edit-ssh-env-host-dialog"
+          class="env-host-dialog"
+          popover="auto"
+          data-edit-ssh-env-dialog
+          aria-labelledby="edit-ssh-env-title"
+        >
+          <h1 id="edit-ssh-env-title" class="dialog-title">
+            编辑执行机器
+          </h1>
+          <form class="dialog-form" data-edit-ssh-env-form>
+            <div class="field">
+              <label for="edit-ssh-name">机器名称</label>
+              <input id="edit-ssh-name" name="name" type="text" required />
+            </div>
+            <div class="ssh-target-grid">
+              <div class="field">
+                <label for="edit-ssh-host">主机地址</label>
+                <input
+                  id="edit-ssh-host"
+                  name="host"
+                  type="text"
+                  required
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="field">
+                <label for="edit-ssh-port">端口</label>
+                <input
+                  id="edit-ssh-port"
+                  name="port"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]+"
+                  required
+                />
+              </div>
+            </div>
+            <div class="field">
+              <label for="edit-ssh-username">用户名</label>
+              <input
+                id="edit-ssh-username"
+                name="username"
+                type="text"
+                required
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
+
+            <div class="field">
+              <span class="field-label">主机指纹</span>
+              <div class="md-prose env-cmd-prose">
+                <div class="md-code-block" data-lang="text">
+                  <div class="md-code-head">
+                    <span class="md-code-lang" data-edit-ssh-current-algo></span>
+                    <button
+                      type="button"
+                      class="md-copy-btn"
+                      data-action="edit-ssh-probe"
+                      data-edit-ssh-probe-btn
+                    >
+                      重新探测
+                    </button>
+                  </div>
+                  <pre
+                    class="md-code-pre"
+                    role="region"
+                    aria-label="当前主机指纹"
+                    tabindex="0"
+                  ><code data-md-code data-edit-ssh-current-fingerprint></code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="field" data-edit-ssh-probed-box hidden>
+              <span class="field-label" data-edit-ssh-probed-status></span>
+              <div class="md-prose env-cmd-prose">
+                <div class="md-code-block" data-lang="text">
+                  <div class="md-code-head">
+                    <span class="md-code-lang" data-edit-ssh-probed-algo></span>
+                    <button
+                      type="button"
+                      class="md-copy-btn"
+                      data-action="copy-enroll-env-cmd"
+                      aria-label="复制新主机指纹"
+                    >
+                      复制
+                    </button>
+                  </div>
+                  <pre
+                    class="md-code-pre"
+                    role="region"
+                    aria-label="新主机指纹"
+                    tabindex="0"
+                  ><code data-md-code data-edit-ssh-probed-fingerprint></code></pre>
+                </div>
+              </div>
+              <div class="ssh-checkbox-row">
+                <input id="edit-ssh-trust-host-key" name="trustHostKey" type="checkbox" />
+                <label for="edit-ssh-trust-host-key">我已核对并确认使用此主机指纹</label>
+              </div>
+            </div>
+
+            <fieldset class="auth-mode-fieldset">
+              <legend>密钥操作</legend>
+              <div class="auth-mode-options three-col">
+                <span class="auth-mode-option">
+                  <input
+                    id="edit-ssh-key-keep"
+                    type="radio"
+                    name="editSshKeyAction"
+                    value="keep"
+                    checked
+                  />
+                  <label for="edit-ssh-key-keep">保留当前密钥</label>
                 </span>
-              </summary>
-              <ul class="env-downloads-list">
-                {piEnvDownloads.map((item) => (
-                  <li>
-                    <a class="env-download-link" href={item.href} download={item.filename}>
-                      {item.name}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </details>
+                <span class="auth-mode-option">
+                  <input
+                    id="edit-ssh-key-rotate"
+                    type="radio"
+                    name="editSshKeyAction"
+                    value="rotate_managed"
+                  />
+                  <label for="edit-ssh-key-rotate">轮换平台密钥</label>
+                </span>
+                <span class="auth-mode-option">
+                  <input
+                    id="edit-ssh-key-import"
+                    type="radio"
+                    name="editSshKeyAction"
+                    value="import"
+                  />
+                  <label for="edit-ssh-key-import">导入新私钥</label>
+                </span>
+              </div>
+            </fieldset>
+
+            <div class="dialog-form" data-edit-ssh-keep-panel>
+              <div class="md-prose env-cmd-prose" data-edit-ssh-current-pubkey-wrap hidden>
+                <div class="md-code-block" data-lang="text">
+                  <div class="md-code-head">
+                    <span class="md-code-lang">当前公钥</span>
+                    <button
+                      type="button"
+                      class="md-copy-btn"
+                      data-action="copy-enroll-env-cmd"
+                      aria-label="复制当前公钥"
+                    >
+                      复制
+                    </button>
+                  </div>
+                  <pre
+                    class="md-code-pre"
+                    role="region"
+                    aria-label="当前公钥"
+                    tabindex="0"
+                  ><code data-md-code data-edit-ssh-current-pubkey></code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="dialog-form" data-edit-ssh-rotate-panel hidden>
+              <div class="md-prose env-cmd-prose">
+                <div class="md-code-block" data-lang="text">
+                  <div class="md-code-head">
+                    <span class="md-code-lang">新生成的ssh-ed25519公钥</span>
+                    <button
+                      type="button"
+                      class="md-copy-btn"
+                      data-action="edit-ssh-generate-key"
+                      data-edit-ssh-generate-key-btn
+                    >
+                      重新生成
+                    </button>
+                    <button
+                      type="button"
+                      class="md-copy-btn"
+                      data-action="copy-enroll-env-cmd"
+                      data-edit-ssh-new-pubkey-copy
+                      aria-label="复制新公钥"
+                      disabled
+                    >
+                      复制
+                    </button>
+                  </div>
+                  <pre
+                    class="md-code-pre"
+                    role="region"
+                    aria-label="新生成的SSH公钥"
+                    tabindex="0"
+                  ><code data-md-code data-edit-ssh-new-pubkey>正在生成新密钥…</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="dialog-form" data-edit-ssh-import-panel hidden>
+              <div class="field">
+                <label for="edit-ssh-private-key">新私钥内容（无口令）</label>
+                <textarea
+                  id="edit-ssh-private-key"
+                  name="privateKey"
+                  class="ssh-key-textarea"
+                  rows="6"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                ></textarea>
+              </div>
+            </div>
+
+            <p class="dialog-error" data-edit-ssh-error role="alert" hidden></p>
             <div class="dialog-actions">
               <button
                 type="button"
-                data-action="regenerate-enroll-env-cmd"
-                data-enroll-env-regenerate
-              >
-                重新生成
-              </button>
-              <button
-                type="button"
-                popovertarget="enroll-env-host-dialog"
+                popovertarget="edit-ssh-env-host-dialog"
                 popovertargetaction="hide"
               >
-                关闭
+                取消
+              </button>
+              <button type="submit" class="primary" data-edit-ssh-submit>
+                保存
               </button>
             </div>
-          </div>
+          </form>
         </dialog>
 
         <dialog
@@ -1021,11 +1522,30 @@ export const prerender = true;
             {...({ focusgroup: "menu nomemory" } as Record<string, string>)}
             aria-label="执行机器操作"
           >
-            <button type="button" class="action-menu-item" data-action="rename-env-host">
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="rename-env-host"
+              data-menu-env-rename
+            >
               重命名
             </button>
-            <button type="button" class="action-menu-item" data-action="reenroll-env-host">
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="reenroll-env-host"
+              data-menu-env-reenroll
+            >
               重新配对
+            </button>
+            <button
+              type="button"
+              class="action-menu-item"
+              data-action="edit-ssh-env-host"
+              data-menu-env-ssh-edit
+              hidden
+            >
+              编辑
             </button>
             <hr class="action-menu-sep" />
             <button type="button" class="action-menu-item danger" data-action="delete-env-host">
@@ -1218,19 +1738,23 @@ export const prerender = true;
   .dialog-form {
     display: grid;
     gap: 0.75rem;
+    min-inline-size: 0;
   }
   .field {
     display: grid;
     gap: 0.3rem;
   }
+  .dialog-form[hidden],
   .field[hidden],
   .auth-mode-fieldset[hidden],
   .oauth-section[hidden],
   .oauth-panel[hidden],
-  .button-link[hidden] {
+  .button-link[hidden],
+  .env-cmd-prose[hidden] {
     display: none;
   }
-  .field label {
+  .field label,
+  .field-label {
     font-size: 0.82rem;
     font-weight: 550;
     color: var(--fg-muted);
@@ -1372,7 +1896,8 @@ export const prerender = true;
     user-select: all;
   }
   input:not([type="checkbox"], [type="radio"]),
-  select {
+  select,
+  textarea {
     box-sizing: border-box;
     inline-size: 100%;
     min-block-size: 2.3rem;
@@ -1388,7 +1913,8 @@ export const prerender = true;
       background-color var(--control-transition, 0s);
   }
   input:not([type="checkbox"], [type="radio"]):focus-visible,
-  select:focus-visible {
+  select:focus-visible,
+  textarea:focus-visible {
     border-color: var(--ring);
     outline: 1px solid var(--ring);
     outline-offset: 0;
@@ -1904,6 +2430,9 @@ export const prerender = true;
     gap: 0.5rem;
     margin-block-start: 0.5rem;
   }
+  .dialog-action-back {
+    margin-inline-end: auto;
+  }
 
   .env-status-badge {
     display: inline-flex;
@@ -2035,6 +2564,47 @@ export const prerender = true;
     outline: 2px solid var(--ring);
     outline-offset: 4px;
     border-radius: 0.2rem;
+  }
+  .env-host-dialog {
+    inline-size: min(calc(100% - 2rem), 32rem);
+  }
+  .ssh-target-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5.5rem;
+    gap: 0.65rem;
+  }
+  .ssh-checkbox-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding-block-start: 0.2rem;
+  }
+  .ssh-checkbox-row input[type="checkbox"] {
+    inline-size: 1rem;
+    block-size: 1rem;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .ssh-checkbox-row label {
+    font-size: 0.84rem;
+    color: var(--fg);
+    cursor: pointer;
+    user-select: none;
+  }
+  .ssh-snippets {
+    display: grid;
+    gap: 0.65rem;
+    min-inline-size: 0;
+    margin-block-start: 0.55rem;
+  }
+  .ssh-key-textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    resize: vertical;
   }
 
   @media (max-width: 42rem) {

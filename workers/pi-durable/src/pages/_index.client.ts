@@ -7,6 +7,8 @@ import {
   type CreateCredentialInput,
   type CreateMcpServerInput,
   type DeviceOAuthStartInput,
+  type GenerateSshHostKeyResult,
+  type ProbeSshEnvHostResult,
   type ProjectListItem,
   type UserCredential,
   type UserEnvHost,
@@ -35,6 +37,12 @@ class WorkspaceHome extends HTMLElement {
   #renamingEnvHostId: string | null = null;
   #deletingEnvHostId: string | null = null;
   #enrollingTargetHostId: string | null = null;
+  #sshPendingSetup: ProbeSshEnvHostResult | null = null;
+  #editingSshHostId: string | null = null;
+  #editSshHostKeyPending: ProbeSshEnvHostResult | null = null;
+  #editSshKeyPending: GenerateSshHostKeyResult | null = null;
+  #editSshKeyRequestSeq = 0;
+  #editSshProbeFeedbackTimer: number | null = null;
   #enrollPollTimer: number | null = null;
   #enrollRequestSeq = 0;
   #enrollBaselineIds = new Set<string>();
@@ -90,6 +98,42 @@ class WorkspaceHome extends HTMLElement {
   }
   get #enrollEnvDownloads() {
     return this.querySelector<HTMLDetailsElement>("[data-env-downloads]");
+  }
+  get #enrollModeFieldset() {
+    return this.querySelector<HTMLFieldSetElement>("[data-enroll-mode-fieldset]");
+  }
+  get #enrollAgentPanel() {
+    return this.querySelector<HTMLElement>("[data-enroll-agent-panel]");
+  }
+  get #enrollSshPanel() {
+    return this.querySelector<HTMLElement>("[data-enroll-ssh-panel]");
+  }
+  get #sshProbeForm() {
+    return this.querySelector<HTMLFormElement>("[data-ssh-probe-form]");
+  }
+  get #sshProbeError() {
+    return this.querySelector<HTMLElement>("[data-ssh-probe-error]");
+  }
+  get #sshConnectForm() {
+    return this.querySelector<HTMLFormElement>("[data-ssh-connect-form]");
+  }
+  get #sshConnectError() {
+    return this.querySelector<HTMLElement>("[data-ssh-connect-error]");
+  }
+  get #sshManagedKeyPanel() {
+    return this.querySelector<HTMLElement>("[data-ssh-managed-key-panel]");
+  }
+  get #sshImportedKeyPanel() {
+    return this.querySelector<HTMLElement>("[data-ssh-imported-key-panel]");
+  }
+  get #editSshDialog() {
+    return this.querySelector<HTMLDialogElement>("[data-edit-ssh-env-dialog]");
+  }
+  get #editSshForm() {
+    return this.querySelector<HTMLFormElement>("[data-edit-ssh-env-form]");
+  }
+  get #editSshError() {
+    return this.querySelector<HTMLElement>("[data-edit-ssh-error]");
   }
   get #renameEnvDialog() {
     return this.querySelector<HTMLDialogElement>("[data-rename-env-dialog]");
@@ -396,9 +440,80 @@ class WorkspaceHome extends HTMLElement {
           this.#enrollRequestSeq += 1;
           this.#stopEnrollPolling();
           this.#enrollingTargetHostId = null;
+          this.#resetSshEnrollState();
           if (this.#enrollEnvDownloads) {
             this.#enrollEnvDownloads.open = false;
           }
+        }
+      },
+      { signal },
+    );
+    this.#enrollEnvDialog?.addEventListener(
+      "change",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement)) return;
+        if (target.name === "envConnectMode") {
+          this.#setEnrollConnectMode(target.value === "ssh" ? "ssh" : "agent");
+        } else if (target.name === "sshAuthMode") {
+          this.#syncSshAuthMode(target.value === "imported" ? "imported" : "managed");
+        }
+      },
+      { signal },
+    );
+    this.#sshProbeForm?.addEventListener("submit", (event) => void this.#onSshProbe(event), {
+      signal,
+    });
+    this.#sshProbeForm?.addEventListener(
+      "input",
+      () => {
+        if (this.#sshPendingSetup !== null) {
+          this.#clearSshProbeResult();
+        }
+      },
+      { signal },
+    );
+    this.#sshConnectForm?.addEventListener("submit", (event) => void this.#onSshConnect(event), {
+      signal,
+    });
+    this.#editSshForm?.addEventListener("submit", (event) => void this.#onEditSshSubmit(event), {
+      signal,
+    });
+    this.#editSshForm?.addEventListener(
+      "input",
+      (event) => {
+        const target = event.target;
+        if (
+          target instanceof HTMLInputElement &&
+          (target.name === "host" || target.name === "port") &&
+          this.#editSshHostKeyPending !== null
+        ) {
+          this.#clearEditSshProbedHostKey();
+        }
+      },
+      { signal },
+    );
+    this.#editSshForm?.addEventListener(
+      "change",
+      (event) => {
+        const target = event.target;
+        if (target instanceof HTMLInputElement && target.name === "editSshKeyAction") {
+          this.#syncEditSshKeyAction(
+            target.value === "rotate_managed" || target.value === "import" ? target.value : "keep",
+          );
+        }
+      },
+      { signal },
+    );
+    this.#editSshDialog?.addEventListener(
+      "toggle",
+      (event) => {
+        if ((event as ToggleEvent).newState === "closed") {
+          this.#editSshKeyRequestSeq += 1;
+          this.#clearEditSshProbeFeedback();
+          this.#editingSshHostId = null;
+          this.#editSshHostKeyPending = null;
+          this.#editSshKeyPending = null;
         }
       },
       { signal },
@@ -676,6 +791,14 @@ class WorkspaceHome extends HTMLElement {
     const host = this.#envHosts.find((item) => item.id === id);
     const menu = this.#envHostMenu;
     if (!host || !menu) return;
+
+    const renameItem = menu.querySelector<HTMLButtonElement>("[data-menu-env-rename]");
+    const reenrollItem = menu.querySelector<HTMLButtonElement>("[data-menu-env-reenroll]");
+    const sshEditItem = menu.querySelector<HTMLButtonElement>("[data-menu-env-ssh-edit]");
+    if (renameItem) renameItem.hidden = host.kind === "ssh";
+    if (reenrollItem) reenrollItem.hidden = host.kind !== "agent";
+    if (sshEditItem) sshEditItem.hidden = host.kind !== "ssh";
+
     this.#openActionMenu(menu, "env", trigger, host.id, enterMenu);
   }
 
@@ -722,6 +845,7 @@ class WorkspaceHome extends HTMLElement {
 
   disconnectedCallback() {
     this.#stopEnrollPolling();
+    this.#clearEditSshProbeFeedback();
     this.#abortOAuthFlow();
     this.#controller?.abort();
   }
@@ -1455,8 +1579,32 @@ class WorkspaceHome extends HTMLElement {
         const id = button.dataset.envHostId ?? this.#menuEnvHostId ?? undefined;
         this.#envHostMenu?.hidePopover();
         const host = this.#envHosts.find((item) => item.id === id);
-        if (!host) return;
+        if (!host || host.kind !== "agent") return;
         this.#openEnrollEnvDialog(host);
+        break;
+      }
+      case "edit-ssh-env-host": {
+        const id = button.dataset.envHostId ?? this.#menuEnvHostId ?? undefined;
+        this.#envHostMenu?.hidePopover();
+        const host = this.#envHosts.find((item) => item.id === id);
+        if (!host || host.kind !== "ssh") return;
+        this.#openEditSshDialog(host);
+        break;
+      }
+      case "ssh-trust-fingerprint": {
+        this.#enterSshConnectStep();
+        break;
+      }
+      case "ssh-back-to-probe": {
+        this.#showSshProbeStep();
+        break;
+      }
+      case "edit-ssh-probe": {
+        void this.#onEditSshProbe(button);
+        break;
+      }
+      case "edit-ssh-generate-key": {
+        void this.#generateEditSshKey();
         break;
       }
       case "regenerate-enroll-env-cmd": {
@@ -1491,6 +1639,13 @@ class WorkspaceHome extends HTMLElement {
         this.#deletingEnvHostId = host.id;
         if (this.#deleteEnvTitle) {
           this.#deleteEnvTitle.textContent = `删除执行机器「${host.name}」？`;
+        }
+        const deleteCopy = this.querySelector<HTMLElement>("#delete-env-copy");
+        if (deleteCopy) {
+          deleteCopy.textContent =
+            host.kind === "ssh"
+              ? "SSH 凭据与所有项目授权将被移除，无法恢复。"
+              : "连接令牌将立即失效，所有项目授权将被移除，无法恢复。";
         }
         this.#deleteEnvDialog.showPopover();
         break;
@@ -2261,8 +2416,13 @@ class WorkspaceHome extends HTMLElement {
 
       if (nameEl) nameEl.textContent = host.name;
       if (statusEl) {
-        statusEl.textContent = host.online ? "在线" : "离线";
-        statusEl.dataset.online = host.online ? "true" : "false";
+        if (host.kind === "ssh") {
+          statusEl.textContent = "SSH";
+          statusEl.dataset.online = "true";
+        } else {
+          statusEl.textContent = host.online ? "在线" : "离线";
+          statusEl.dataset.online = host.online ? "true" : "false";
+        }
       }
       if (platformEl) {
         if (host.os || host.arch) {
@@ -2274,8 +2434,21 @@ class WorkspaceHome extends HTMLElement {
       }
       if (metaEl) {
         const parts: string[] = [];
+        if (host.kind === "ssh" && host.ssh) {
+          const endpoint =
+            host.ssh.port === 22
+              ? `${host.ssh.username}@${host.ssh.host}`
+              : `${host.ssh.username}@${host.ssh.host}:${host.ssh.port}`;
+          parts.push(endpoint);
+        }
         parts.push(host.grantCount > 0 ? `已授权 ${host.grantCount} 个项目` : "未授权");
-        if (host.online && host.connectedAt) {
+        if (host.kind === "ssh") {
+          if (host.lastConnectedAt) {
+            parts.push(`最近连接 ${formatDateTime(host.lastConnectedAt)}`);
+          } else {
+            parts.push(`添加于 ${formatDateTime(host.createdAt)}`);
+          }
+        } else if (host.online && host.connectedAt) {
           parts.push(`本次上线 ${formatDateTime(host.connectedAt)}`);
         } else if (host.lastConnectedAt) {
           parts.push(`最近在线 ${formatDateTime(host.lastConnectedAt)}`);
@@ -2299,6 +2472,7 @@ class WorkspaceHome extends HTMLElement {
     if (!dialog) return;
 
     this.#stopEnrollPolling();
+    this.#resetSshEnrollState();
     this.#enrollingTargetHostId = targetHost?.id ?? null;
     this.#enrollBaselineIds = new Set(this.#envHosts.map((item) => item.id));
 
@@ -2307,9 +2481,593 @@ class WorkspaceHome extends HTMLElement {
         ? `重新配对「${targetHost.name}」`
         : "连接执行机器";
     }
+    if (this.#enrollModeFieldset) {
+      this.#enrollModeFieldset.hidden = targetHost !== null;
+    }
+
+    const initialMode: "agent" | "ssh" = targetHost !== null ? "agent" : "ssh";
+    const modeRadio = dialog.querySelector<HTMLInputElement>(
+      initialMode === "agent" ? "#env-connect-mode-agent" : "#env-connect-mode-ssh",
+    );
+    if (modeRadio) modeRadio.checked = true;
+    this.#setEnrollConnectMode(initialMode, false);
 
     dialog.showPopover();
-    void this.#generateEnrollCode();
+    if (initialMode === "agent") {
+      void this.#generateEnrollCode();
+    } else {
+      const hostInput = this.#sshProbeForm?.querySelector<HTMLInputElement>("#ssh-host-input");
+      hostInput?.focus();
+    }
+  }
+
+  #setEnrollConnectMode(mode: "agent" | "ssh", triggerAgentGenerate = true) {
+    if (this.#enrollAgentPanel) this.#enrollAgentPanel.hidden = mode !== "agent";
+    if (this.#enrollSshPanel) this.#enrollSshPanel.hidden = mode !== "ssh";
+    if (mode === "ssh") {
+      this.#stopEnrollPolling();
+      this.#enrollRequestSeq += 1;
+      const hostInput = this.#sshProbeForm?.querySelector<HTMLInputElement>("#ssh-host-input");
+      hostInput?.focus();
+    } else if (triggerAgentGenerate) {
+      void this.#generateEnrollCode();
+    }
+  }
+
+  #resetSshEnrollState() {
+    this.#sshProbeForm?.reset();
+    this.#sshConnectForm?.reset();
+    this.#clearSshProbeResult();
+    if (this.#sshProbeForm) this.#sshProbeForm.hidden = false;
+    if (this.#sshConnectForm) this.#sshConnectForm.hidden = true;
+    if (this.#sshProbeError) {
+      this.#sshProbeError.hidden = true;
+      this.#sshProbeError.textContent = "";
+    }
+    if (this.#sshConnectError) {
+      this.#sshConnectError.hidden = true;
+      this.#sshConnectError.textContent = "";
+    }
+    const snippets = this.querySelector<HTMLDetailsElement>("[data-ssh-install-snippets]");
+    if (snippets) snippets.open = false;
+    this.#syncSshAuthMode("managed");
+  }
+
+  #clearSshProbeResult() {
+    this.#sshPendingSetup = null;
+    const resultBox = this.#sshProbeForm?.querySelector<HTMLElement>("[data-ssh-probe-result]");
+    if (resultBox) resultBox.hidden = true;
+    const trustBtn = this.#sshProbeForm?.querySelector<HTMLButtonElement>("[data-ssh-trust-btn]");
+    if (trustBtn) trustBtn.hidden = true;
+    const probeBtn =
+      this.#sshProbeForm?.querySelector<HTMLButtonElement>("[data-ssh-probe-submit]");
+    if (probeBtn) {
+      probeBtn.classList.add("primary");
+      probeBtn.textContent = "获取主机指纹";
+    }
+  }
+
+  #enterSshConnectStep() {
+    const setup = this.#sshPendingSetup;
+    if (!setup || !this.#sshProbeForm || !this.#sshConnectForm) return;
+
+    const nameInput = this.#sshConnectForm.querySelector<HTMLInputElement>("#ssh-name-input");
+    if (nameInput && !nameInput.value.trim()) {
+      nameInput.value = `${setup.username}@${setup.host}`;
+    }
+
+    const pubkeyEl = this.#sshConnectForm.querySelector<HTMLElement>("[data-ssh-managed-pubkey]");
+    if (pubkeyEl) pubkeyEl.textContent = setup.managedKey.publicKey;
+
+    const posixQuoted = `'${setup.managedKey.publicKey.replaceAll("'", "'\\''")}'`;
+    const posixEl = this.#sshConnectForm.querySelector<HTMLElement>("[data-ssh-posix-snippet]");
+    if (posixEl) {
+      const cmd = `mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' ${posixQuoted} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+      highlightCodeElement(posixEl, cmd, "bash");
+    }
+    const winQuoted = `'${setup.managedKey.publicKey.replaceAll("'", "''")}'`;
+    const winEl = this.#sshConnectForm.querySelector<HTMLElement>("[data-ssh-windows-snippet]");
+    if (winEl) {
+      const cmd = `New-Item -ItemType Directory -Force -Path "$HOME\\.ssh" | Out-Null; Add-Content -Path "$HOME\\.ssh\\authorized_keys" -Value ${winQuoted}`;
+      highlightCodeElement(winEl, cmd, "powershell");
+    }
+
+    if (this.#sshConnectError) {
+      this.#sshConnectError.hidden = true;
+      this.#sshConnectError.textContent = "";
+    }
+
+    this.#sshProbeForm.hidden = true;
+    this.#sshConnectForm.hidden = false;
+    nameInput?.focus();
+  }
+
+  #showSshProbeStep() {
+    if (this.#sshProbeForm) this.#sshProbeForm.hidden = false;
+    if (this.#sshConnectForm) this.#sshConnectForm.hidden = true;
+    if (this.#sshConnectError) {
+      this.#sshConnectError.hidden = true;
+      this.#sshConnectError.textContent = "";
+    }
+    const trustBtn = this.#sshProbeForm?.querySelector<HTMLButtonElement>("[data-ssh-trust-btn]");
+    if (trustBtn && !trustBtn.hidden) {
+      trustBtn.focus();
+    } else {
+      const hostInput = this.#sshProbeForm?.querySelector<HTMLInputElement>("#ssh-host-input");
+      hostInput?.focus();
+    }
+  }
+
+  #syncSshAuthMode(mode: "managed" | "imported") {
+    if (this.#sshManagedKeyPanel) this.#sshManagedKeyPanel.hidden = mode !== "managed";
+    if (this.#sshImportedKeyPanel) this.#sshImportedKeyPanel.hidden = mode !== "imported";
+    const keyInput =
+      this.#sshConnectForm?.querySelector<HTMLTextAreaElement>("#ssh-private-key-input");
+    if (keyInput) keyInput.required = mode === "imported";
+  }
+
+  #parsePortInput(raw: string): number | null {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const port = Number(trimmed);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return port;
+  }
+
+  async #onSshProbe(event: SubmitEvent) {
+    event.preventDefault();
+    const form = this.#sshProbeForm;
+    if (!form) return;
+
+    const formData = new FormData(form);
+    const host = String(formData.get("host") ?? "").trim();
+    const port = this.#parsePortInput(String(formData.get("port") ?? "22"));
+    const username = String(formData.get("username") ?? "").trim();
+    if (!host || !username) return;
+
+    if (port === null) {
+      if (this.#sshProbeError) {
+        this.#sshProbeError.textContent = "端口号必须是 1 到 65535 之间的整数。";
+        this.#sshProbeError.hidden = false;
+      }
+      return;
+    }
+
+    const submitBtn = form.querySelector<HTMLButtonElement>("[data-ssh-probe-submit]");
+    const trustBtn = form.querySelector<HTMLButtonElement>("[data-ssh-trust-btn]");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "正在探测…";
+    }
+    if (trustBtn) trustBtn.hidden = true;
+    if (this.#sshProbeError) {
+      this.#sshProbeError.hidden = true;
+      this.#sshProbeError.textContent = "";
+    }
+
+    try {
+      const result = await apiClient.probeSshEnvHost({ host, port, username });
+      this.#sshPendingSetup = result;
+
+      // Reset step 2 name default for the newly probed target.
+      const nameInput = this.#sshConnectForm?.querySelector<HTMLInputElement>("#ssh-name-input");
+      if (nameInput) nameInput.value = `${result.username}@${result.host}`;
+
+      const algoEl = form.querySelector<HTMLElement>("[data-ssh-host-key-algo]");
+      if (algoEl) algoEl.textContent = result.hostKey.algorithm;
+      const fpEl = form.querySelector<HTMLElement>("[data-ssh-host-fingerprint]");
+      if (fpEl) fpEl.textContent = result.hostKey.fingerprint;
+
+      const resultBox = form.querySelector<HTMLElement>("[data-ssh-probe-result]");
+      if (resultBox) resultBox.hidden = false;
+      if (submitBtn) {
+        submitBtn.classList.remove("primary");
+        submitBtn.textContent = "重新获取";
+      }
+      if (trustBtn) {
+        trustBtn.hidden = false;
+        trustBtn.focus();
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      this.#clearSshProbeResult();
+      if (this.#sshProbeError) {
+        this.#sshProbeError.textContent =
+          error instanceof ApiError ? error.message : "探测 SSH 主机指纹失败，请检查地址和端口。";
+        this.#sshProbeError.hidden = false;
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        if (this.#sshPendingSetup === null) {
+          submitBtn.textContent = "获取主机指纹";
+        }
+      }
+    }
+  }
+
+  async #onSshConnect(event: SubmitEvent) {
+    event.preventDefault();
+    const form = this.#sshConnectForm;
+    const setup = this.#sshPendingSetup;
+    if (!form || !setup) return;
+
+    const formData = new FormData(form);
+    const name = String(formData.get("name") ?? "").trim();
+    const authMode = formData.get("sshAuthMode") === "imported" ? "imported" : "managed";
+    const privateKey = String(formData.get("privateKey") ?? "");
+    if (!name) return;
+
+    const submitBtn = form.querySelector<HTMLButtonElement>("[data-ssh-connect-submit]");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "正在测试连接…";
+    }
+    if (this.#sshConnectError) {
+      this.#sshConnectError.hidden = true;
+      this.#sshConnectError.textContent = "";
+    }
+
+    try {
+      const { host } = await apiClient.createSshEnvHost({
+        setupId: setup.setupId,
+        name,
+        confirmedHostKeyFingerprint: setup.hostKey.fingerprint,
+        authMode,
+        ...(authMode === "imported" ? { privateKey } : {}),
+      });
+      this.#envHosts = [host, ...this.#envHosts];
+      this.#renderEnvHosts();
+      this.#enrollEnvDialog?.hidePopover();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      if (this.#sshConnectError) {
+        this.#sshConnectError.textContent =
+          error instanceof ApiError ? error.message : "SSH 连接测试失败，请检查后重试。";
+        this.#sshConnectError.hidden = false;
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "测试并连接";
+      }
+    }
+  }
+
+  #openEditSshDialog(host: UserEnvHost) {
+    const dialog = this.#editSshDialog;
+    const form = this.#editSshForm;
+    if (!dialog || !form || host.kind !== "ssh" || !host.ssh) return;
+
+    this.#editingSshHostId = host.id;
+    this.#editSshHostKeyPending = null;
+    this.#editSshKeyPending = null;
+    this.#editSshKeyRequestSeq += 1;
+    form.reset();
+
+    const nameInput = form.querySelector<HTMLInputElement>("#edit-ssh-name");
+    const hostInput = form.querySelector<HTMLInputElement>("#edit-ssh-host");
+    const portInput = form.querySelector<HTMLInputElement>("#edit-ssh-port");
+    const userInput = form.querySelector<HTMLInputElement>("#edit-ssh-username");
+    if (nameInput) nameInput.value = host.name;
+    if (hostInput) hostInput.value = host.ssh.host;
+    if (portInput) portInput.value = String(host.ssh.port);
+    if (userInput) userInput.value = host.ssh.username;
+
+    const algoEl = form.querySelector<HTMLElement>("[data-edit-ssh-current-algo]");
+    const fpEl = form.querySelector<HTMLElement>("[data-edit-ssh-current-fingerprint]");
+    if (algoEl) algoEl.textContent = host.ssh.hostKeyAlgorithm;
+    if (fpEl) fpEl.textContent = host.ssh.hostKeyFingerprint;
+
+    this.#clearEditSshProbedHostKey();
+
+    const pubkeyWrap = form.querySelector<HTMLElement>("[data-edit-ssh-current-pubkey-wrap]");
+    const pubkeyEl = form.querySelector<HTMLElement>("[data-edit-ssh-current-pubkey]");
+    if (pubkeyWrap && pubkeyEl) {
+      pubkeyEl.textContent = host.ssh.publicKey;
+      pubkeyWrap.hidden = !host.ssh.publicKey;
+    }
+
+    const newPubkeyEl = form.querySelector<HTMLElement>("[data-edit-ssh-new-pubkey]");
+    if (newPubkeyEl) newPubkeyEl.textContent = "正在生成新密钥…";
+    const newPubkeyCopyBtn = form.querySelector<HTMLButtonElement>(
+      "[data-edit-ssh-new-pubkey-copy]",
+    );
+    if (newPubkeyCopyBtn) newPubkeyCopyBtn.disabled = true;
+
+    const keepRadio = form.querySelector<HTMLInputElement>("#edit-ssh-key-keep");
+    if (keepRadio) keepRadio.checked = true;
+    this.#syncEditSshKeyAction("keep");
+
+    if (this.#editSshError) {
+      this.#editSshError.hidden = true;
+      this.#editSshError.textContent = "";
+    }
+
+    dialog.showPopover();
+    nameInput?.focus();
+  }
+
+  #clearEditSshProbeFeedback() {
+    if (this.#editSshProbeFeedbackTimer !== null) {
+      window.clearTimeout(this.#editSshProbeFeedbackTimer);
+      this.#editSshProbeFeedbackTimer = null;
+    }
+    const probeBtn = this.#editSshForm?.querySelector<HTMLButtonElement>(
+      "[data-edit-ssh-probe-btn]",
+    );
+    if (probeBtn) {
+      delete probeBtn.dataset.copied;
+      probeBtn.textContent = "重新探测";
+    }
+  }
+
+  #clearEditSshProbedHostKey() {
+    this.#clearEditSshProbeFeedback();
+    this.#editSshHostKeyPending = null;
+    const form = this.#editSshForm;
+    if (!form) return;
+    const probedBox = form.querySelector<HTMLElement>("[data-edit-ssh-probed-box]");
+    if (probedBox) probedBox.hidden = true;
+    const trustCheckbox = form.querySelector<HTMLInputElement>("#edit-ssh-trust-host-key");
+    if (trustCheckbox) trustCheckbox.checked = false;
+  }
+
+  #syncEditSshKeyAction(action: "keep" | "rotate_managed" | "import") {
+    const form = this.#editSshForm;
+    if (!form) return;
+    const keepPanel = form.querySelector<HTMLElement>("[data-edit-ssh-keep-panel]");
+    const rotatePanel = form.querySelector<HTMLElement>("[data-edit-ssh-rotate-panel]");
+    const importPanel = form.querySelector<HTMLElement>("[data-edit-ssh-import-panel]");
+    if (keepPanel) keepPanel.hidden = action !== "keep";
+    if (rotatePanel) rotatePanel.hidden = action !== "rotate_managed";
+    if (importPanel) importPanel.hidden = action !== "import";
+    const keyInput = form.querySelector<HTMLTextAreaElement>("#edit-ssh-private-key");
+    if (keyInput) keyInput.required = action === "import";
+    if (action === "rotate_managed" && this.#editSshKeyPending === null && this.#editingSshHostId) {
+      void this.#generateEditSshKey();
+    }
+  }
+
+  async #onEditSshProbe(button: HTMLButtonElement) {
+    const form = this.#editSshForm;
+    const hostId = this.#editingSshHostId;
+    const current = this.#envHosts.find((item) => item.id === hostId);
+    if (!form || !hostId || !current || !current.ssh) return;
+
+    const formData = new FormData(form);
+    const host = String(formData.get("host") ?? "").trim();
+    const port = this.#parsePortInput(String(formData.get("port") ?? ""));
+    const username = String(formData.get("username") ?? "").trim();
+    if (!host || !username || port === null) {
+      if (this.#editSshError) {
+        this.#editSshError.textContent = "请先填写有效的主机地址、端口（1-65535）和用户名。";
+        this.#editSshError.hidden = false;
+      }
+      return;
+    }
+
+    this.#clearEditSshProbeFeedback();
+    button.disabled = true;
+    button.textContent = "探测中…";
+    if (this.#editSshError) {
+      this.#editSshError.hidden = true;
+      this.#editSshError.textContent = "";
+    }
+
+    let showUnchangedFeedback = false;
+    try {
+      const result = await apiClient.probeSshEnvHost({
+        host,
+        port,
+        username,
+        targetHostId: hostId,
+      });
+      this.#editSshHostKeyPending = result;
+
+      const probedBox = form.querySelector<HTMLElement>("[data-edit-ssh-probed-box]");
+      const statusEl = form.querySelector<HTMLElement>("[data-edit-ssh-probed-status]");
+      const algoEl = form.querySelector<HTMLElement>("[data-edit-ssh-probed-algo]");
+      const fpEl = form.querySelector<HTMLElement>("[data-edit-ssh-probed-fingerprint]");
+      const trustCheckbox = form.querySelector<HTMLInputElement>("#edit-ssh-trust-host-key");
+      const unchanged = result.hostKey.fingerprint === current.ssh.hostKeyFingerprint;
+
+      if (unchanged) {
+        if (probedBox) probedBox.hidden = true;
+        if (trustCheckbox) trustCheckbox.checked = false;
+        showUnchangedFeedback = true;
+      } else {
+        if (statusEl) statusEl.textContent = "新主机指纹（已变化，请核对）";
+        if (algoEl) algoEl.textContent = result.hostKey.algorithm;
+        if (fpEl) fpEl.textContent = result.hostKey.fingerprint;
+        if (trustCheckbox) trustCheckbox.checked = false;
+        if (probedBox) probedBox.hidden = false;
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      this.#clearEditSshProbedHostKey();
+      if (this.#editSshError) {
+        this.#editSshError.textContent =
+          error instanceof ApiError ? error.message : "重新探测失败，请检查主机地址和端口。";
+        this.#editSshError.hidden = false;
+      }
+    } finally {
+      button.disabled = false;
+      if (showUnchangedFeedback) {
+        button.dataset.copied = "true";
+        button.textContent = "指纹未变化";
+        this.#editSshProbeFeedbackTimer = window.setTimeout(() => {
+          this.#clearEditSshProbeFeedback();
+        }, 2000);
+      } else {
+        button.textContent = "重新探测";
+      }
+    }
+  }
+
+  async #generateEditSshKey() {
+    const form = this.#editSshForm;
+    const hostId = this.#editingSshHostId;
+    if (!form || !hostId) return;
+
+    const seq = ++this.#editSshKeyRequestSeq;
+    const regenBtn = form.querySelector<HTMLButtonElement>("[data-edit-ssh-generate-key-btn]");
+    const copyBtn = form.querySelector<HTMLButtonElement>("[data-edit-ssh-new-pubkey-copy]");
+    const newPubkeyEl = form.querySelector<HTMLElement>("[data-edit-ssh-new-pubkey]");
+
+    if (regenBtn) regenBtn.disabled = true;
+    if (copyBtn) {
+      copyBtn.disabled = true;
+      delete copyBtn.dataset.copied;
+      copyBtn.textContent = "复制";
+    }
+    if (newPubkeyEl) newPubkeyEl.textContent = "正在生成新密钥…";
+    if (this.#editSshError) {
+      this.#editSshError.hidden = true;
+      this.#editSshError.textContent = "";
+    }
+
+    try {
+      const result = await apiClient.generateSshHostKey(hostId);
+      if (seq !== this.#editSshKeyRequestSeq) return;
+      this.#editSshKeyPending = result;
+      if (newPubkeyEl) newPubkeyEl.textContent = result.key.publicKey;
+      if (copyBtn) copyBtn.disabled = false;
+    } catch (error) {
+      if (seq !== this.#editSshKeyRequestSeq || error instanceof UnauthorizedError) return;
+      this.#editSshKeyPending = null;
+      if (newPubkeyEl) newPubkeyEl.textContent = "";
+      if (this.#editSshError) {
+        this.#editSshError.textContent =
+          error instanceof ApiError ? error.message : "生成新密钥失败，请重试。";
+        this.#editSshError.hidden = false;
+      }
+    } finally {
+      if (seq === this.#editSshKeyRequestSeq && regenBtn) {
+        regenBtn.disabled = false;
+      }
+    }
+  }
+
+  async #onEditSshSubmit(event: SubmitEvent) {
+    event.preventDefault();
+    const form = this.#editSshForm;
+    const hostId = this.#editingSshHostId;
+    const current = this.#envHosts.find((item) => item.id === hostId);
+    if (!form || !hostId || !current || !current.ssh) return;
+
+    const formData = new FormData(form);
+    const name = String(formData.get("name") ?? "").trim();
+    const host = String(formData.get("host") ?? "").trim();
+    const port = this.#parsePortInput(String(formData.get("port") ?? ""));
+    const username = String(formData.get("username") ?? "").trim();
+    const rawKeyAction = String(formData.get("editSshKeyAction") ?? "keep");
+    const keyAction: "keep" | "rotate_managed" | "import" =
+      rawKeyAction === "rotate_managed" || rawKeyAction === "import" ? rawKeyAction : "keep";
+    const privateKey = String(formData.get("privateKey") ?? "");
+
+    if (!name || !host || !username || port === null) {
+      if (this.#editSshError) {
+        this.#editSshError.textContent = "请填写完整的名称、主机地址、端口（1-65535）和用户名。";
+        this.#editSshError.hidden = false;
+      }
+      return;
+    }
+
+    const endpointChanged = host !== current.ssh.host || port !== current.ssh.port;
+    const hostKeySetup = this.#editSshHostKeyPending;
+    const keySetup = this.#editSshKeyPending;
+    const trustCheckbox = form.querySelector<HTMLInputElement>("#edit-ssh-trust-host-key");
+
+    if (
+      endpointChanged &&
+      (!hostKeySetup || hostKeySetup.host !== host || hostKeySetup.port !== port)
+    ) {
+      if (this.#editSshError) {
+        this.#editSshError.textContent = "修改主机地址或端口后，请先点击「重新探测」获取主机指纹。";
+        this.#editSshError.hidden = false;
+      }
+      return;
+    }
+    const hostKeyChanged =
+      hostKeySetup !== null && hostKeySetup.hostKey.fingerprint !== current.ssh.hostKeyFingerprint;
+    if (hostKeyChanged && !trustCheckbox?.checked) {
+      if (this.#editSshError) {
+        this.#editSshError.textContent = "请先勾选确认探测到的新主机指纹。";
+        this.#editSshError.hidden = false;
+      }
+      trustCheckbox?.focus();
+      return;
+    }
+    if (keyAction === "rotate_managed" && !keySetup) {
+      if (this.#editSshError) {
+        this.#editSshError.textContent = "新密钥尚未生成完成，请稍候或点击「重新生成」。";
+        this.#editSshError.hidden = false;
+      }
+      return;
+    }
+
+    const needsConnectionTest =
+      endpointChanged ||
+      username !== current.ssh.username ||
+      hostKeySetup !== null ||
+      keyAction !== "keep";
+
+    const submitBtn = form.querySelector<HTMLButtonElement>("[data-edit-ssh-submit]");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = needsConnectionTest ? "正在测试连接…" : "正在保存…";
+    }
+    if (this.#editSshError) {
+      this.#editSshError.hidden = true;
+      this.#editSshError.textContent = "";
+    }
+
+    try {
+      const { host: updated } = await apiClient.updateSshEnvHost(hostId, {
+        name,
+        host,
+        port,
+        username,
+        keyAction,
+        ...(hostKeySetup
+          ? {
+              hostKeySetupId: hostKeySetup.setupId,
+              confirmedHostKeyFingerprint: hostKeySetup.hostKey.fingerprint,
+            }
+          : {}),
+        ...(keyAction === "rotate_managed" && keySetup ? { keySetupId: keySetup.keySetupId } : {}),
+        ...(keyAction === "import" ? { privateKey } : {}),
+      });
+      this.#envHosts = this.#envHosts.map((item) =>
+        item.id === hostId
+          ? {
+              ...item,
+              name: updated.name,
+              os: updated.os,
+              arch: updated.arch,
+              hostname: updated.hostname,
+              lastConnectedAt: updated.lastConnectedAt,
+              updatedAt: updated.updatedAt,
+              ssh: updated.ssh,
+            }
+          : item,
+      );
+      this.#renderEnvHosts();
+      this.#editSshDialog?.hidePopover();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return;
+      if (this.#editSshError) {
+        this.#editSshError.textContent =
+          error instanceof ApiError ? error.message : "SSH 连接测试失败，请检查配置后重试。";
+        this.#editSshError.hidden = false;
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "保存";
+      }
+    }
   }
 
   async #generateEnrollCode() {

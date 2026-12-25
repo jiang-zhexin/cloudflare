@@ -97,7 +97,14 @@ async function authenticateHost(
   const token = extractBearerToken(request);
   if (!token) return null;
   const host = await getEnvHostById.run(db, { id: serverId });
-  if (host === null) return null;
+  if (
+    host === null ||
+    host.kind !== "agent" ||
+    host.access_token_hash === null ||
+    host.access_expires_at === null
+  ) {
+    return null;
+  }
   if (host.access_expires_at <= Date.now()) return null;
   const hash = await sha256Hex(token);
   if (!timingSafeEqualHex(hash, host.access_token_hash)) return null;

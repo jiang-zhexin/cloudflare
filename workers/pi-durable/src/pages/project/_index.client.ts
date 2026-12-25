@@ -4173,6 +4173,7 @@ class ProjectChat extends HTMLElement {
         defaultCwd: item.defaultCwd,
         grantedBy: item.grantedBy,
         grantedByName: item.grantedByName,
+        kind: item.kind,
         online: item.online,
         os: item.os || undefined,
         arch: item.arch || undefined,
@@ -4285,7 +4286,15 @@ class ProjectChat extends HTMLElement {
     }
     const parts = [`执行环境：${name}`];
     if (info.grant) {
-      parts.push(info.grant.online ? "在线" : "离线");
+      parts.push(
+        info.grant.builtin
+          ? "项目内置"
+          : info.grant.kind === "ssh"
+            ? "SSH"
+            : info.grant.online
+              ? "在线"
+              : "离线",
+      );
       if (info.cwd) parts.push(info.cwd);
     }
     if (info.locked) parts.push("已锁定");
@@ -4342,7 +4351,16 @@ class ProjectChat extends HTMLElement {
         if (info.grant.os || info.grant.arch) {
           addRow("系统", [info.grant.os, info.grant.arch].filter(Boolean).join(" / "));
         }
-        addRow("连接状态", info.grant.online ? "在线" : "离线");
+        addRow(
+          "连接状态",
+          info.grant.builtin
+            ? "项目内置"
+            : info.grant.kind === "ssh"
+              ? "SSH（按需连接）"
+              : info.grant.online
+                ? "在线"
+                : "离线",
+        );
         addRow(
           info.grant.builtin ? "来源" : "授权人",
           info.grant.builtin ? "项目内置" : info.grant.grantedByName,
@@ -4403,7 +4421,7 @@ class ProjectChat extends HTMLElement {
       const metaParts = grant.builtin
         ? ["项目内置", grant.hostName, ...(grant.defaultCwd ? [grant.defaultCwd] : [])]
         : [
-            grant.online ? "在线" : "离线",
+            grant.kind === "ssh" ? "SSH" : grant.online ? "在线" : "离线",
             `授权人：${grant.grantedByName}`,
             ...(grant.defaultCwd ? [grant.defaultCwd] : []),
           ];

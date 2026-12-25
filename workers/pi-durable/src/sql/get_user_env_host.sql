@@ -2,6 +2,7 @@ select
   "id",
   "user_id",
   "name",
+  "kind",
   "os",
   "arch",
   "hostname",

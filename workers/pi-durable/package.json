@@ -23,6 +23,7 @@
     "@earendil-works/pi-mcp": "^1.11.0",
     "@earendil-works/pi-schema": "^1.11.0",
     "@hono/standard-validator": "^0.4.3",
+    "@workeryard/undershell": "^0.2.0",
     "astro": "^7.5.3",
     "dompurify": "^3.5.2",
     "hono": "^5.0.4",

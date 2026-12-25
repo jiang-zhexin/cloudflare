@@ -140,6 +140,9 @@ importers:
       '@hono/standard-validator':
         specifier: ^0.4.3
         version: 0.4.3(@standard-schema/spec@1.1.0)(hono@5.0.4)
+      '@workeryard/undershell':
+        specifier: ^0.2.0
+        version: 0.2.0
       astro:
         specifier: ^7.5.3
         version: 7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1)
@@ -1761,6 +1764,10 @@ packages:
     resolution: {integrity: sha512-7/3ZZ22mE29z7Y+TPg0xW5/KhvZtTEhgRDBwA4PfxUKRaJBXH+01UO5yJci7YdSlN4Pkej4sehQPaZgEnoDq+A==}
     peerDependencies:
       valibot: ^1.5.0
+
+  '@workeryard/undershell@0.2.0':
+    resolution: {integrity: sha512-DR5BQa3TBaVEbyxYba7UjlqTz/iOqiA/7fc3V86sXu6sA1zL814DoOMiwOcY4M+7zbzHwMNd+AFbyocvBA6X+w==}
+    engines: {node: '>=22'}
 
   agent-base@7.1.4:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
@@ -4335,6 +4342,8 @@ snapshots:
   '@valibot/to-json-schema@1.8.1(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       valibot: 1.6.0(typescript@7.1.2)
+
+  '@workeryard/undershell@0.2.0': {}
 
   agent-base@7.1.4: {}
 

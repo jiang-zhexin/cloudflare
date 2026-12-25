@@ -21,7 +21,9 @@ import {
   type ProjectEnvGrantSummary,
 } from "@/shared/protocol.ts";
 
+import getEnvSshHostForConnect from "../../sql/get_env_ssh_host_for_connect.sql";
 import getProjectEnvGrant from "../../sql/get_project_env_grant.sql";
+import updateEnvHostConnected from "../../sql/update_env_host_connected.sql";
 import updateEnvHostInfo from "../../sql/update_env_host_info.sql";
 import {
   ENV_CHANNEL_SUBPROTOCOL,
@@ -29,6 +31,11 @@ import {
   INTERNAL_ENV_CHANNEL_ID_HEADER,
   INTERNAL_ENV_HOST_ID_HEADER,
 } from "./relay.ts";
+import {
+  openSshPiEnvTransport,
+  remotePlatformToHostOsArch,
+  type DetectedSshPlatform,
+} from "./ssh.ts";
 
 export const POWERSHELL_TOOL_EXTENSION_NAME = "powershell-tool";
 
@@ -118,9 +125,13 @@ export function createProjectPowerShellToolExtension() {
   });
 }
 
+type PoolEntryKind = "sandbox" | "agent" | "ssh";
+
 interface HostConnectionPoolEntry {
   readonly hostId: string;
+  readonly kind: PoolEntryKind;
   readonly connection: Connection;
+  sshRemote?: DetectedSshPlatform;
   disconnect?: () => void;
   inFlight: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -263,7 +274,7 @@ export class ProjectEnvManager {
     }
 
     if (isBuiltinSandboxEnvId(grantId)) {
-      const entry = this.#getOrCreatePoolEntry(BUILTIN_SANDBOX_ENV_ID);
+      const entry = this.#getOrCreatePoolEntry(BUILTIN_SANDBOX_ENV_ID, "sandbox");
       const resolvedCwd = resolveEnvCwd(
         cwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
         BUILTIN_SANDBOX_DEFAULT_HOME,
@@ -312,7 +323,8 @@ export class ProjectEnvManager {
       throw new Error("该对话绑定的执行环境已被撤销或删除，无法执行远端工具。");
     }
 
-    const entry = this.#getOrCreatePoolEntry(grant.host_id, grant.host_user_id);
+    const hostKind: "agent" | "ssh" = grant.host_kind === "ssh" ? "ssh" : "agent";
+    const entry = this.#getOrCreatePoolEntry(grant.host_id, hostKind, grant.host_user_id);
     this.#beginActivity(entry);
     let remoteInfo: RemoteInfo;
     try {
@@ -367,12 +379,14 @@ export class ProjectEnvManager {
 
   async resolveHostOsForGrant(grant: {
     readonly host_id: string;
+    readonly host_kind?: string;
     readonly host_user_id: string;
     readonly host_os: string | null;
     readonly host_hostname: string | null;
   }): Promise<string | undefined> {
     if (grant.host_os) return grant.host_os;
-    const entry = this.#getOrCreatePoolEntry(grant.host_id, grant.host_user_id);
+    const hostKind: "agent" | "ssh" = grant.host_kind === "ssh" ? "ssh" : "agent";
+    const entry = this.#getOrCreatePoolEntry(grant.host_id, hostKind, grant.host_user_id);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HOST_INFO_PROBE_TIMEOUT_MS);
     this.#beginActivity(entry);
@@ -453,28 +467,38 @@ export class ProjectEnvManager {
     }
   }
 
-  #getOrCreatePoolEntry(hostId: string, principalId?: string): HostConnectionPoolEntry {
+  #getOrCreatePoolEntry(
+    hostId: string,
+    kind: PoolEntryKind,
+    principalId?: string,
+  ): HostConnectionPoolEntry {
     const existing = this.#pool.get(hostId);
-    if (existing !== undefined) {
+    if (existing !== undefined && existing.kind === kind) {
       return existing;
     }
-
-    const connection = new Connection({
-      transport: async (token, events, signal) => {
-        const transport = await this.#openTransport(hostId, principalId, token, events, signal);
-        // An environment can outlive an idle guest. End just the stream so
-        // the same Connection can lazily start another serve process.
-        if (principalId === undefined) entry.disconnect = () => events.end("sandbox idle");
-        return transport;
-      },
-    });
+    if (existing !== undefined) {
+      this.#evictPoolEntry(existing);
+    }
 
     const entry: HostConnectionPoolEntry = {
       hostId,
-      connection,
+      kind,
+      connection: undefined as unknown as Connection,
       inFlight: 0,
       idleTimer: null,
     };
+
+    const connection = new Connection({
+      transport: async (token, events, signal) => {
+        const transport = await this.#openTransport(entry, principalId, token, events, signal);
+        // An environment can outlive an idle guest. End just the stream so
+        // the same Connection can lazily start another serve process.
+        if (kind === "sandbox") entry.disconnect = () => events.end("sandbox idle");
+        return transport;
+      },
+    });
+    (entry as { connection: Connection }).connection = connection;
+
     this.#pool.set(hostId, entry);
     return entry;
   }
@@ -528,7 +552,7 @@ export class ProjectEnvManager {
   }
 
   async #openTransport(
-    hostId: string,
+    entry: HostConnectionPoolEntry,
     principalId: string | undefined,
     token: string,
     events: TransportEvents,
@@ -538,10 +562,73 @@ export class ProjectEnvManager {
     if (!projectId) {
       throw new Error("项目未初始化，无法建立执行环境连接。");
     }
-    if (principalId === undefined) {
+    if (entry.kind === "sandbox") {
       return this.#openSandboxTransport(projectId, token, events, signal);
     }
-    return this.#openRemoteTransport(projectId, hostId, principalId, token, events, signal);
+    if (entry.kind === "ssh") {
+      return this.#openSshTransport(entry, token, events, signal);
+    }
+    if (principalId === undefined) {
+      throw new Error("执行环境缺少主机所有者信息。");
+    }
+    return this.#openRemoteTransport(projectId, entry.hostId, principalId, token, events, signal);
+  }
+
+  async #openSshTransport(
+    entry: HostConnectionPoolEntry,
+    token: string,
+    events: TransportEvents,
+    signal: AbortSignal,
+  ): Promise<Transport> {
+    const row = await getEnvSshHostForConnect.run(this.#env.DB, { id: entry.hostId });
+    if (row === null) {
+      throw new Error("SSH 执行机器不存在或已被删除。");
+    }
+
+    const transport = await openSshPiEnvTransport({
+      config: {
+        host: row.ssh_host,
+        port: row.ssh_port,
+        username: row.ssh_username,
+        hostKeyFingerprint: row.host_key_fingerprint,
+      },
+      privateKey: row.private_key,
+      assets: this.#env.ASSETS,
+      cachedRemote: entry.sshRemote,
+      token,
+      events,
+      signal,
+      onPlatformDetected: (remote) => {
+        entry.sshRemote = remote;
+        const { os, arch } = remotePlatformToHostOsArch(remote);
+        if (
+          row.os !== os ||
+          row.arch !== arch ||
+          (remote.hostname && row.hostname !== remote.hostname)
+        ) {
+          void updateEnvHostInfo
+            .run(this.#env.DB, {
+              id: row.id,
+              os,
+              arch,
+              hostname: remote.hostname ?? row.hostname ?? null,
+              updated_at: Date.now(),
+            })
+            .catch(() => undefined);
+        }
+      },
+    });
+
+    const now = Date.now();
+    void updateEnvHostConnected
+      .run(this.#env.DB, {
+        id: row.id,
+        last_connected_at: now,
+        updated_at: now,
+      })
+      .catch(() => undefined);
+
+    return transport;
   }
 
   async #openSandboxTransport(

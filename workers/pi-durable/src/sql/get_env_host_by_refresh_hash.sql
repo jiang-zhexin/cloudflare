@@ -2,6 +2,7 @@ select
   "id",
   "user_id",
   "name",
+  "kind",
   "access_token_hash",
   "access_expires_at",
   "refresh_token_hash",
@@ -13,3 +14,4 @@ select
   "updated_at"
 from "user_env_host"
 where "refresh_token_hash" = :refresh_token_hash
+  and "kind" = 'agent'

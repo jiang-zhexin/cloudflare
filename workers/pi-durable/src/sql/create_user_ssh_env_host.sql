@@ -1,0 +1,35 @@
+insert into "user_env_host" (
+  "id",
+  "user_id",
+  "name",
+  "kind",
+  "os",
+  "arch",
+  "hostname",
+  "last_connected_at",
+  "created_at",
+  "updated_at"
+)
+values (
+  :id,
+  :user_id,
+  :name,
+  'ssh',
+  :os,
+  :arch,
+  :hostname,
+  :last_connected_at,
+  :created_at,
+  :updated_at
+)
+returning
+  "id",
+  "user_id",
+  "name",
+  "kind",
+  "os",
+  "arch",
+  "hostname",
+  "last_connected_at",
+  "created_at",
+  "updated_at"

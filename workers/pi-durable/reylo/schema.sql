@@ -115,15 +115,50 @@ create table "user_env_host" (
   "id" text not null primary key,
   "user_id" text not null,
   "name" text not null,
-  "access_token_hash" text not null,
-  "access_expires_at" integer not null,
-  "refresh_token_hash" text not null,
+  "kind" text not null default 'agent' check ("kind" in ('agent', 'ssh')),
+  "access_token_hash" text,
+  "access_expires_at" integer,
+  "refresh_token_hash" text,
   "os" text,
   "arch" text,
   "hostname" text,
   "last_connected_at" integer,
   "created_at" integer not null,
   "updated_at" integer not null
+);
+
+create table "user_env_ssh_host" (
+  "host_id" text not null primary key references "user_env_host" ("id") on delete cascade,
+  "ssh_host" text not null,
+  "ssh_port" integer not null default 22,
+  "ssh_username" text not null,
+  "host_key_algorithm" text not null,
+  "host_key_fingerprint" text not null,
+  "host_key_public" text not null,
+  "auth_mode" text not null check ("auth_mode" in ('managed', 'imported')),
+  "key_algorithm" text not null,
+  "public_key" text not null,
+  "public_key_fingerprint" text not null,
+  "private_key" text not null,
+  "updated_at" integer not null
+);
+
+create table "ssh_setup_pending" (
+  "id" text not null primary key,
+  "user_id" text not null,
+  "target_host_id" text,
+  "ssh_host" text not null,
+  "ssh_port" integer not null,
+  "ssh_username" text not null,
+  "host_key_algorithm" text not null,
+  "host_key_fingerprint" text not null,
+  "host_key_public" text not null,
+  "key_algorithm" text not null,
+  "public_key" text not null,
+  "public_key_fingerprint" text not null,
+  "private_key" text not null,
+  "expires_at" integer not null,
+  "created_at" integer not null
 );
 
 create table "env_enrollment_code" (
@@ -164,3 +199,5 @@ create index "env_enrollment_code_user_id_idx" on "env_enrollment_code" ("user_i
 create index "env_enrollment_code_expires_at_idx" on "env_enrollment_code" ("expires_at");
 create index "project_env_grant_project_id_idx" on "project_env_grant" ("project_id");
 create index "project_env_grant_host_id_idx" on "project_env_grant" ("host_id");
+create index "ssh_setup_pending_user_id_idx" on "ssh_setup_pending" ("user_id");
+create index "ssh_setup_pending_expires_at_idx" on "ssh_setup_pending" ("expires_at");

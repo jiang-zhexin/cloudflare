@@ -3158,9 +3158,11 @@ export class Session extends DurableObject<Env> {
     const rows = await listProjectEnvGrants.run(this.env.DB, { project_id: projectId });
     if (rows.length === 0) return [builtinSandbox];
 
-    const uniqueHostIds = [...new Set(rows.map((row) => row.host_id))];
+    const agentHostIds = [
+      ...new Set(rows.filter((row) => row.host_kind !== "ssh").map((row) => row.host_id)),
+    ];
     const statuses = await Promise.all(
-      uniqueHostIds.map(async (hostId) => {
+      agentHostIds.map(async (hostId) => {
         try {
           const status = await this.env.ENV_RELAYS.getByName(hostId).getStatus();
           return [hostId, status.online] as const;
@@ -3173,18 +3175,22 @@ export class Session extends DurableObject<Env> {
 
     return [
       builtinSandbox,
-      ...rows.map((row) => ({
-        id: row.id,
-        hostId: row.host_id,
-        alias: row.alias,
-        hostName: row.host_name,
-        defaultCwd: row.default_cwd,
-        grantedBy: row.granted_by,
-        grantedByName: row.granted_by_name,
-        online: onlineByHostId.get(row.host_id) ?? false,
-        os: row.host_os || undefined,
-        arch: row.host_arch || undefined,
-      })),
+      ...rows.map((row) => {
+        const kind: "agent" | "ssh" = row.host_kind === "ssh" ? "ssh" : "agent";
+        return {
+          id: row.id,
+          hostId: row.host_id,
+          alias: row.alias,
+          hostName: row.host_name,
+          defaultCwd: row.default_cwd,
+          grantedBy: row.granted_by,
+          grantedByName: row.granted_by_name,
+          kind,
+          online: kind === "ssh" ? true : (onlineByHostId.get(row.host_id) ?? false),
+          os: row.host_os || undefined,
+          arch: row.host_arch || undefined,
+        };
+      }),
     ];
   }
 

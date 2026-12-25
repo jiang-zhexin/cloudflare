@@ -9,6 +9,7 @@ select
   g."created_at",
   h."user_id" as "host_user_id",
   h."name" as "host_name",
+  h."kind" as "host_kind",
   h."os" as "host_os",
   h."arch" as "host_arch",
   h."hostname" as "host_hostname",

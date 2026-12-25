@@ -1,0 +1,30 @@
+insert into "user_env_ssh_host" (
+  "host_id",
+  "ssh_host",
+  "ssh_port",
+  "ssh_username",
+  "host_key_algorithm",
+  "host_key_fingerprint",
+  "host_key_public",
+  "auth_mode",
+  "key_algorithm",
+  "public_key",
+  "public_key_fingerprint",
+  "private_key",
+  "updated_at"
+)
+values (
+  :host_id,
+  :ssh_host,
+  :ssh_port,
+  :ssh_username,
+  :host_key_algorithm,
+  :host_key_fingerprint,
+  :host_key_public,
+  :auth_mode,
+  :key_algorithm,
+  :public_key,
+  :public_key_fingerprint,
+  :private_key,
+  :updated_at
+)

@@ -2436,7 +2436,7 @@ class ProjectSettings extends HTMLElement {
       const opt = document.createElement("option");
       opt.value = host.id;
       const platform = [host.os, host.arch].filter(Boolean).join("/");
-      const status = host.online ? "在线" : "离线";
+      const status = host.kind === "ssh" ? "SSH" : host.online ? "在线" : "离线";
       opt.textContent = platform
         ? `${host.name} (${status} · ${platform})`
         : `${host.name} (${status})`;
@@ -2470,7 +2470,7 @@ class ProjectSettings extends HTMLElement {
 
       if (aliasEl) aliasEl.textContent = grant.alias;
       if (onlineEl) {
-        onlineEl.textContent = grant.online ? "在线" : "离线";
+        onlineEl.textContent = grant.kind === "ssh" ? "SSH" : grant.online ? "在线" : "离线";
         onlineEl.dataset.online = grant.online ? "true" : "false";
       }
       if (ownerEl) ownerEl.textContent = `授权人：${grant.grantedByName}`;
@@ -2520,7 +2520,8 @@ class ProjectSettings extends HTMLElement {
       for (const grant of detail.envGrants) {
         const opt = document.createElement("option");
         opt.value = grant.id;
-        opt.textContent = `${grant.alias}（${grant.online ? "在线" : "离线"}）`;
+        const statusLabel = grant.kind === "ssh" ? "SSH" : grant.online ? "在线" : "离线";
+        opt.textContent = `${grant.alias}（${statusLabel}）`;
         options.push(opt);
       }
       defaultSelect.replaceChildren(...options);

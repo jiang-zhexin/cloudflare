@@ -86,6 +86,23 @@ export type EnvEnrollmentCodeResult = InferResponseType<
   (typeof rpc)["env-hosts"]["enrollment-codes"]["$post"],
   201
 >;
+export type ProbeSshEnvHostInput = InferRequestType<
+  (typeof rpc)["env-hosts"]["ssh"]["probe"]["$post"]
+>["json"];
+export type ProbeSshEnvHostResult = InferResponseType<
+  (typeof rpc)["env-hosts"]["ssh"]["probe"]["$post"],
+  201
+>;
+export type CreateSshEnvHostInput = InferRequestType<
+  (typeof rpc)["env-hosts"]["ssh"]["$post"]
+>["json"];
+export type GenerateSshHostKeyResult = InferResponseType<
+  (typeof rpc)["env-hosts"][":hostId"]["ssh"]["generate-key"]["$post"],
+  201
+>;
+export type UpdateSshEnvHostInput = InferRequestType<
+  (typeof rpc)["env-hosts"][":hostId"]["ssh"]["$patch"]
+>["json"];
 export type CreateProjectEnvGrantInput = InferRequestType<
   (typeof rpc.projects)[":projectId"]["env-grants"]["$post"]
 >["json"];
@@ -406,6 +423,27 @@ export const apiClient = {
     json: CreateEnvEnrollmentCodeInput = {},
   ): Promise<EnvEnrollmentCodeResult> {
     return unwrap(rpc["env-hosts"]["enrollment-codes"].$post({ json }));
+  },
+
+  probeSshEnvHost(json: ProbeSshEnvHostInput): Promise<ProbeSshEnvHostResult> {
+    return unwrap(rpc["env-hosts"].ssh.probe.$post({ json }));
+  },
+
+  createSshEnvHost(
+    json: CreateSshEnvHostInput,
+  ): Promise<InferResponseType<(typeof rpc)["env-hosts"]["ssh"]["$post"], 201>> {
+    return unwrap(rpc["env-hosts"].ssh.$post({ json }));
+  },
+
+  generateSshHostKey(hostId: string): Promise<GenerateSshHostKeyResult> {
+    return unwrap(rpc["env-hosts"][":hostId"].ssh["generate-key"].$post({ param: { hostId } }));
+  },
+
+  updateSshEnvHost(
+    hostId: string,
+    json: UpdateSshEnvHostInput,
+  ): Promise<InferResponseType<(typeof rpc)["env-hosts"][":hostId"]["ssh"]["$patch"], 200>> {
+    return unwrap(rpc["env-hosts"][":hostId"].ssh.$patch({ param: { hostId }, json }));
   },
 
   updateEnvHost(

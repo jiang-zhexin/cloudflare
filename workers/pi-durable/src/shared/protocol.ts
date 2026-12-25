@@ -279,6 +279,7 @@ export interface ProjectEnvGrantSummary {
   readonly grantedBy: string;
   readonly grantedByName: string;
   readonly online: boolean;
+  readonly kind?: "agent" | "ssh";
   readonly os?: string;
   readonly arch?: string;
   readonly builtin?: boolean;

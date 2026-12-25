@@ -2,6 +2,7 @@ select
   "id",
   "user_id",
   "name",
+  "kind",
   "access_token_hash",
   "access_expires_at",
   "refresh_token_hash",

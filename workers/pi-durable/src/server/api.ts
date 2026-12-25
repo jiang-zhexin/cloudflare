@@ -30,25 +30,32 @@ import createOAuthPendingFlow from "../sql/create_oauth_pending_flow.sql";
 import createProject from "../sql/create_project.sql";
 import createProjectEnvGrant from "../sql/create_project_env_grant.sql";
 import createProjectMcpGrant from "../sql/create_project_mcp_grant.sql";
+import createSshSetupPending from "../sql/create_ssh_setup_pending.sql";
 import createUserCredential from "../sql/create_user_credential.sql";
+import createUserEnvSshConfig from "../sql/create_user_env_ssh_config.sql";
 import createUserMcpServer from "../sql/create_user_mcp_server.sql";
 import createUserOAuthCredential from "../sql/create_user_oauth_credential.sql";
+import createUserSshEnvHost from "../sql/create_user_ssh_env_host.sql";
 import deleteExpiredEnvEnrollmentCodes from "../sql/delete_expired_env_enrollment_codes.sql";
 import deleteExpiredMcpOAuthPendingFlows from "../sql/delete_expired_mcp_oauth_pending_flows.sql";
 import deleteExpiredOAuthDevicePendingFlows from "../sql/delete_expired_oauth_device_pending_flows.sql";
 import deleteExpiredOAuthPendingFlows from "../sql/delete_expired_oauth_pending_flows.sql";
+import deleteExpiredSshSetupPending from "../sql/delete_expired_ssh_setup_pending.sql";
 import deleteOAuthDevicePendingFlow from "../sql/delete_oauth_device_pending_flow.sql";
 import deleteProject from "../sql/delete_project.sql";
 import deleteProjectEnvGrant from "../sql/delete_project_env_grant.sql";
 import deleteProjectMcpGrant from "../sql/delete_project_mcp_grant.sql";
 import deleteProjectMemberEnvGrants from "../sql/delete_project_member_env_grants.sql";
 import deleteProjectMemberMcpGrants from "../sql/delete_project_member_mcp_grants.sql";
+import deleteSshSetupPending from "../sql/delete_ssh_setup_pending.sql";
 import deleteUserCredential from "../sql/delete_user_credential.sql";
 import deleteUserMcpServer from "../sql/delete_user_mcp_server.sql";
+import getEnvSshHostForConnect from "../sql/get_env_ssh_host_for_connect.sql";
 import getOAuthDevicePendingFlow from "../sql/get_oauth_device_pending_flow.sql";
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import getProjectMcpGrant from "../sql/get_project_mcp_grant.sql";
 import getProjectMembership from "../sql/get_project_membership.sql";
+import getSshSetupPending from "../sql/get_ssh_setup_pending.sql";
 import getUserCredential from "../sql/get_user_credential.sql";
 import getUserEnvHost from "../sql/get_user_env_host.sql";
 import getUserMcpServer from "../sql/get_user_mcp_server.sql";
@@ -70,7 +77,9 @@ import updateProjectEnvGrant from "../sql/update_project_env_grant.sql";
 import updateProjectName from "../sql/update_project_name.sql";
 import updateUserCredential from "../sql/update_user_credential.sql";
 import updateUserEnvHostName from "../sql/update_user_env_host_name.sql";
+import updateUserEnvSshConfig from "../sql/update_user_env_ssh_config.sql";
 import updateUserMcpServer from "../sql/update_user_mcp_server.sql";
+import updateUserSshEnvHost from "../sql/update_user_ssh_env_host.sql";
 import { generateEnrollmentCode, sha256Hex } from "./env/crypto.ts";
 import { removeEnvHost } from "./env/hosts.ts";
 import {
@@ -78,6 +87,14 @@ import {
   INTERNAL_ENV_HOST_ID_HEADER,
   type EnvHostLiveStatus,
 } from "./env/relay.ts";
+import {
+  generateManagedEd25519Key,
+  normalizeHostKeyFingerprint,
+  probeSshHostKey,
+  remotePlatformToHostOsArch,
+  testSshConnection,
+  validateImportedPrivateKey,
+} from "./env/ssh.ts";
 import {
   buildCimdDocument,
   buildMcpOAuthClientOptions,
@@ -229,6 +246,49 @@ const updateEnvHostBody = v.object({
   name: requiredText,
 });
 
+// SSH hostnames and usernames disallow whitespace and ASCII control characters (RFC 952 / RFC 4251).
+function hasInvalidSshFieldChar(value: string): boolean {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+const sshFieldSchema = v.pipe(
+  requiredText,
+  v.check((value) => !hasInvalidSshFieldChar(value), "不能包含空白或控制字符。"),
+);
+// TCP port range per RFC 793.
+const sshPortSchema = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(65535));
+
+const probeSshEnvHostBody = v.object({
+  host: sshFieldSchema,
+  port: v.optional(sshPortSchema, 22),
+  username: sshFieldSchema,
+  targetHostId: v.optional(requiredText),
+});
+
+const createSshEnvHostBody = v.object({
+  setupId: requiredText,
+  name: requiredText,
+  confirmedHostKeyFingerprint: requiredText,
+  authMode: v.picklist(["managed", "imported"] as const),
+  privateKey: v.optional(v.string()),
+});
+
+const updateSshEnvHostBody = v.object({
+  name: v.optional(requiredText),
+  host: v.optional(sshFieldSchema),
+  port: v.optional(sshPortSchema),
+  username: v.optional(sshFieldSchema),
+  hostKeySetupId: v.optional(requiredText),
+  confirmedHostKeyFingerprint: v.optional(requiredText),
+  keyAction: v.optional(v.picklist(["keep", "rotate_managed", "import"] as const), "keep"),
+  keySetupId: v.optional(requiredText),
+  privateKey: v.optional(v.string()),
+});
+
 const createProjectEnvGrantBody = v.object({
   hostId: requiredText,
   alias: requiredText,
@@ -241,6 +301,7 @@ const updateProjectEnvGrantBody = v.object({
 });
 
 const ENV_ENROLLMENT_CODE_TTL_MS = 10 * 60 * 1000;
+const SSH_SETUP_PENDING_TTL_MS = 30 * 60 * 1000;
 
 const bindCredentialBody = v.object({
   credentialId: requiredText,
@@ -1402,11 +1463,13 @@ const api = baseApp
         ...rawEnvGrants.map((grant) => grant.granted_by),
       ]),
     ];
-    const uniqueEnvHostIds = [...new Set(rawEnvGrants.map((grant) => grant.host_id))];
+    const agentEnvHostIds = [
+      ...new Set(rawEnvGrants.filter((grant) => grant.host_kind !== "ssh").map((g) => g.host_id)),
+    ];
     const [profiles, envHostStatuses] = await Promise.all([
       c.env.AUTH.getUsersByIds(userIdsToLookup),
       Promise.all(
-        uniqueEnvHostIds.map(async (hostId): Promise<readonly [string, EnvHostLiveStatus]> => {
+        agentEnvHostIds.map(async (hostId): Promise<readonly [string, EnvHostLiveStatus]> => {
           try {
             const status = await c.env.ENV_RELAYS.getByName(hostId).getStatus();
             return [hostId, status];
@@ -1452,16 +1515,18 @@ const api = baseApp
 
     const envGrants = rawEnvGrants.map((row) => {
       const profile = profileById.get(row.granted_by);
+      const kind: "agent" | "ssh" = row.host_kind === "ssh" ? "ssh" : "agent";
       const live = envStatusByHostId.get(row.host_id);
       return {
         id: row.id,
         hostId: row.host_id,
         alias: row.alias,
         hostName: row.host_name,
+        kind,
         defaultCwd: row.default_cwd,
         os: row.host_os ?? null,
         arch: row.host_arch ?? null,
-        online: live?.online ?? false,
+        online: kind === "ssh" ? true : (live?.online ?? false),
         grantedBy: row.granted_by,
         grantedByName: profile?.name ?? row.granted_by_name,
         grantedByEmail: profile?.email ?? null,
@@ -1875,33 +1940,499 @@ const api = baseApp
     const { user } = c.get("auth");
     const rows = await listUserEnvHosts.run(c.env.DB, { user_id: user.id });
     const statuses = await Promise.all(
-      rows.map(async (row): Promise<readonly [string, EnvHostLiveStatus]> => {
-        try {
-          const status = await c.env.ENV_RELAYS.getByName(row.id).getStatus();
-          return [row.id, status];
-        } catch {
-          return [row.id, { online: false }];
-        }
-      }),
+      rows
+        .filter((row) => row.kind !== "ssh")
+        .map(async (row): Promise<readonly [string, EnvHostLiveStatus]> => {
+          try {
+            const status = await c.env.ENV_RELAYS.getByName(row.id).getStatus();
+            return [row.id, status];
+          } catch {
+            return [row.id, { online: false }];
+          }
+        }),
     );
     const statusById = new Map(statuses);
     const hosts = rows.map((row) => {
+      const kind: "agent" | "ssh" = row.kind === "ssh" ? "ssh" : "agent";
       const live = statusById.get(row.id);
       return {
         id: row.id,
         name: row.name,
+        kind,
         os: row.os ?? null,
         arch: row.arch ?? null,
         hostname: row.hostname ?? null,
-        online: live?.online ?? false,
-        connectedAt: live?.connectedAt ?? null,
+        online: kind === "ssh" ? true : (live?.online ?? false),
+        connectedAt: kind === "ssh" ? null : (live?.connectedAt ?? null),
         lastConnectedAt: row.last_connected_at ?? null,
         grantCount: row.grant_count,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ssh:
+          kind === "ssh" &&
+          row.ssh_host !== null &&
+          row.ssh_port !== null &&
+          row.ssh_username !== null
+            ? {
+                host: row.ssh_host,
+                port: row.ssh_port,
+                username: row.ssh_username,
+                hostKeyAlgorithm: row.host_key_algorithm ?? "",
+                hostKeyFingerprint: row.host_key_fingerprint ?? "",
+                authMode:
+                  row.auth_mode === "imported" ? ("imported" as const) : ("managed" as const),
+                keyAlgorithm: row.key_algorithm ?? "",
+                publicKey: row.public_key ?? "",
+                publicKeyFingerprint: row.public_key_fingerprint ?? "",
+              }
+            : null,
       };
     });
     return c.json({ hosts }, 200);
+  })
+  .post("/env-hosts/ssh/probe", sValidator("json", probeSshEnvHostBody), async (c) => {
+    const { user } = c.get("auth");
+    const { host, port, username, targetHostId } = c.req.valid("json");
+    const now = Date.now();
+    await deleteExpiredSshSetupPending.run(c.env.DB, { now });
+
+    let resolvedTargetHostId: string | null = null;
+    if (targetHostId !== undefined) {
+      const existing = await getUserEnvHost.run(c.env.DB, { id: targetHostId, user_id: user.id });
+      if (existing === null || existing.kind !== "ssh") {
+        return c.json({ error: "SSH 执行机器不存在。" }, 404);
+      }
+      resolvedTargetHostId = existing.id;
+    }
+
+    let hostKey;
+    let managedKey;
+    try {
+      [hostKey, managedKey] = await Promise.all([
+        probeSshHostKey(host, port),
+        generateManagedEd25519Key(),
+      ]);
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : "探测 SSH 主机指纹失败。" },
+        400,
+      );
+    }
+
+    const setupId = crypto.randomUUID();
+    const expiresAt = now + SSH_SETUP_PENDING_TTL_MS;
+    await createSshSetupPending.run(c.env.DB, {
+      id: setupId,
+      user_id: user.id,
+      target_host_id: resolvedTargetHostId,
+      ssh_host: host,
+      ssh_port: port,
+      ssh_username: username,
+      host_key_algorithm: hostKey.algorithm,
+      host_key_fingerprint: hostKey.fingerprint,
+      host_key_public: hostKey.publicKey,
+      key_algorithm: managedKey.keyAlgorithm,
+      public_key: managedKey.publicKey,
+      public_key_fingerprint: managedKey.publicKeyFingerprint,
+      private_key: managedKey.privateKeyPem,
+      expires_at: expiresAt,
+      created_at: now,
+    });
+
+    return c.json(
+      {
+        setupId,
+        host,
+        port,
+        username,
+        hostKey,
+        managedKey: {
+          algorithm: managedKey.keyAlgorithm,
+          publicKey: managedKey.publicKey,
+          fingerprint: managedKey.publicKeyFingerprint,
+        },
+        expiresAt,
+      },
+      201,
+    );
+  })
+  .post("/env-hosts/ssh", sValidator("json", createSshEnvHostBody), async (c) => {
+    const { user } = c.get("auth");
+    const { setupId, name, confirmedHostKeyFingerprint, authMode, privateKey } =
+      c.req.valid("json");
+    const now = Date.now();
+    await deleteExpiredSshSetupPending.run(c.env.DB, { now });
+
+    const pending = await getSshSetupPending.run(c.env.DB, { id: setupId, user_id: user.id });
+    if (pending === null || pending.expires_at <= now || pending.target_host_id !== null) {
+      return c.json({ error: "SSH 探测会话不存在或已过期，请重新探测主机指纹。" }, 400);
+    }
+
+    if (normalizeHostKeyFingerprint(confirmedHostKeyFingerprint) !== pending.host_key_fingerprint) {
+      return c.json({ error: "确认的主机指纹与探测结果不一致，请重新核对。" }, 400);
+    }
+
+    let keyAlgorithm: string;
+    let publicKey: string;
+    let publicKeyFingerprint: string;
+    let resolvedPrivateKey: string;
+    if (authMode === "managed") {
+      keyAlgorithm = pending.key_algorithm;
+      publicKey = pending.public_key;
+      publicKeyFingerprint = pending.public_key_fingerprint;
+      resolvedPrivateKey = pending.private_key;
+    } else {
+      try {
+        const validated = await validateImportedPrivateKey(privateKey ?? "");
+        keyAlgorithm = validated.keyAlgorithm;
+        publicKey = validated.publicKey;
+        publicKeyFingerprint = validated.publicKeyFingerprint;
+        resolvedPrivateKey = validated.privateKeyPem;
+      } catch (error) {
+        return c.json(
+          { error: error instanceof Error ? error.message : "SSH 私钥格式无效。" },
+          400,
+        );
+      }
+    }
+
+    let detected;
+    try {
+      detected = await testSshConnection(
+        {
+          host: pending.ssh_host,
+          port: pending.ssh_port,
+          username: pending.ssh_username,
+          hostKeyFingerprint: pending.host_key_fingerprint,
+        },
+        resolvedPrivateKey,
+      );
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "SSH 登录测试失败。" }, 400);
+    }
+
+    const { os, arch } = remotePlatformToHostOsArch(detected);
+    const hostId = crypto.randomUUID();
+    const savedAt = Date.now();
+    await batch(c.env.DB, [
+      createUserSshEnvHost.bindParams({
+        id: hostId,
+        user_id: user.id,
+        name,
+        os,
+        arch,
+        hostname: detected.hostname,
+        last_connected_at: savedAt,
+        created_at: savedAt,
+        updated_at: savedAt,
+      }),
+      createUserEnvSshConfig.bindParams({
+        host_id: hostId,
+        ssh_host: pending.ssh_host,
+        ssh_port: pending.ssh_port,
+        ssh_username: pending.ssh_username,
+        host_key_algorithm: pending.host_key_algorithm,
+        host_key_fingerprint: pending.host_key_fingerprint,
+        host_key_public: pending.host_key_public,
+        auth_mode: authMode,
+        key_algorithm: keyAlgorithm,
+        public_key: publicKey,
+        public_key_fingerprint: publicKeyFingerprint,
+        private_key: resolvedPrivateKey,
+        updated_at: savedAt,
+      }),
+      deleteSshSetupPending.bindParams({ id: setupId, user_id: user.id }),
+    ]);
+
+    return c.json(
+      {
+        host: {
+          id: hostId,
+          name,
+          kind: "ssh" as const,
+          os,
+          arch,
+          hostname: detected.hostname,
+          online: true,
+          connectedAt: null,
+          lastConnectedAt: savedAt,
+          grantCount: 0,
+          createdAt: savedAt,
+          updatedAt: savedAt,
+          ssh: {
+            host: pending.ssh_host,
+            port: pending.ssh_port,
+            username: pending.ssh_username,
+            hostKeyAlgorithm: pending.host_key_algorithm,
+            hostKeyFingerprint: pending.host_key_fingerprint,
+            authMode,
+            keyAlgorithm,
+            publicKey,
+            publicKeyFingerprint,
+          },
+        },
+      },
+      201,
+    );
+  })
+  .post("/env-hosts/:hostId/ssh/generate-key", async (c) => {
+    const { user } = c.get("auth");
+    const hostId = c.req.param("hostId");
+    const now = Date.now();
+    await deleteExpiredSshSetupPending.run(c.env.DB, { now });
+
+    const existing = await getEnvSshHostForConnect.run(c.env.DB, { id: hostId });
+    if (existing === null || existing.user_id !== user.id) {
+      return c.json({ error: "SSH 执行机器不存在。" }, 404);
+    }
+
+    const managedKey = await generateManagedEd25519Key();
+    const keySetupId = crypto.randomUUID();
+    const expiresAt = now + SSH_SETUP_PENDING_TTL_MS;
+    await createSshSetupPending.run(c.env.DB, {
+      id: keySetupId,
+      user_id: user.id,
+      target_host_id: hostId,
+      ssh_host: existing.ssh_host,
+      ssh_port: existing.ssh_port,
+      ssh_username: existing.ssh_username,
+      host_key_algorithm: existing.host_key_algorithm,
+      host_key_fingerprint: existing.host_key_fingerprint,
+      host_key_public: existing.host_key_public,
+      key_algorithm: managedKey.keyAlgorithm,
+      public_key: managedKey.publicKey,
+      public_key_fingerprint: managedKey.publicKeyFingerprint,
+      private_key: managedKey.privateKeyPem,
+      expires_at: expiresAt,
+      created_at: now,
+    });
+
+    return c.json(
+      {
+        keySetupId,
+        key: {
+          algorithm: managedKey.keyAlgorithm,
+          publicKey: managedKey.publicKey,
+          fingerprint: managedKey.publicKeyFingerprint,
+        },
+        expiresAt,
+      },
+      201,
+    );
+  })
+  .patch("/env-hosts/:hostId/ssh", sValidator("json", updateSshEnvHostBody), async (c) => {
+    const { user } = c.get("auth");
+    const hostId = c.req.param("hostId");
+    const body = c.req.valid("json");
+    const now = Date.now();
+    await deleteExpiredSshSetupPending.run(c.env.DB, { now });
+
+    const existing = await getEnvSshHostForConnect.run(c.env.DB, { id: hostId });
+    if (existing === null || existing.user_id !== user.id) {
+      return c.json({ error: "SSH 执行机器不存在。" }, 404);
+    }
+
+    const nextName = body.name ?? existing.name;
+    const nextHost = body.host ?? existing.ssh_host;
+    const nextPort = body.port ?? existing.ssh_port;
+    const nextUsername = body.username ?? existing.ssh_username;
+    const endpointChanged = nextHost !== existing.ssh_host || nextPort !== existing.ssh_port;
+
+    let hostKeyPending = null;
+    if (body.hostKeySetupId !== undefined) {
+      hostKeyPending = await getSshSetupPending.run(c.env.DB, {
+        id: body.hostKeySetupId,
+        user_id: user.id,
+      });
+      if (
+        hostKeyPending === null ||
+        hostKeyPending.expires_at <= now ||
+        hostKeyPending.target_host_id !== hostId
+      ) {
+        return c.json({ error: "主机指纹探测会话不存在或已过期，请重新探测指纹。" }, 400);
+      }
+      if (
+        body.confirmedHostKeyFingerprint === undefined ||
+        normalizeHostKeyFingerprint(body.confirmedHostKeyFingerprint) !==
+          hostKeyPending.host_key_fingerprint
+      ) {
+        return c.json({ error: "请先确认新的主机指纹后再保存。" }, 400);
+      }
+    }
+
+    if (endpointChanged) {
+      if (
+        hostKeyPending === null ||
+        hostKeyPending.ssh_host !== nextHost ||
+        hostKeyPending.ssh_port !== nextPort
+      ) {
+        return c.json({ error: "修改主机地址或端口后，请先重新探测并确认主机指纹。" }, 400);
+      }
+    }
+
+    const nextHostKeyAlgorithm = hostKeyPending
+      ? hostKeyPending.host_key_algorithm
+      : existing.host_key_algorithm;
+    const nextHostKeyFingerprint = hostKeyPending
+      ? hostKeyPending.host_key_fingerprint
+      : existing.host_key_fingerprint;
+    const nextHostKeyPublic = hostKeyPending
+      ? hostKeyPending.host_key_public
+      : existing.host_key_public;
+
+    let nextAuthMode: "managed" | "imported" =
+      existing.auth_mode === "imported" ? "imported" : "managed";
+    let nextKeyAlgorithm = existing.key_algorithm;
+    let nextPublicKey = existing.public_key;
+    let nextPublicKeyFingerprint = existing.public_key_fingerprint;
+    let nextPrivateKey = existing.private_key;
+    let keyPending = null;
+
+    if (body.keyAction === "rotate_managed") {
+      if (body.keySetupId === undefined) {
+        return c.json({ error: "请先生成新的平台托管密钥后再保存。" }, 400);
+      }
+      keyPending = await getSshSetupPending.run(c.env.DB, {
+        id: body.keySetupId,
+        user_id: user.id,
+      });
+      if (
+        keyPending === null ||
+        keyPending.expires_at <= now ||
+        keyPending.target_host_id !== hostId
+      ) {
+        return c.json({ error: "新生成的密钥会话不存在或已过期，请重新生成。" }, 400);
+      }
+      nextAuthMode = "managed";
+      nextKeyAlgorithm = keyPending.key_algorithm;
+      nextPublicKey = keyPending.public_key;
+      nextPublicKeyFingerprint = keyPending.public_key_fingerprint;
+      nextPrivateKey = keyPending.private_key;
+    } else if (body.keyAction === "import") {
+      try {
+        const validated = await validateImportedPrivateKey(body.privateKey ?? "");
+        nextAuthMode = "imported";
+        nextKeyAlgorithm = validated.keyAlgorithm;
+        nextPublicKey = validated.publicKey;
+        nextPublicKeyFingerprint = validated.publicKeyFingerprint;
+        nextPrivateKey = validated.privateKeyPem;
+      } catch (error) {
+        return c.json(
+          { error: error instanceof Error ? error.message : "SSH 私钥格式无效。" },
+          400,
+        );
+      }
+    }
+
+    const connectionConfigChanged =
+      endpointChanged ||
+      nextUsername !== existing.ssh_username ||
+      hostKeyPending !== null ||
+      body.keyAction !== "keep";
+
+    let nextOs = existing.os;
+    let nextArch = existing.arch;
+    let nextHostname = existing.hostname;
+    let nextLastConnectedAt = existing.last_connected_at;
+
+    if (connectionConfigChanged) {
+      let detected;
+      try {
+        detected = await testSshConnection(
+          {
+            host: nextHost,
+            port: nextPort,
+            username: nextUsername,
+            hostKeyFingerprint: nextHostKeyFingerprint,
+          },
+          nextPrivateKey,
+        );
+      } catch (error) {
+        return c.json(
+          { error: error instanceof Error ? error.message : "SSH 登录测试失败。" },
+          400,
+        );
+      }
+      const mapped = remotePlatformToHostOsArch(detected);
+      nextOs = mapped.os;
+      nextArch = mapped.arch;
+      nextHostname = detected.hostname ?? existing.hostname;
+      nextLastConnectedAt = Date.now();
+    }
+
+    const savedAt = Date.now();
+    const deleteIds = [
+      ...new Set(
+        [hostKeyPending?.id, keyPending?.id].filter((id): id is string => id !== undefined),
+      ),
+    ];
+
+    await batch(c.env.DB, [
+      updateUserSshEnvHost.bindParams({
+        id: hostId,
+        user_id: user.id,
+        name: nextName,
+        os: nextOs,
+        arch: nextArch,
+        hostname: nextHostname,
+        last_connected_at: nextLastConnectedAt,
+        updated_at: savedAt,
+      }),
+      updateUserEnvSshConfig.bindParams({
+        host_id: hostId,
+        ssh_host: nextHost,
+        ssh_port: nextPort,
+        ssh_username: nextUsername,
+        host_key_algorithm: nextHostKeyAlgorithm,
+        host_key_fingerprint: nextHostKeyFingerprint,
+        host_key_public: nextHostKeyPublic,
+        auth_mode: nextAuthMode,
+        key_algorithm: nextKeyAlgorithm,
+        public_key: nextPublicKey,
+        public_key_fingerprint: nextPublicKeyFingerprint,
+        private_key: nextPrivateKey,
+        updated_at: savedAt,
+      }),
+      ...deleteIds.map((id) => deleteSshSetupPending.bindParams({ id, user_id: user.id })),
+    ]);
+
+    const affectedProjects = await listEnvHostProjectIds.run(c.env.DB, { host_id: hostId });
+    await Promise.all(
+      affectedProjects.map((row) =>
+        c.env.SESSIONS.getByName(row.project_id)
+          .syncEnvGrants(row.project_id, connectionConfigChanged ? [hostId] : undefined)
+          .catch(() => undefined),
+      ),
+    );
+
+    return c.json(
+      {
+        host: {
+          id: hostId,
+          name: nextName,
+          kind: "ssh" as const,
+          os: nextOs,
+          arch: nextArch,
+          hostname: nextHostname,
+          online: true,
+          connectedAt: null,
+          lastConnectedAt: nextLastConnectedAt,
+          updatedAt: savedAt,
+          ssh: {
+            host: nextHost,
+            port: nextPort,
+            username: nextUsername,
+            hostKeyAlgorithm: nextHostKeyAlgorithm,
+            hostKeyFingerprint: nextHostKeyFingerprint,
+            authMode: nextAuthMode,
+            keyAlgorithm: nextKeyAlgorithm,
+            publicKey: nextPublicKey,
+            publicKeyFingerprint: nextPublicKeyFingerprint,
+          },
+        },
+      },
+      200,
+    );
   })
   .post(
     "/env-hosts/enrollment-codes",
@@ -1921,6 +2452,9 @@ const api = baseApp
         });
         if (host === null) {
           return c.json({ error: "执行机器不存在。" }, 404);
+        }
+        if (host.kind !== "agent") {
+          return c.json({ error: "仅 pi-env agent 机器支持重新配对。" }, 400);
         }
         resolvedTargetHostId = host.id;
         resolvedDefaultName ??= host.name;
@@ -2041,10 +2575,13 @@ const api = baseApp
         throw error;
       }
 
+      const hostKind: "agent" | "ssh" = host.kind === "ssh" ? "ssh" : "agent";
       const [live] = await Promise.all([
-        c.env.ENV_RELAYS.getByName(host.id)
-          .getStatus()
-          .catch(() => ({ online: false })),
+        hostKind === "ssh"
+          ? Promise.resolve({ online: true })
+          : c.env.ENV_RELAYS.getByName(host.id)
+              .getStatus()
+              .catch(() => ({ online: false })),
         c.env.SESSIONS.getByName(projectId).syncEnvGrants(projectId),
       ]);
 
@@ -2055,6 +2592,7 @@ const api = baseApp
             hostId: host.id,
             alias: created.alias,
             hostName: host.name,
+            kind: hostKind,
             defaultCwd: created.default_cwd,
             os: host.os ?? null,
             arch: host.arch ?? null,

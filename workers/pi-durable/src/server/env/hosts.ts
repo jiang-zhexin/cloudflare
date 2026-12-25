@@ -8,9 +8,13 @@ export async function removeEnvHost(env: Env, params: Params): Promise<boolean> 
   if (deleted === null) return false;
 
   await Promise.all([
-    env.ENV_RELAYS.getByName(deleted.id)
-      .disconnect("Host revoked")
-      .catch(() => undefined),
+    ...(deleted.kind === "agent"
+      ? [
+          env.ENV_RELAYS.getByName(deleted.id)
+            .disconnect("Host revoked")
+            .catch(() => undefined),
+        ]
+      : []),
     ...projects.map(({ project_id }) =>
       env.SESSIONS.getByName(project_id)
         .syncEnvGrants(project_id, [deleted.id])
