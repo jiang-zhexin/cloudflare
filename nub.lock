@@ -25,7 +25,7 @@ importers:
     dependencies:
       '@astrojs/cloudflare':
         specifier: ^15.0.0
-        version: 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
+        version: 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
       '@cloudflare/workers-oauth-provider':
         specifier: ^1.5.0
         version: 1.5.0
@@ -34,10 +34,10 @@ importers:
         version: 0.4.3(@standard-schema/spec@1.1.0)(hono@5.0.6)
       astro:
         specifier: ^7.5.3
-        version: 7.5.3(@types/node@26.6.12)(yaml@2.9.1)
+        version: 7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1)
       better-auth:
         specifier: ^1.7.32
-        version: 1.7.32(@opentelemetry/api@1.9.1)
+        version: 1.7.32(@opentelemetry/api@1.9.1)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1)))
       hono:
         specifier: ^5.0.6
         version: 5.0.6
@@ -75,7 +75,7 @@ importers:
     dependencies:
       '@astrojs/cloudflare':
         specifier: ^15.0.0
-        version: 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
+        version: 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
       '@cloudflare/workers-oauth-provider':
         specifier: ^1.5.0
         version: 1.5.0
@@ -87,7 +87,7 @@ importers:
         version: 1.8.1(valibot@1.6.0(typescript@7.1.2))
       astro:
         specifier: ^7.5.3
-        version: 7.5.3(@types/node@26.6.12)(yaml@2.9.1)
+        version: 7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1)
       hono:
         specifier: ^5.0.6
         version: 5.0.6
@@ -112,7 +112,7 @@ importers:
     dependencies:
       '@astrojs/cloudflare':
         specifier: ^15.0.0
-        version: 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
+        version: 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
       '@earendil-works/chord':
         specifier: ^1.12.0
         version: 1.12.0(ws@8.23.1)
@@ -145,7 +145,7 @@ importers:
         version: 0.2.0
       astro:
         specifier: ^7.5.3
-        version: 7.5.3(@types/node@26.6.12)(yaml@2.9.1)
+        version: 7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1)
       dompurify:
         specifier: ^3.5.2
         version: 3.5.2
@@ -177,6 +177,9 @@ importers:
       cf:
         specifier: ^1.4.0
         version: 1.4.0(@types/node@26.6.12)
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1))
 
   workers/unkernel-sandbox:
     dependencies:
@@ -1045,6 +1048,9 @@ packages:
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
 
+  '@jridgewell/trace-mapping@0.3.31':
+    resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
@@ -1705,6 +1711,12 @@ packages:
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
 
+  '@types/chai@5.2.3':
+    resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
+
+  '@types/deep-eql@4.0.2':
+    resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
+
   '@types/estree-jsx@1.0.5':
     resolution: {integrity: sha512-52CcUVNFyfb1A2ALocQw/Dd1BQFNmSdkuC3BkZ6iqhdMfQz7JWOFRuJFloOzjk+6WijU56m9oKXFAXc7o3Towg==}
 
@@ -1869,6 +1881,20 @@ packages:
     peerDependencies:
       valibot: ^1.5.0
 
+  '@vitest/mocker@5.1.2':
+    resolution: {integrity: sha512-UGc97wUIy0Ji2+9GxzHEJiOhiwkaukgE7VYcUNnjpX3sWnwQ8XogmNXX4WyOukxYgKb8Nh2XFa7KId0ZjpmVhQ==}
+    peerDependencies:
+      msw: ^2.4.9 || ^3.0.0
+      vite: ^6.0.0 || ^7.0.0 || ^8.0.0
+    peerDependenciesMeta:
+      msw:
+        optional: true
+      vite:
+        optional: true
+
+  '@vitest/spy@5.1.2':
+    resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
+
   '@workeryard/undershell@0.2.0':
     resolution: {integrity: sha512-DR5BQa3TBaVEbyxYba7UjlqTz/iOqiA/7fc3V86sXu6sA1zL814DoOMiwOcY4M+7zbzHwMNd+AFbyocvBA6X+w==}
     engines: {node: '>=22'}
@@ -1899,6 +1925,10 @@ packages:
   aria-query@5.3.2:
     resolution: {integrity: sha512-COROpnaoap1E2F000S62r6A60uHZnmlvomhfyT2DlTcrY1OrBKn2UhH7qn5wTC9zMvD0AY7csdPSNwKP+7WiQw==}
     engines: {node: '>= 0.4'}
+
+  assertion-error@2.0.1:
+    resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
+    engines: {node: '>=12'}
 
   astro@7.5.3:
     resolution: {integrity: sha512-R1V4+xE3ktJz8q1Tq8237oboYMC28Fh38t0pUx/A7NycT7e+GiAqh77aKHD2NzmG89UqgXYXbAz/cN0JSsraaA==}
@@ -2015,6 +2045,10 @@ packages:
     resolution: {integrity: sha512-GTnhtXyZ8DxHu0Gm7Y1sR+Aqu40M8v1ywq1S6VYVAwMq4lx2+Sjqa7r/y89W63IOspZ25RwDqnE0j2/rv0Shxg==}
     engines: {node: '>=22.19.0'}
     hasBin: true
+
+  chai@6.3.0:
+    resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
+    engines: {node: '>=18'}
 
   change-case@5.4.4:
     resolution: {integrity: sha512-HRQyTk2/YPEkt9TnUPbOpr64Uw3KOicFWPVBb+xiHvd6eBx/qPr9xqfBFDT8P2vWsvvz4jbEkfDe71W3VyNu2w==}
@@ -2164,6 +2198,9 @@ packages:
   error-stack-parser-es@1.0.5:
     resolution: {integrity: sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==}
 
+  es-module-lexer@2.3.2:
+    resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
+
   es-module-lexer@3.0.6:
     resolution: {integrity: sha512-dxejjGGOnn4W1HOwgTTXHJS6aFcjtxe78wgC5RqzukY/OtlU7xkXmWN0EwNfYvMO1obVaWVrghLsyqm8ego/qw==}
 
@@ -2174,6 +2211,13 @@ packages:
     peerDependenciesMeta:
       '@typescript-eslint/types':
         optional: true
+
+  estree-walker@3.0.3:
+    resolution: {integrity: sha512-7RUKfXgSMMkzt6ZuXmqapOurLGPPfgj6l9uRZ7lRGolvk0y2yocc35LdcxKC5PQZdn2DMqioAQ2NoWcrTKmm6g==}
+
+  expect-type@1.4.0:
+    resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
+    engines: {node: '>=12.0.0'}
 
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
@@ -2812,6 +2856,9 @@ packages:
   standardwebhooks@1.4.2:
     resolution: {integrity: sha512-o+vfJtMhDfyEYh9d8qdPcr4OWN7uhru7CARM+sGaGtvc4c8+Sc/tCCFIsixuZK+lGFexM1TRXY4rAKUe7QUHbA==}
 
+  std-env@4.3.0:
+    resolution: {integrity: sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag==}
+
   stringify-entities@4.0.5:
     resolution: {integrity: sha512-jNuI2fNNw5ecxrWmgm90R3iH0Kc/94AQwoQWoSUYphWzvmUA2pjFG34H56Z7Z3FkvH3FpYwwewKAa97oQnPFhw==}
 
@@ -2826,6 +2873,10 @@ packages:
 
   tiny-inflate@1.0.3:
     resolution: {integrity: sha512-pkY1fj1cKHb2seWDy0B16HeWyczlJA9/WW3u3c4z/NiWDsO3DOU5D7nhTLE9CF0yXv/QZFY7sEJmj24dK+Rrqw==}
+
+  tinybench@6.2.6:
+    resolution: {integrity: sha512-0VTuwLCnhglnPcrN1N4QAE2OIjYP25YJy6/o5YEYG6I9vrJ+z60WX4tLgozOyxo4M5P0XwLO/SnwPfH+mlR/Yg==}
+    engines: {node: '>=20.0.0'}
 
   tinyclip@1.0.4:
     resolution: {integrity: sha512-0ZOndeM1XbPFlRTxgJUImbmtGXBvd6sUjre1BjKQwHMBFh2RRNakMprCG11wS087vPmJAyDX62e23jJ1N3a7QQ==}
@@ -3050,6 +3101,47 @@ packages:
       vite:
         optional: true
 
+  vitest@5.1.2:
+    resolution: {integrity: sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==}
+    engines: {node: ^22.12.0 || ^24.0.0 || >=26.0.0}
+    hasBin: true
+    peerDependencies:
+      '@edge-runtime/vm': '*'
+      '@opentelemetry/api': ^1.9.0
+      '@types/node': ^22.0.0 || >=24.0.0
+      '@vitest/browser-playwright': 5.1.2
+      '@vitest/browser-preview': 5.1.2
+      '@vitest/browser-webdriverio': ^5.0.0-beta.5 || >=5.0.0
+      '@vitest/coverage-istanbul': 5.1.2
+      '@vitest/coverage-v8': 5.1.2
+      '@vitest/ui': 5.1.2
+      happy-dom: '*'
+      jsdom: '*'
+      vite: ^6.4.0 || ^7.0.0 || ^8.0.0
+    peerDependenciesMeta:
+      '@edge-runtime/vm':
+        optional: true
+      '@opentelemetry/api':
+        optional: true
+      '@types/node':
+        optional: true
+      '@vitest/browser-playwright':
+        optional: true
+      '@vitest/browser-preview':
+        optional: true
+      '@vitest/browser-webdriverio':
+        optional: true
+      '@vitest/coverage-istanbul':
+        optional: true
+      '@vitest/coverage-v8':
+        optional: true
+      '@vitest/ui':
+        optional: true
+      happy-dom:
+        optional: true
+      jsdom:
+        optional: true
+
   vscode-jsonrpc@10.0.2:
     resolution: {integrity: sha512-U6K7wa1t8jTZf7eoHJLKSNdHE0oi9r/+/4TSXWPSLQ2FSQVMYLR5TvzQHrYjwW/lLjq0eTm+pi8vWz4jSV7o4w==}
     engines: {node: '>=14.17.0'}
@@ -3061,6 +3153,11 @@ packages:
   which@2.0.2:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
+    hasBin: true
+
+  why-is-node-running@3.2.1:
+    resolution: {integrity: sha512-Tb2FUhB4vUsGQlfSquQLYkApkuPAFQXGFzxWKHHumVz2dK+X1RUm/HnID4+TfIGYJ1kTcwOaCk/buYCEJr6YjQ==}
+    engines: {node: '>=20.11'}
     hasBin: true
 
   workerd@1.20261217.1:
@@ -3129,12 +3226,12 @@ snapshots:
       '@emnapi/runtime': 2.0.0-beta.3
       '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
 
-  '@astrojs/cloudflare@15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)':
+  '@astrojs/cloudflare@15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)':
     dependencies:
       '@astrojs/internal-helpers': 0.14.1
       '@astrojs/underscore-redirects': 1.0.5
       '@cloudflare/vite-plugin': 2.2.3(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1))(workerd@1.20261217.1)
-      astro: 7.5.3(@types/node@26.6.12)(yaml@2.9.1)
+      astro: 7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1)
       piccolore: 0.1.3
       prismjs: 1.30.0
       vite: 8.4.6(@types/node@26.6.12)(yaml@2.9.1)
@@ -3974,6 +4071,11 @@ snapshots:
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
 
+  '@jridgewell/trace-mapping@0.3.31':
+    dependencies:
+      '@jridgewell/resolve-uri': 3.1.3
+      '@jridgewell/sourcemap-codec': 1.6.0
+
   '@jridgewell/trace-mapping@0.3.9':
     dependencies:
       '@jridgewell/resolve-uri': 3.1.3
@@ -4405,6 +4507,13 @@ snapshots:
     dependencies:
       tslib: 2.9.1
 
+  '@types/chai@5.2.3':
+    dependencies:
+      '@types/deep-eql': 4.0.2
+      assertion-error: 2.0.1
+
+  '@types/deep-eql@4.0.2': {}
+
   '@types/estree-jsx@1.0.5':
     dependencies:
       '@types/estree': 1.0.11
@@ -4507,6 +4616,17 @@ snapshots:
     dependencies:
       valibot: 1.6.0(typescript@7.1.2)
 
+  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1))':
+    dependencies:
+      '@jridgewell/trace-mapping': 0.3.31
+      '@vitest/spy': 5.1.2
+      estree-walker: 3.0.3
+      magic-string: 1.5.1
+    optionalDependencies:
+      vite: 8.4.6(@types/node@26.6.12)(yaml@2.9.1)
+
+  '@vitest/spy@5.1.2': {}
+
   '@workeryard/undershell@0.2.0': {}
 
   agent-base@7.1.4: {}
@@ -4528,7 +4648,9 @@ snapshots:
 
   aria-query@5.3.2: {}
 
-  astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1):
+  assertion-error@2.0.1: {}
+
+  astro@7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1):
     dependencies:
       '@astrojs/compiler-rs': 0.6.0
       '@astrojs/internal-helpers': 0.14.1
@@ -4583,7 +4705,7 @@ snapshots:
       xxhash-wasm: 1.1.0
       zod: 4.6.7
     optionalDependencies:
-      '@astrojs/cloudflare': 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
+      '@astrojs/cloudflare': 15.0.0(@types/node@26.6.12)(astro@7.5.3(@types/node@26.6.12)(workerd@1.20261217.1)(yaml@2.9.1))(workerd@1.20261217.1)(yaml@2.9.1)
       sharp: 0.35.6(@types/node@26.6.12)
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -4628,7 +4750,7 @@ snapshots:
 
   base64-js@1.5.1: {}
 
-  better-auth@1.7.32(@opentelemetry/api@1.9.1):
+  better-auth@1.7.32(@opentelemetry/api@1.9.1)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1))):
     dependencies:
       '@better-auth/core': 1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5)
       '@better-auth/drizzle-adapter': 1.7.32(@better-auth/core@1.7.32(@better-auth/utils@0.5.3)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.6(zod@4.6.7))(jose@6.3.1)(kysely@0.29.10)(nanostores@1.5.5))(@better-auth/utils@0.5.3)
@@ -4647,6 +4769,8 @@ snapshots:
       kysely: 0.29.10
       nanostores: 1.5.5
       zod: 4.6.7
+    optionalDependencies:
+      vitest: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1))
     transitivePeerDependencies:
       - '@prisma/client'
       - drizzle-orm
@@ -4686,6 +4810,8 @@ snapshots:
       - bufferutil
       - kerberos
       - utf-8-validate
+
+  chai@6.3.0: {}
 
   change-case@5.4.4: {}
 
@@ -4809,11 +4935,19 @@ snapshots:
 
   error-stack-parser-es@1.0.5: {}
 
+  es-module-lexer@2.3.2: {}
+
   es-module-lexer@3.0.6: {}
 
   esrap@2.4.2:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  estree-walker@3.0.3:
+    dependencies:
+      '@types/estree': 1.0.11
+
+  expect-type@1.4.0: {}
 
   extend@3.0.2: {}
 
@@ -5508,6 +5642,8 @@ snapshots:
 
   standardwebhooks@1.4.2: {}
 
+  std-env@4.3.0: {}
+
   stringify-entities@4.0.5:
     dependencies:
       character-entities-html4: 2.1.0
@@ -5526,6 +5662,8 @@ snapshots:
       sax: 1.6.1
 
   tiny-inflate@1.0.3: {}
+
+  tinybench@6.2.6: {}
 
   tinyclip@1.0.4: {}
 
@@ -5677,6 +5815,28 @@ snapshots:
     optionalDependencies:
       vite: 8.4.6(@types/node@26.6.12)(yaml@2.9.1)
 
+  vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1)):
+    dependencies:
+      '@types/chai': 5.2.3
+      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@26.6.12)(yaml@2.9.1))
+      chai: 6.3.0
+      es-module-lexer: 2.3.2
+      expect-type: 1.4.0
+      magic-string: 1.5.1
+      obug: 3.0.0
+      picomatch: 4.0.7
+      std-env: 4.3.0
+      tinybench: 6.2.6
+      tinyexec: 1.6.0
+      tinyglobby: 0.2.17
+      vite: 8.4.6(@types/node@26.6.12)(yaml@2.9.1)
+      why-is-node-running: 3.2.1
+    optionalDependencies:
+      '@opentelemetry/api': 1.9.1
+      '@types/node': 26.6.12
+    transitivePeerDependencies:
+      - msw
+
   vscode-jsonrpc@10.0.2: {}
 
   web-streams-polyfill@3.3.3: {}
@@ -5684,6 +5844,8 @@ snapshots:
   which@2.0.2:
     dependencies:
       isexe: 2.0.0
+
+  why-is-node-running@3.2.1: {}
 
   workerd@1.20261217.1:
     optionalDependencies:

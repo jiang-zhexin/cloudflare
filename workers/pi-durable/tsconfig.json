@@ -6,7 +6,7 @@
     { "path": "../mcp" },
     { "path": "../unkernel-sandbox" }
   ],
-  "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src"],
+  "include": [".astro/types.d.ts", ".cloudflare/types", "*.config.ts", "src", "test"],
   "contentMappers": [
     {
       "package": "reylo"

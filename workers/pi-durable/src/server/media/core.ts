@@ -1,4 +1,3 @@
-import type { Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type {
   ConversationView,
@@ -8,7 +7,11 @@ import type {
 } from "@earendil-works/pi-durable";
 import { env } from "cloudflare:workers";
 
-import { BUILTIN_SANDBOX_ENV_ID, type MediaImageRef } from "@/shared/protocol.ts";
+import {
+  USER_BASH_ENTRY_KIND,
+  BUILTIN_SANDBOX_ENV_ID,
+  type MediaImageRef,
+} from "@/shared/protocol.ts";
 
 export const SHARE_HASH_HEX_LENGTH = 16;
 export const SHARE_SANDBOX_ENV_SLUG = "sandbox";
@@ -427,15 +430,24 @@ export async function projectEntryRecord(
   entry: EntryRecord,
   mediaKey: CryptoKey,
 ): Promise<EntryRecord> {
+  // Context edits and system sections belong to the model, not the chat feed.
+  const { edits: _edits, ...shown } = entry;
+  if (entry.edits !== undefined) entry = shown;
   const model = entry.model;
-  if (!Array.isArray(model) || model.length === 0) return entry;
+  if (!model?.length) return entry;
 
   const counter = { value: 0 };
   let changed = false;
   let nextModel: unknown[] | null = null;
 
   for (let i = 0; i < model.length; i++) {
-    const message: unknown = model[i];
+    const message = model[i]!;
+    if (message.role === "system") {
+      nextModel ??= model.slice(0, i);
+      nextModel.push({ role: "system", content: "", timestamp: message.timestamp });
+      changed = true;
+      continue;
+    }
     if (isRecord(message) && Array.isArray(message.content)) {
       const stripped = await stripContentBlocks(
         message.content,
@@ -468,21 +480,21 @@ export async function projectEntryRecord(
   };
 }
 
-function isEntryRecordLike(value: unknown): value is EntryRecord {
-  return (
-    isRecord(value) &&
-    typeof value.id === "number" &&
-    typeof value.conversationId === "number" &&
-    typeof value.kind === "string"
-  );
-}
-
 async function projectInboxItem(
   item: InboxItem,
   conversationId: number,
   mediaKey: CryptoKey,
 ): Promise<InboxItem> {
-  if (item.mode === "write") return item;
+  // A queued write can itself carry arbitrary model messages. The UI only shows user Bash.
+  if (item.mode === "write")
+    return {
+      id: item.id,
+      mode: item.mode,
+      entry:
+        item.entry.kind === USER_BASH_ENTRY_KIND
+          ? { kind: item.entry.kind, data: item.entry.data ?? null }
+          : {},
+    };
   const counter = { value: 0 };
   const stripped = await stripContentBlocks(
     item.content,
@@ -500,14 +512,6 @@ async function projectInboxItem(
     ...item,
     content: stripped.value as Extract<InboxItem, { mode: "steer" | "followUp" }>["content"],
   };
-}
-
-function isInboxItemLike(value: unknown): value is InboxItem {
-  return (
-    isRecord(value) &&
-    typeof value.id === "number" &&
-    (value.mode === "steer" || value.mode === "followUp" || value.mode === "write")
-  );
 }
 
 async function projectInboxState(
@@ -585,249 +589,45 @@ function stripStrayInlineImages(value: JsonValue): JsonValue {
   return changed && nextObj !== null ? nextObj : value;
 }
 
-async function projectDocsRecord(
-  docs: ConversationView["docs"],
-  conversationId: number,
-  mediaKey: CryptoKey,
-): Promise<ConversationView["docs"]> {
-  let changed = false;
-  let nextDocs: Record<string, (typeof docs)[string]> | null = null;
-  const keys = Object.keys(docs);
-
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    if (key === undefined) continue;
-    const docValue = docs[key];
-    if (docValue === undefined) continue;
-
-    let projected = docValue;
-    if (key === "pi.inbox" && isRecord(docValue) && Array.isArray(docValue.items)) {
-      projected = (await projectInboxState(
-        docValue as unknown as InboxState,
-        conversationId,
-        mediaKey,
-      )) as unknown as (typeof docs)[string];
-    } else {
-      projected = stripStrayInlineImages(docValue) as (typeof docs)[string];
-    }
-
-    if (projected !== docValue) {
-      if (nextDocs === null) {
-        nextDocs = {};
-        for (let j = 0; j < i; j++) {
-          const prevKey = keys[j];
-          if (prevKey !== undefined) {
-            const prevVal = docs[prevKey];
-            if (prevVal !== undefined) nextDocs[prevKey] = prevVal;
-          }
-        }
-      }
-      changed = true;
-    }
-    if (nextDocs !== null) {
-      nextDocs[key] = projected;
-    }
-  }
-
-  return changed && nextDocs !== null ? nextDocs : docs;
-}
-
-/**
- * Pure copy-on-write projection of a ConversationView for outbound WebSocket delivery.
- */
-export async function projectConversationView(
-  view: ConversationView,
-  conversationId: number,
-  mediaKey: CryptoKey,
-): Promise<ConversationView> {
-  let entriesChanged = false;
-  let nextEntries: EntryRecord[] | null = null;
-
-  for (let i = 0; i < view.entries.length; i++) {
-    const entry = view.entries[i];
-    if (entry === undefined) continue;
-    const projected = await projectEntryRecord(entry, mediaKey);
-    if (projected !== entry) {
-      if (nextEntries === null) nextEntries = view.entries.slice(0, i);
-      entriesChanged = true;
-    }
-    if (nextEntries !== null) nextEntries.push(projected);
-  }
-
-  const nextDocs = await projectDocsRecord(view.docs, conversationId, mediaKey);
-  if (!entriesChanged && nextDocs === view.docs) return view;
-
-  return {
-    ...view,
-    ...(entriesChanged && nextEntries !== null ? { entries: nextEntries } : {}),
-    ...(nextDocs !== view.docs ? { docs: nextDocs } : {}),
-  };
-}
-
-async function projectSetValue(
-  path: readonly (string | number)[],
-  value: JsonValue,
-  conversationId: number,
-  mediaKey: CryptoKey,
-): Promise<JsonValue> {
-  if (path[0] === "entries") {
-    if (path.length === 1 && Array.isArray(value)) {
-      let changed = false;
-      const mapped = await Promise.all(
-        value.map(async (item) => {
-          if (!isEntryRecordLike(item)) return stripStrayInlineImages(item);
-          const projected = await projectEntryRecord(item, mediaKey);
-          if (projected !== item) changed = true;
-          return projected as unknown as JsonValue;
-        }),
-      );
-      return changed ? mapped : value;
-    }
-    if (path.length === 2 && isEntryRecordLike(value)) {
-      return (await projectEntryRecord(value, mediaKey)) as unknown as JsonValue;
-    }
-    return stripStrayInlineImages(value);
-  }
-
-  if (path[0] === "docs") {
-    if (path.length === 1 && isRecord(value)) {
-      return (await projectDocsRecord(
-        value as unknown as ConversationView["docs"],
-        conversationId,
-        mediaKey,
-      )) as unknown as JsonValue;
-    }
-    if (
-      path.length === 2 &&
-      path[1] === "pi.inbox" &&
-      isRecord(value) &&
-      Array.isArray(value.items)
-    ) {
-      return (await projectInboxState(
-        value as unknown as InboxState,
-        conversationId,
-        mediaKey,
-      )) as unknown as JsonValue;
-    }
-    if (path[1] === "pi.inbox" && path[2] === "items") {
-      if (path.length === 3 && Array.isArray(value)) {
-        let changed = false;
-        const mapped = await Promise.all(
-          value.map(async (item) => {
-            if (!isInboxItemLike(item)) return stripStrayInlineImages(item);
-            const projected = await projectInboxItem(item, conversationId, mediaKey);
-            if (projected !== item) changed = true;
-            return projected as unknown as JsonValue;
-          }),
-        );
-        return changed ? mapped : value;
-      }
-      if (path.length === 4 && isInboxItemLike(value)) {
-        return (await projectInboxItem(value, conversationId, mediaKey)) as unknown as JsonValue;
-      }
-    }
-  }
-
-  return stripStrayInlineImages(value);
-}
-
-/**
- * Pure copy-on-write projection of a Chord Delta Op batch before sending over WebSocket.
- */
-export async function projectOps(
-  ops: readonly Op[],
-  conversationId: number,
-  mediaKey: CryptoKey,
-): Promise<readonly Op[]> {
-  let changed = false;
-  let nextOps: Op[] | null = null;
-
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i];
-    if (op === undefined) continue;
-
-    let projected: Op = op;
-    switch (op[0]) {
-      case "r": {
-        const value = op[1];
-        if (isRecord(value) && Array.isArray(value.entries) && isRecord(value.docs)) {
-          const nextView = await projectConversationView(
-            value as unknown as ConversationView,
-            conversationId,
-            mediaKey,
+/** One mapper per watch. Revisions from Durable share unchanged records and docs.
+ * Only diff the projected values, so a splice, reconnect and a history page agree. */
+export function createViewProjector(conversationId: number, mediaKey: CryptoKey) {
+  const cache = new WeakMap<EntryRecord, Promise<EntryRecord>>();
+  let raw: ConversationView | undefined;
+  let previous: ConversationView | undefined;
+  return async (view: ConversationView): Promise<ConversationView> => {
+    const entries =
+      previous && raw?.entries === view.entries
+        ? previous.entries
+        : await Promise.all(
+            view.entries.map((entry) => {
+              let result = cache.get(entry);
+              if (!result) {
+                result = projectEntryRecord(entry, mediaKey);
+                cache.set(entry, result);
+              }
+              return result;
+            }),
           );
-          if (nextView !== (value as unknown)) {
-            projected = ["r", nextView as unknown as JsonValue];
-          }
-        } else {
-          const nextVal = stripStrayInlineImages(value);
-          if (nextVal !== value) projected = ["r", nextVal];
-        }
-        break;
-      }
-      case "s": {
-        const nextVal = await projectSetValue(op[1], op[2], conversationId, mediaKey);
-        if (nextVal !== op[2]) {
-          projected = ["s", op[1], nextVal];
-        }
-        break;
-      }
-      case "p": {
-        const path = op[1];
-        const items = op[4];
-        if (items.length > 0) {
-          let itemsChanged = false;
-          let nextItems: JsonValue[] | null = null;
-          const isEntriesSplice = path.length === 1 && path[0] === "entries";
-          const isInboxSplice =
-            path.length === 3 &&
-            path[0] === "docs" &&
-            path[1] === "pi.inbox" &&
-            path[2] === "items";
-
-          for (let j = 0; j < items.length; j++) {
-            const item = items[j];
-            if (item === undefined) continue;
-            let nextItem: JsonValue = item;
-            if (isEntriesSplice && isEntryRecordLike(item)) {
-              nextItem = (await projectEntryRecord(item, mediaKey)) as unknown as JsonValue;
-            } else if (isInboxSplice && isInboxItemLike(item)) {
-              nextItem = (await projectInboxItem(
-                item,
-                conversationId,
-                mediaKey,
-              )) as unknown as JsonValue;
-            } else {
-              nextItem = stripStrayInlineImages(item);
-            }
-            if (nextItem !== item) {
-              if (nextItems === null) nextItems = items.slice(0, j);
-              itemsChanged = true;
-            }
-            if (nextItems !== null) nextItems.push(nextItem);
-          }
-
-          if (itemsChanged && nextItems !== null) {
-            projected = ["p", path, op[2], op[3], nextItems];
-          }
-        }
-        break;
-      }
-      case "d":
-      case "a":
-      case "t":
-      case "m":
-        break;
+    const docs: Record<string, ConversationView["docs"][string]> = {};
+    for (const key of ["pi.live", "pi.usage", "pi.agent", "pi.inbox"]) {
+      const value = view.docs[key];
+      if (!value) continue;
+      if (previous && raw?.docs[key] === value) docs[key] = previous.docs[key]!;
+      else if (key === "pi.inbox")
+        docs[key] = await projectInboxState(value as InboxState, conversationId, mediaKey);
+      else if (key === "pi.agent") {
+        const { model, thinkingLevel } = value;
+        docs[key] = {
+          ...(model === undefined ? {} : { model }),
+          ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        };
+      } else docs[key] = stripStrayInlineImages(value) as typeof value;
     }
-
-    if (projected !== op) {
-      if (nextOps === null) nextOps = ops.slice(0, i);
-      changed = true;
-    }
-    if (nextOps !== null) nextOps.push(projected);
-  }
-
-  return changed && nextOps !== null ? nextOps : ops;
+    raw = view;
+    previous = { ...view, entries, docs };
+    return previous;
+  };
 }
 
 /**

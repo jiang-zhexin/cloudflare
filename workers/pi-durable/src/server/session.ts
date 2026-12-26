@@ -1,7 +1,8 @@
 import { posix, win32 } from "node:path";
 
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import { copyJson } from "@earendil-works/chord/json";
+import { diffRevisions } from "@earendil-works/chord/delta";
+import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import { OutputBuffer } from "@earendil-works/chord/output";
 import type { ImageContent, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
@@ -102,9 +103,8 @@ import {
   importMediaSecretKey,
   isValidShareFilename,
   mimeTypeForFilename,
-  projectConversationView,
+  createViewProjector,
   projectEntryRecord,
-  projectOps,
   SHARE_DIR_SEGMENTS,
   SHARE_HASH_HEX_LENGTH,
   signEntryImageToken,
@@ -3324,7 +3324,8 @@ export class Session extends DurableObject<Env> {
       lastEntryId: lastPersistedEntryId,
     });
 
-    const projectedView = await projectConversationView(view.value, conversationId, this.#mediaKey);
+    const project = createViewProjector(conversationId, this.#mediaKey);
+    let projectedView = await project(view.value);
     if (this.#views.get(socket) !== view) return watchId;
 
     this.#send(socket, {
@@ -3355,7 +3356,12 @@ export class Session extends DurableObject<Env> {
           setConnectionState(socket, { ...current, lastEntryId: latestId });
         }
       }
-      const projected = await projectOps(call.ops, conversationId, this.#mediaKey);
+      const next = await project(call.value);
+      const projected = diffRevisions(
+        projectedView as unknown as JsonValue,
+        next as unknown as JsonValue,
+      );
+      projectedView = next;
       if (this.#views.get(socket) !== view) return;
       this.#send(socket, {
         type: "conversation.ops",
