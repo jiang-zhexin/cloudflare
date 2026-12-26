@@ -112,10 +112,6 @@ const clientCommandSchema = v.pipe(
       type: v.literal("conversation.open"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
-      afterEntryId: v.optional(positiveInt),
-      windowMin: v.optional(
-        v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_ENTRY_PAGE)),
-      ),
     }),
     v.object({
       type: v.literal("conversation.detach"),
