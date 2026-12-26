@@ -380,6 +380,11 @@ export interface ConversationTreeNode {
   readonly isForkPoint?: boolean;
 }
 
+/** A compaction marker can sit inside a turn. At that exact entry the marker wins. */
+export function findForkNode(nodes: readonly ConversationTreeNode[], at: number) {
+  return nodes.findLast((node) => node.entryId <= at && at <= node.forkAtEntryId);
+}
+
 export interface ConversationTreeBranch {
   readonly id: number;
   readonly title?: string;

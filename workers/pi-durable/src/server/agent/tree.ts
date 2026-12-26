@@ -2,6 +2,7 @@ import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-
 import type { ConversationRecord, EntryRecord } from "@earendil-works/pi-durable";
 
 import {
+  findForkNode,
   SCHEDULE_REPORT_ENTRY_KIND,
   SCHEDULE_TRIGGER_ENTRY_KIND,
   USER_BASH_ENTRY_KIND,
@@ -397,13 +398,12 @@ export function createConversationTreeBuilder(
     }
 
     if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
-      activeTurn = null;
-      const firstModel = entry.model?.[0];
-      const resetText =
-        entry.kind === "pi.reset" && isUserMessage(firstModel)
-          ? extractUserContentSummary(firstModel.content).rawText
-          : "";
-      const isSummaryReset = resetText.includes("<summary>");
+      // Compaction changes model context, not the turn that owns the next tool call or reply.
+      const isCompaction =
+        entry.kind === "pi.compaction" ||
+        (isUserMessage(first) &&
+          extractUserContentSummary(first.content).rawText.includes("<summary>"));
+      if (!isCompaction) activeTurn = null;
       nodes.push({
         id: `turn-${entry.id}`,
         entryId: entry.id,
@@ -411,28 +411,23 @@ export function createConversationTreeBuilder(
         conversationId,
         role: "system",
         speaker: "系统",
-        preview:
-          entry.kind === "pi.compaction" || isSummaryReset ? "上下文已压缩摘要" : "上下文已重置",
+        preview: isCompaction ? "上下文已压缩摘要" : "上下文已重置",
         toolCount: 0,
       });
     }
   }
 
   function finish() {
-    const summaries: ConversationTreeNode[] = nodes.map((node) => {
-      let isForkPoint = false;
-      for (const forkAt of forkAtEntryIds) {
-        if (forkAt >= node.entryId && forkAt <= node.forkAtEntryId) {
-          isForkPoint = true;
-          break;
-        }
-      }
-      return {
-        ...node,
-        toolCount: node.toolCount > 0 ? node.toolCount : undefined,
-        isForkPoint: isForkPoint || undefined,
-      };
-    });
+    const forkPoints = new Set<ConversationTreeNode>();
+    for (const at of forkAtEntryIds) {
+      const node = findForkNode(nodes, at);
+      if (node) forkPoints.add(node);
+    }
+    const summaries: ConversationTreeNode[] = nodes.map((node) => ({
+      ...node,
+      toolCount: node.toolCount > 0 ? node.toolCount : undefined,
+      isForkPoint: forkPoints.has(node) || undefined,
+    }));
     return { ownEntryCount, nodes: summaries };
   }
   return { append, finish };

@@ -1,7 +1,8 @@
-import type {
-  ConversationTreeBranch,
-  ConversationTreeNode,
-  ConversationTreeSnapshot,
+import {
+  findForkNode,
+  type ConversationTreeBranch,
+  type ConversationTreeNode,
+  type ConversationTreeSnapshot,
 } from "@/shared/protocol.ts";
 
 export interface TreeRenderOptions {
@@ -68,23 +69,10 @@ function buildAttachments(tree: ConversationTreeSnapshot): BranchAttachMap {
     const parent = byId.get(branch.parent.conversationId);
     if (parent === undefined) continue;
 
-    let matchedNode: ConversationTreeNode | undefined;
-    for (const node of parent.nodes) {
-      if (branch.parent.at >= node.entryId && branch.parent.at <= node.forkAtEntryId) {
-        matchedNode = node;
-        break;
-      }
-    }
-    // Fallback: attach to the nearest earlier node in the parent if parent.at fell between turns.
-    if (matchedNode === undefined) {
-      for (let i = parent.nodes.length - 1; i >= 0; i--) {
-        const candidate = parent.nodes[i];
-        if (candidate !== undefined && candidate.entryId <= branch.parent.at) {
-          matchedNode = candidate;
-          break;
-        }
-      }
-    }
+    const { at } = branch.parent;
+    // Fall back to the nearest earlier node for entries between turns.
+    const matchedNode =
+      findForkNode(parent.nodes, at) ?? parent.nodes.findLast((node) => node.entryId <= at);
 
     if (matchedNode !== undefined) {
       const key = `${parent.id}:${matchedNode.id}`;
