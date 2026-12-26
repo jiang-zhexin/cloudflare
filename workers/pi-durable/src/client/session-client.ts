@@ -3,6 +3,7 @@ import type { ModelRef } from "@earendil-works/pi-durable";
 import {
   type ClientCommand,
   type CommandResult,
+  type ReturnedInput,
   type FileSearchResultPayload,
   type ServerEvent,
   type ThinkingLevel,
@@ -45,6 +46,7 @@ export class PiSessionClient extends EventTarget {
   #reconnectTimer: number | null = null;
   #reconnectAttempt = 0;
   #watchId: number | undefined;
+  #supportsReturns = false;
   #navigation = 0;
   #treeRequest = 0;
   #model: ConversationModel | undefined;
@@ -331,6 +333,28 @@ export class PiSessionClient extends EventTarget {
     }
   }
 
+  withdraw(submissionId: number) {
+    const conversationId = this.#active();
+    if (conversationId !== null)
+      this.#command({ type: "conversation.withdraw", conversationId, submissionId });
+  }
+
+  onReturn?: (conversationId: number, input: ReturnedInput) => void;
+  async #takeReturns(conversationId: number) {
+    try {
+      while (this.onReturn && this.#active() === conversationId) {
+        const { returned } = await this.#request({
+          type: "conversation.takeReturn",
+          conversationId,
+        });
+        if (!returned) return;
+        this.onReturn(conversationId, returned);
+      }
+    } catch (e) {
+      if (!(e instanceof Disconnected)) this.#update({ error: (e as Error).message });
+    }
+  }
+
   #receive(event: ServerEvent) {
     const state = this.#state;
     switch (event.type) {
@@ -343,10 +367,14 @@ export class PiSessionClient extends EventTarget {
         return;
       }
       case "session.snapshot": {
+        this.#supportsReturns = event.protocol === 2;
         const { conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel } = event;
         this.#update({ conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel });
         return;
       }
+      case "returns.available":
+        void this.#takeReturns(event.conversationId);
+        return;
       case "conversation.view": {
         const id = event.conversationId;
         if ((state.pendingConversationId ?? state.activeConversationId) !== id) return;
@@ -378,6 +406,7 @@ export class PiSessionClient extends EventTarget {
           loadingOlder: false,
           error: null,
         });
+        if (this.#supportsReturns) void this.#takeReturns(id);
         return;
       }
       case "conversation.ops":
@@ -426,6 +455,7 @@ export class PiSessionClient extends EventTarget {
       if (this.#socket !== socket) return;
       this.#reconnectAttempt = 0;
       this.#watchId = undefined;
+      this.#supportsReturns = false;
       const target = this.#state.pendingConversationId ?? this.#state.activeConversationId;
       this.#update({ connection: "connected", error: null });
       if (target !== null) this.openConversation(target);

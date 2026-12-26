@@ -12,6 +12,7 @@ import {
   type ScheduleTriggerEntryData,
   type UserBashEntryData,
 } from "@/shared/protocol.ts";
+import { userMessage, USER_ENTRY } from "@/shared/user-message.ts";
 
 export interface ConversationMetaEntry {
   readonly title?: string;
@@ -185,12 +186,6 @@ function extractUserContentSummary(content: UserMessage["content"]): {
   return { rawText: textParts.join("\n"), imageCount };
 }
 
-function parseAttributedUser(raw: string): { speaker: string; text: string } {
-  const match = /^\[([^\]\n]+)\](?:\n([\s\S]*))?$/.exec(raw);
-  if (!match) return { speaker: "用户", text: raw };
-  return { speaker: match[1] ?? "用户", text: match[2] ?? "" };
-}
-
 function extractSingleLinePreview(raw: string, maxLen = 110): string {
   for (const line of raw.split(/\r?\n/)) {
     const cleaned = line
@@ -266,9 +261,9 @@ export function createConversationTreeBuilder(
     ownEntryCount++;
     const first = entry.model?.[0];
 
-    if (entry.kind === "pi.user" && isUserMessage(first)) {
-      const { rawText, imageCount } = extractUserContentSummary(first.content);
-      const { speaker, text } = parseAttributedUser(rawText);
+    if ((entry.kind === USER_ENTRY || entry.kind === "pi.user") && isUserMessage(first)) {
+      const { imageCount } = extractUserContentSummary(first.content);
+      const { speaker, text } = userMessage(entry, first.content);
       const textPreview = extractSingleLinePreview(text);
       const imageLabel =
         imageCount === 0 ? "" : imageCount === 1 ? "[图片]" : `[${imageCount} 张图片]`;

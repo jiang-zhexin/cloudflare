@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import { diffRevisions } from "@earendil-works/chord/delta";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import { OutputBuffer } from "@earendil-works/chord/output";
-import type { ImageContent, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
@@ -32,7 +32,6 @@ import {
   ROOT_CONVERSATION_ID,
   type SubmissionId,
   type Tx,
-  type UserInput,
   type Wake,
   type WatchHandle,
 } from "@earendil-works/pi-durable";
@@ -65,13 +64,13 @@ import {
   type ConversationTreeSnapshot,
   type FileSearchResultPayload,
   type ProjectEnvGrantSummary,
-  type PromptImageInput,
   type ScopedModelRef,
   type ScopedModelType,
   type ServerEvent,
   type ThinkingLevel,
   type UserBashEntryData,
 } from "@/shared/protocol.ts";
+import type { Author } from "@/shared/user-message.ts";
 
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
@@ -94,6 +93,7 @@ import {
 } from "./env/client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env/crypto.ts";
 import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env/relay.ts";
+import { attributedInput, requestKey, saveReturns, takeReturn, withdraw } from "./inputs.ts";
 import { ProjectMcpManager } from "./mcp.ts";
 import { EnvMcpManager } from "./mcp/env.ts";
 import {
@@ -215,6 +215,7 @@ function formatUserBashModelText(data: UserBashEntryData): string {
 
 type ConversationCommandReceipt = {
   command: "prompt.submit" | "conversation.fork" | "bash.exec";
+  started?: boolean;
   conversationId: ConversationId;
 };
 
@@ -236,6 +237,7 @@ type SessionConnectionState = {
   readonly userId: string;
   readonly username: string;
   readonly conversationId?: number;
+  readonly v2?: boolean;
   readonly lastEntryId?: number;
   readonly watchId?: number;
 };
@@ -364,24 +366,6 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
     // The socket is already closed or no longer reachable.
   }
 };
-
-function buildAttributedUserInput(
-  username: string,
-  text: string,
-  images?: readonly PromptImageInput[],
-): UserInput {
-  const attributedText = `[${username}]\n${text}`;
-  if (!images || images.length === 0) {
-    return attributedText;
-  }
-  const textBlock: TextContent = { type: "text", text: attributedText };
-  const imageBlocks: ImageContent[] = images.map((img) => ({
-    type: "image",
-    data: img.data,
-    mimeType: img.mimeType,
-  }));
-  return [textBlock, ...imageBlocks];
-}
 
 function hasAgentExtension(extensions: AgentState["extensions"], name: string): boolean {
   if (extensions === undefined) return false;
@@ -1737,7 +1721,11 @@ export class Session extends DurableObject<Env> {
     const server = pair[1];
 
     this.ctx.acceptWebSocket(server);
-    setConnectionState(server, { userId, username });
+    setConnectionState(server, {
+      userId,
+      username,
+      v2: new URL(request.url).searchParams.get("v") === "2",
+    });
 
     try {
       await this.#connect(server);
@@ -1868,7 +1856,7 @@ export class Session extends DurableObject<Env> {
   }
 
   async #submitPromptInternal(
-    username: string,
+    author: Author,
     input: Extract<ClientCommand, { type: "prompt.submit" }>,
   ): Promise<{
     readonly conversationId: ConversationId;
@@ -1984,7 +1972,7 @@ export class Session extends DurableObject<Env> {
     const submission = await conversation.submit(
       {
         type: "input",
-        content: buildAttributedUserInput(username, text, images),
+        ...attributedInput(author, text, images),
         requestId: input.requestId,
         whenBusy: input.whenBusy,
       },
@@ -1995,7 +1983,7 @@ export class Session extends DurableObject<Env> {
   }
 
   async #forkConversationInternal(
-    username: string,
+    author: Author,
     sourceId: ConversationId,
     input: Extract<ClientCommand, { type: "conversation.fork" }>,
   ): Promise<{
@@ -2182,7 +2170,7 @@ export class Session extends DurableObject<Env> {
       const submission = await forkedConversation.submit(
         {
           type: "input",
-          content: buildAttributedUserInput(username, initialText, images),
+          ...attributedInput(author, initialText, images),
           requestId: input.requestId,
           whenBusy: "followUp",
         },
@@ -2253,6 +2241,10 @@ export class Session extends DurableObject<Env> {
   }
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
+    const connection = connectionState(socket);
+    if (!connection) throw new Error("Session closed");
+    const author = { id: connection.userId, name: connection.username };
+    const requestId = requestKey(author.id, command);
     switch (command.type) {
       case "conversation.open": {
         await this.#requireConversation(command.conversationId as ConversationId);
@@ -2282,6 +2274,7 @@ export class Session extends DurableObject<Env> {
           setConnectionState(socket, {
             userId: state.userId,
             username: state.username,
+            v2: state.v2,
             watchId: state.watchId,
           });
         }
@@ -2349,6 +2342,7 @@ export class Session extends DurableObject<Env> {
             setConnectionState(conn, {
               userId: connState.userId,
               username: connState.username,
+              v2: connState.v2,
               watchId: connState.watchId,
             });
             this.#send(conn, { type: "conversation.deleted", conversationId: deletedId });
@@ -2366,13 +2360,12 @@ export class Session extends DurableObject<Env> {
       }
 
       case "conversation.fork": {
-        const state = connectionState(socket);
         const forkResult = await this.#forkConversationInternal(
-          state?.username ?? "User",
+          author,
           command.conversationId as ConversationId,
-          command,
+          { ...command, requestId },
         );
-        await this.#watchConversation(socket, forkResult.conversationId);
+        if (!connection.v2) await this.#watchConversation(socket, forkResult.conversationId);
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2431,16 +2424,15 @@ export class Session extends DurableObject<Env> {
       }
 
       case "prompt.submit": {
-        const state = connectionState(socket);
         if (command.conversationId !== undefined) {
           await this.#ensureViewsRestoredForConversation(
             command.conversationId as ConversationId,
             socket,
           );
         }
-        const result = await this.#submitPromptInternal(state?.username ?? "User", command);
+        const result = await this.#submitPromptInternal(author, { ...command, requestId });
 
-        if (command.conversationId === undefined) {
+        if (!connection.v2 && command.conversationId === undefined) {
           await this.#watchConversation(socket, result.conversationId);
         }
 
@@ -2534,12 +2526,39 @@ export class Session extends DurableObject<Env> {
         return;
       }
 
+      case "conversation.takeReturn": {
+        const cid = command.conversationId as ConversationId;
+        await this.#requireConversation(cid);
+        const returned = await takeReturn(this.#harness, cid, author.id);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          returned,
+        });
+        return;
+      }
+      case "conversation.withdraw":
       case "conversation.abort": {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
         await this.#ensureViewsRestoredForConversation(conversation.id, socket);
-        await conversation.abort(BACKGROUND_CONTEXT);
+        const cid = conversation.id;
+        const owners =
+          command.type === "conversation.withdraw"
+            ? await withdraw(this.#harness, cid, author.id, command.submissionId as SubmissionId)
+            : await saveReturns(
+                this.#harness,
+                cid,
+                (await conversation.abort(BACKGROUND_CONTEXT)).withdrawn,
+              );
+        for (const peer of this.#connections()) {
+          const state = connectionState(peer);
+          if (state?.v2 && state.conversationId === cid && owners.has(state.userId))
+            this.#send(peer, { type: "returns.available", conversationId: cid });
+        }
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2618,16 +2637,15 @@ export class Session extends DurableObject<Env> {
       }
 
       case "bash.exec": {
-        const state = connectionState(socket);
         if (command.conversationId !== undefined) {
           await this.#ensureViewsRestoredForConversation(
             command.conversationId as ConversationId,
             socket,
           );
         }
-        const started = await this.#startUserBash(state?.username ?? "User", command);
+        const started = await this.#startUserBash(author.name, { ...command, requestId });
 
-        if (command.conversationId === undefined) {
+        if (!connection.v2 && command.conversationId === undefined) {
           await this.#watchConversation(socket, started.conversationId);
         }
 
@@ -2919,6 +2937,17 @@ export class Session extends DurableObject<Env> {
       await this.#broadcastSessionSnapshot();
     }
 
+    // Reserve before invoking an external side effect. A lost acknowledgment must not run it twice.
+    const reserved = await this.#harness.commit(async (tx) => {
+      const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
+      if (doc.receipt?.started) return false;
+      doc.receipt = { command: "bash.exec", conversationId: conversation.id, started: true };
+      return true;
+    }, BACKGROUND_CONTEXT);
+    if (!reserved) throw new Error("命令已提交，请核对执行结果。");
+    // A different socket can start a command while the reservation is committing.
+    if (this.#activeUserBash.has(conversation.id))
+      throw new Error("当前对话已有命令正在执行，请等待完成或先停止。");
     const active: ActiveUserBash = {
       conversationId: conversation.id,
       requestId: command.requestId,
@@ -3126,6 +3155,7 @@ export class Session extends DurableObject<Env> {
     );
     return {
       type: "session.snapshot",
+      protocol: 2,
       conversations,
       envGrants,
       defaultEnvGrantId,
@@ -3307,6 +3337,7 @@ export class Session extends DurableObject<Env> {
     setConnectionState(socket, {
       userId: state.userId,
       username: state.username,
+      v2: state.v2,
       watchId,
     });
 
@@ -3319,6 +3350,7 @@ export class Session extends DurableObject<Env> {
     setConnectionState(socket, {
       userId: state.userId,
       username: state.username,
+      v2: state.v2,
       conversationId,
       watchId,
       lastEntryId: lastPersistedEntryId,

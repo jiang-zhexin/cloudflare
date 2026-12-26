@@ -799,6 +799,8 @@ async function admitScheduleWake(
     type: "input",
     content: [{ type: "text", text: wakeText }],
     whenBusy: "followUp",
+    // A scheduler has no composer that can reclaim a withdrawn input.
+    onAbort: "keep",
     requestId: options.requestId,
     entry: {
       kind: SCHEDULE_TRIGGER_ENTRY_KIND,

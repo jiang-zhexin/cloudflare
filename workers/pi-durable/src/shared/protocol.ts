@@ -191,6 +191,17 @@ const clientCommandSchema = v.pipe(
       thinkingLevel: thinkingLevelSchema,
     }),
     v.object({
+      type: v.literal("conversation.withdraw"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+      submissionId: positiveInt,
+    }),
+    v.object({
+      type: v.literal("conversation.takeReturn"),
+      requestId: requestIdSchema,
+      conversationId: positiveInt,
+    }),
+    v.object({
       type: v.literal("conversation.abort"),
       requestId: requestIdSchema,
       conversationId: positiveInt,
@@ -414,6 +425,8 @@ export interface EntryPageResult {
   readonly next?: Cursor;
 }
 
+export type ReturnedInput = { text: string; images: PromptImageInput[] };
+
 export type CommandResult =
   | {
       readonly type: "command.result";
@@ -423,6 +436,7 @@ export type CommandResult =
       readonly conversationId?: number;
       readonly watchId?: number;
       readonly submissionId?: number;
+      readonly returned?: ReturnedInput;
       readonly page?: EntryPageResult;
       readonly tree?: ConversationTreeSnapshot;
       readonly fileSearch?: FileSearchResultPayload;
@@ -438,6 +452,7 @@ export type CommandResult =
 export type ServerEvent =
   | {
       readonly type: "session.snapshot";
+      readonly protocol?: 2;
       readonly conversations: readonly ConversationSummary[];
       readonly envGrants: readonly ProjectEnvGrantSummary[];
       readonly defaultEnvGrantId: string;
@@ -464,6 +479,7 @@ export type ServerEvent =
       readonly conversationId: number;
       readonly active: ActiveUserBashState | null;
     }
+  | { readonly type: "returns.available"; readonly conversationId: number }
   | CommandResult
   | {
       readonly type: "error";

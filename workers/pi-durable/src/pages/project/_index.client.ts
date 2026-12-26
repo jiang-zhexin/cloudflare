@@ -1342,6 +1342,12 @@ class ProjectChat extends HTMLElement {
 
       const session = new PiSessionClient(this.#projectId, this.#initialConversationId);
       this.#session = session;
+      session.onReturn = (id, { text, images }) => {
+        const scope = String(id);
+        this.#saveDraft();
+        this.#drafts.prepend(scope, { text, images: images.map(createPendingImageFromStored) });
+        if (scope === this.#scope) this.#restoreDraft();
+      };
       session.addEventListener("change", () => this.#renderSession(), { signal });
       session.addEventListener(
         "stream",
@@ -1979,7 +1985,17 @@ class ProjectChat extends HTMLElement {
         copyBtn.onclick = showCopy ? () => void copyTextFromButton(copyBtn, item.text) : null;
       }
       if (actionsEl) {
-        actionsEl.hidden = !(showCopy || showEditBranch || showForkAfter);
+        const queued = item.queuedInput;
+        const own = queued && queued.authorId === this.#projectDetail?.viewerId;
+        actionsEl.hidden = !(showCopy || showEditBranch || showForkAfter || own);
+        if (own && !actionsEl.querySelector("[data-withdraw]")) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.withdraw = "";
+          button.textContent = "撤回到草稿";
+          button.onclick = () => this.#session?.withdraw(queued.submissionId);
+          actionsEl.appendChild(button);
+        }
       }
       if (editBranchBtn) {
         editBranchBtn.hidden = !showEditBranch;

@@ -11,6 +11,7 @@ import { arr, bool, int, lit, obj, oneOf, opt, str } from "@earendil-works/pi-sc
 import { withToolPrompt } from "@/server/agent/system-prompt.ts";
 import { buildEntryMediaUrl, listEntryMediaBlocks } from "@/server/media/core.ts";
 import type { BuiltinToolExposure } from "@/shared/builtin-tools.ts";
+import { userMessage, USER_ENTRY } from "@/shared/user-message.ts";
 
 import { callersForExposure, isRecord } from "./shared.ts";
 
@@ -67,6 +68,14 @@ function extractEntryText(entry: EntryRecord): {
     if (!isRecord(message)) continue;
     if (timestamp === undefined && typeof message.timestamp === "number") {
       timestamp = message.timestamp;
+    }
+    if (message.role === "user" && (entry.kind === USER_ENTRY || entry.kind === "pi.user")) {
+      const { speaker, text } = userMessage(
+        entry,
+        message.content as import("@earendil-works/pi-durable").UserInput,
+      );
+      parts.push(`[${speaker}]\n${text}`);
+      continue;
     }
     if (message.role === "toolResult") {
       if (typeof message.toolName === "string") toolName = message.toolName;

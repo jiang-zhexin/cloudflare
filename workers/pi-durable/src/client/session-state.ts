@@ -40,6 +40,7 @@ import {
   type ThinkingLevel,
   type UserBashEntryData,
 } from "@/shared/protocol.ts";
+import { userMessage, USER_ENTRY } from "@/shared/user-message.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
 
@@ -184,6 +185,7 @@ export interface ChatMessageItem {
   readonly timestamp?: number;
   readonly streaming?: boolean;
   readonly gap?: Extract<TranscriptItem, { kind: "gap" }>;
+  readonly queuedInput?: { authorId: string; submissionId: number };
   readonly queueMode?: PromptWhenBusy;
   readonly isError?: boolean;
   readonly meta?: string;
@@ -383,12 +385,6 @@ function extractToolResultContent(
     text: textParts.join("\n").trim(),
     images,
   };
-}
-
-function parseAttributedUserText(raw: string): { speaker: string; text: string } {
-  const match = /^\[([^\]\n]+)\](?:\n([\s\S]*))?$/.exec(raw);
-  if (!match) return { speaker: "用户", text: raw };
-  return { speaker: match[1] ?? "用户", text: match[2] ?? "" };
 }
 
 function extractAssistantContent(
@@ -669,9 +665,9 @@ function entryToChatMessage(
 ): ChatMessageItem | null {
   const firstModelMessage = entry.model?.[0];
 
-  if (entry.kind === "pi.user" && isUserMessage(firstModelMessage)) {
-    const { rawText, images } = extractUserContent(firstModelMessage.content);
-    const { speaker, text } = parseAttributedUserText(rawText);
+  if ((entry.kind === USER_ENTRY || entry.kind === "pi.user") && isUserMessage(firstModelMessage)) {
+    const { images } = extractUserContent(firstModelMessage.content);
+    const { speaker, text } = userMessage(entry, firstModelMessage.content);
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
@@ -1365,14 +1361,15 @@ function appendLive(
         }
         continue;
       }
-      const { rawText, images } = extractUserContent(queued.content as UserMessage["content"]);
-      const { speaker, text } = parseAttributedUserText(rawText);
+      const { images } = extractUserContent(queued.content as UserMessage["content"]);
+      const { speaker, text, author } = userMessage(queued.entry, queued.content);
       items.push({
         key: `inbox-${queued.id}`,
         role: "user",
         speaker,
         text,
         images: images.length > 0 ? images : undefined,
+        queuedInput: author ? { authorId: author.id, submissionId: queued.id } : undefined,
         queueMode: queued.mode,
       });
     }
