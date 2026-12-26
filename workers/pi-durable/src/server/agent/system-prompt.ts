@@ -200,7 +200,7 @@ export function buildRulesSection(options: {
   );
   if (options.hasMcp) {
     addRule(
-      "Authorized MCP servers are exposed to codemode under mcp__<server>_<user> namespaces; prefer the current speaker's namespace unless asked to use another member's server.",
+      "Project MCP servers are exposed to codemode under mcp__<server>_<user> namespaces; prefer the current speaker's namespace unless asked to use another member's server.",
     );
   }
   addRule(

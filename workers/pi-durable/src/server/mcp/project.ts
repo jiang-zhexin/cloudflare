@@ -1,11 +1,5 @@
 import { defineExtension, type Registry } from "@earendil-works/pi-durable";
-import {
-  McpAbortError,
-  McpConnectionClosedError,
-  McpError,
-  McpSessionExpiredError,
-  type Tool,
-} from "@earendil-works/pi-mcp";
+import { McpConnectionClosedError, type Tool } from "@earendil-works/pi-mcp";
 
 import { KeyedSerialQueue } from "@/server/serial.ts";
 
@@ -258,28 +252,11 @@ class ProjectServer {
     const attempt = await this.#acquire();
     // Check after all connection/listing waits, even if this tool came from an old registry snapshot.
     await this.#authorize();
-    signal?.throwIfAborted();
-    if (this.#attempt !== attempt) throw new McpConnectionClosedError();
-    const listed = attempt.session?.current?.tools.find((item) => item.name === tool.name);
-    if (!listed || JSON.stringify(listed.inputSchema) !== JSON.stringify(tool.inputSchema)) {
-      throw new Error("MCP 工具已变更或不再可用，请重新查询工具目录。");
-    }
+    if (this.#attempt !== attempt || !attempt.session) throw new McpConnectionClosedError();
     try {
-      return await attempt.connection.client.callTool(tool.name, args, { signal });
+      return await attempt.session.call(tool, args, signal);
     } catch (error) {
-      // A lost response is not evidence that the server did not perform the operation.
-      if (
-        error instanceof McpSessionExpiredError ||
-        error instanceof McpConnectionClosedError ||
-        isMcpAuthError(error)
-      ) {
-        this.#failed(attempt, error);
-      } else if (
-        !(error instanceof McpError || error instanceof McpAbortError) &&
-        !signal?.aborted
-      ) {
-        attempt.session?.check();
-      }
+      if (isMcpAuthError(error)) this.#failed(attempt, error);
       throw attempt.connection.normalize(error);
     }
   }
@@ -319,13 +296,15 @@ export class ProjectMcpManager {
   readonly #registry: Registry;
   readonly #refreshQueue = new KeyedSerialQueue<string>();
   readonly #servers = new Map<string, ProjectServer>();
+  readonly #onNamespacesChanged: () => void;
   #sync = Promise.resolve();
   #active = false;
   #closed = false;
 
-  constructor(bindings: McpBindings, registry: Registry) {
+  constructor(bindings: McpBindings, registry: Registry, onNamespacesChanged: () => void) {
     this.#bindings = bindings;
     this.#registry = registry;
+    this.#onNamespacesChanged = onNamespacesChanged;
   }
 
   reconcile(projectId: string | undefined): Promise<void> {
@@ -345,6 +324,7 @@ export class ProjectMcpManager {
         this.#servers.delete(id);
         closing.push(server.retire());
       }
+      const retained = this.#servers.size;
       for (const grant of grants) {
         if (this.#servers.has(grant.id)) continue;
         try {
@@ -364,6 +344,8 @@ export class ProjectMcpManager {
           console.warn("Skipping invalid MCP grant", grant.id);
         }
       }
+      // Internal grant rechecks can also change names. Resolve conflicts before yielding to tool tasks.
+      if (closing.length || this.#servers.size !== retained) this.#onNamespacesChanged();
       await Promise.allSettled(closing);
     });
     this.#sync = run.catch(() => undefined);

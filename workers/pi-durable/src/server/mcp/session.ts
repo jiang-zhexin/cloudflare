@@ -1,6 +1,10 @@
 import {
+  McpAbortError,
+  McpAuthRequiredError,
   McpClient,
   McpConnectionClosedError,
+  McpError,
+  McpSessionExpiredError,
   STATELESS_PROTOCOL_VERSION,
   type McpProtocolMode,
   type Tool,
@@ -83,14 +87,14 @@ export class McpCatalogSession {
     this.#dispose = [
       client.onNotification("notifications/tools/list_changed", () => this.refresh()),
       client.onClose(() => this.#fail(new McpConnectionClosedError())),
-      client.onError(() => this.check()),
+      client.onError(() => this.#check()),
     ];
     if (
       client.protocolVersion === STATELESS_PROTOCOL_VERSION &&
       client.serverCapabilities?.tools?.listChanged
     ) {
       // Notification support is optional: a broken stream need not mean tools/list is unavailable.
-      void this.#subscribe().catch(() => this.check());
+      void this.#subscribe().catch(() => this.#check());
     }
     this.refresh();
   }
@@ -107,12 +111,12 @@ export class McpCatalogSession {
     // Cover changes between initialization and the subscription's acknowledgement.
     this.refresh();
     await subscription.closed;
-    this.check();
+    this.#check();
   }
 
   // As in Roam, check only on errors, not on a periodic heartbeat. pi-mcp also reports
   // nonfatal protocol warnings via onError; only a failed check invalidates the session.
-  check(): void {
+  #check(): void {
     if (this.#checking || this.#controller.signal.aborted) return;
     this.#checking = true;
     void this.#client.ping({ signal: this.#controller.signal }).then(
@@ -148,10 +152,36 @@ export class McpCatalogSession {
     }
   }
 
-  /** A closed session or an announced change invalidates the old listing immediately. */
-  get current(): McpCatalog | undefined {
-    if (this.#controller.signal.aborted || this.#listing) return undefined;
-    return this.#catalog;
+  /** Dispatch only against the live listing, even for tools resolved from an earlier snapshot. */
+  async call(tool: Tool, args: Record<string, unknown>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    this.#controller.signal.throwIfAborted();
+    const listed = this.#catalog?.tools.find((item) => item.name === tool.name);
+    if (
+      this.#listing ||
+      !listed ||
+      JSON.stringify(listed.inputSchema) !== JSON.stringify(tool.inputSchema)
+    ) {
+      throw new Error("MCP 工具已变更或不再可用，请重新查询工具目录。");
+    }
+    try {
+      return await this.#client.callTool(tool.name, args, { signal });
+    } catch (error) {
+      // Losing a response says nothing about side effects. Invalidate the session, never replay.
+      if (
+        error instanceof McpSessionExpiredError ||
+        error instanceof McpConnectionClosedError ||
+        error instanceof McpAuthRequiredError
+      ) {
+        this.#fail(error);
+      } else if (
+        !(error instanceof McpError || error instanceof McpAbortError) &&
+        !signal?.aborted
+      ) {
+        this.#check();
+      }
+      throw error;
+    }
   }
 
   async ready(): Promise<void> {

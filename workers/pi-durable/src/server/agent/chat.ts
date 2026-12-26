@@ -5,7 +5,10 @@ import {
   configure,
   createRegistry,
   defineExtension,
+  GenerationTask,
+  hook,
   section,
+  wrapSection,
   type ConversationId,
   type EnvTarget,
   type HarnessOptions,
@@ -27,6 +30,7 @@ import {
   type ResolvedConversationEnv,
 } from "@/server/env/client.ts";
 import { MCP_EXTENSION_PREFIX } from "@/server/mcp.ts";
+import { ENV_MCP_PREFIX, selectEnvMcp, type EnvMcpManager } from "@/server/mcp/env.ts";
 import type { BuiltinToolSettingsMap } from "@/server/tools/index.ts";
 import { createScheduleRuntimeExtension } from "@/server/tools/schedule/index.ts";
 import {
@@ -68,6 +72,7 @@ export function createChatHarnessOptions(options: {
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
   readonly envContextStore: ConversationEnvContextStore;
+  readonly envMcp: EnvMcpManager;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
@@ -139,6 +144,26 @@ export function createChatHarnessOptions(options: {
 
   const chatExtension = defineExtension({
     name: "chat",
+    hooks: [
+      hook(GenerationTask, { onRunEnd: (_end, api) => options.envMcp.end(api.conversationId) }),
+    ],
+    wraps: [
+      wrapSection("codemode", (base) => ({
+        ...base,
+        async render(input, context) {
+          // Generation resolves its immutable Agent before building the remote environment.
+          // Show this run's namespaces in the first request too; nested calls use the live registry.
+          const target = input.env && options.getEnvMeta(input.env);
+          const current =
+            target && (await options.envMcp.prepare(input.conversationId, target, context));
+          const extensions = input.agent.extensions.filter(
+            (ext) => !ext.name.startsWith(ENV_MCP_PREFIX),
+          );
+          if (current) extensions.push(current);
+          return base.render({ ...input, agent: { ...input.agent, extensions } }, context);
+        },
+      })),
+    ],
     sections: [
       section(
         "preamble",
@@ -205,7 +230,7 @@ export function createChatHarnessOptions(options: {
   const codingToolsExtension = createProjectCodingToolsExtension();
   const powershellToolExtension = createProjectPowerShellToolExtension();
   const { extension: scheduleRuntimeExtension, runnerTask: scheduleRunnerTask } =
-    createScheduleRuntimeExtension(options.sandbox);
+    createScheduleRuntimeExtension(options.sandbox, options.envMcp);
 
   const registry = options.registry ?? createRegistry();
   registry.install(chatExtension);
@@ -218,19 +243,22 @@ export function createChatHarnessOptions(options: {
   const harnessOptions: HarnessOptions = {
     models: options.models,
     registry,
-    // Dynamically include every installed extension except Windows-only opt-in extensions by default;
-    // Windows remote conversations opt into powershell-tool via AgentDoc.extensions.
+    // Conversation-specific tools are selected by AgentDoc, never by the project default.
     settings: () => ({
       // Stream progress to watchers immediately, but persist it at commit boundaries or close.
       progress: { persistWithinMs: Infinity },
       extensions: registry
         .snapshot()
         .installed()
-        .filter((ext) => ext.name !== POWERSHELL_TOOL_EXTENSION_NAME),
+        .filter(
+          (ext) =>
+            ext.name !== POWERSHELL_TOOL_EXTENSION_NAME && !ext.name.startsWith(ENV_MCP_PREFIX),
+        ),
     }),
     env: (target, context) => options.resolveEnv(target, context),
     conversationCreated: (tx, conversation) => {
-      if (conversation.owner !== undefined || conversation.parent !== undefined) return undefined;
+      if (conversation.owner !== undefined || conversation.parent !== undefined)
+        return selectEnvMcp(tx, conversation.id, false);
       const settings = options.getSettings();
       const rawDefaultModel = settings.defaultModel;
       const defaultModel =

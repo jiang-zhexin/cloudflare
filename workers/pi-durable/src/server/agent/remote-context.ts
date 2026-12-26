@@ -31,8 +31,8 @@ export interface LockedEnvPromptContext {
 
 // Pi Roam: apps/roam/plugins/prompt/{project-context,skills-found}.ts.
 const INSTRUCTION_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD"];
-// Preserve the prompt loader's per-file budget and read parallelism across remote transports.
-const MAX_PROMPT_FILE_BYTES = 256 * 1024;
+// Apply the prompt loader's existing per-file budget to all automatic remote discovery reads.
+const MAX_DISCOVERY_FILE_BYTES = 256 * 1024;
 const SKILL_READ_CONCURRENCY = 8;
 
 // Missing or inaccessible files are optional. Never cache a partial discovery after a disconnect.
@@ -61,8 +61,8 @@ function pathKey(paths: typeof posix, path: string): string {
   return paths === win32 ? paths.normalize(path).toLowerCase() : path;
 }
 
-async function readPromptFile(
-  { env, context }: Location,
+export async function readDiscoveryFile(
+  { env, context }: Pick<Location, "env" | "context">,
   path: string,
 ): Promise<string | undefined> {
   // Open a regular file only, including through links. The binary reader won't block on a FIFO.
@@ -72,7 +72,7 @@ async function readPromptFile(
   if (!reader) return undefined;
   try {
     const info = getOrThrow(await reader.info(context));
-    if (info.size > MAX_PROMPT_FILE_BYTES) return undefined;
+    if (info.size > MAX_DISCOVERY_FILE_BYTES) return undefined;
     const bytes = getOrThrow(await reader.read(0, info.size, context));
     return new TextDecoder().decode(bytes);
   } finally {
@@ -94,7 +94,7 @@ async function loadInstructions(at: Location): Promise<RemoteContextFile[]> {
       seen.add(key);
       for (const name of INSTRUCTION_NAMES) {
         const path = paths.join(folder, name);
-        const content = await readPromptFile(at, path);
+        const content = await readDiscoveryFile(at, path);
         if (content !== undefined) return content === "" ? undefined : { path, content };
       }
     }),
@@ -216,7 +216,7 @@ async function loadSkills(at: Location): Promise<RemoteSkill[]> {
   for (let i = 0; i < files.length; i += SKILL_READ_CONCURRENCY) {
     const batch = await Promise.all(
       files.slice(i, i + SKILL_READ_CONCURRENCY).map(async (path) => {
-        const text = await readPromptFile(at, path);
+        const text = await readDiscoveryFile(at, path);
         return text === undefined ? undefined : parseSkill(text, path, at.paths);
       }),
     );

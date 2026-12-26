@@ -32,6 +32,7 @@ import {
 import { CODEMODE_TOOL_NAME } from "@earendil-works/pi-durable/codemode";
 import { int, obj, oneOf } from "@earendil-works/pi-schema";
 
+import type { EnvMcpManager } from "@/server/mcp/env.ts";
 import {
   SCHEDULE_REPORT_ENTRY_KIND,
   SCHEDULE_TRIGGER_ENTRY_KIND,
@@ -806,7 +807,7 @@ async function admitScheduleWake(
   });
 }
 
-function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
+function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpManager) {
   return defineTask<ScheduleRunnerInput, ScheduleRunnerCheckpoint, ScheduleRunnerResult, object>({
     name: SCHEDULE_TASK_NAME,
     version: 3,
@@ -975,14 +976,14 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
         const usedNestedKeys: string[] = [];
 
         if (recSnapshot.script !== undefined && recSnapshot.script.trim().length > 0) {
-          const agent = await runtime.agent(context);
+          const machine = await envMcp.watchdog(runtime.conversationId, context);
           const attempt = task.restarts ?? 0;
           const parentCallId = `sched-${scheduleId}-${runSeq}-a${attempt}`;
           try {
             watchdogOutcome = await runWatchdogScript({
               sandbox,
               code: recSnapshot.script,
-              agent,
+              agent: machine?.agent ?? (await runtime.agent(context)),
               store: recSnapshot.store,
               scheduleInfo: {
                 id: recSnapshot.id,
@@ -1012,6 +1013,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
               },
             });
           } finally {
+            machine?.release();
             if (usedNestedKeys.length > 0) {
               await runtime
                 .commit(async (tx) => {
@@ -1258,11 +1260,14 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase) {
 
 export type ScheduleRunnerTaskType = ReturnType<typeof createScheduleRunnerTask>;
 
-export function createScheduleRuntimeExtension(sandbox: CodemodeSandboxBase): {
+export function createScheduleRuntimeExtension(
+  sandbox: CodemodeSandboxBase,
+  envMcp: EnvMcpManager,
+): {
   readonly extension: Extension;
   readonly runnerTask: ScheduleRunnerTaskType;
 } {
-  const runnerTask = createScheduleRunnerTask(sandbox);
+  const runnerTask = createScheduleRunnerTask(sandbox, envMcp);
   const extension = defineExtension({
     name: SCHEDULE_RUNTIME_EXTENSION_NAME,
     tasks: [runnerTask],

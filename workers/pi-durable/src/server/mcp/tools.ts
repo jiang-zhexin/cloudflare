@@ -5,6 +5,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   defineTool,
+  type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolNamespace,
 } from "@earendil-works/pi-durable";
@@ -75,6 +76,14 @@ export function namespacePart(alias: string): string {
   return hashedPart(alias, MAX_ALIAS);
 }
 
+export function envNamespacePart(name: string, taken: ReadonlySet<string>): string {
+  let alias = namespacePart(name);
+  for (let i = 0; taken.has(mcpNamespace(alias)); i++) {
+    alias = hashedPart(`${name}:env:${i}`, MAX_ALIAS);
+  }
+  return alias;
+}
+
 export function buildProjectMcpAlias(
   serverName: string,
   userSlug: string,
@@ -124,7 +133,12 @@ export interface McpToolSource {
   readonly alias: string;
   readonly namespace: ToolNamespace;
   readonly catalog: McpCatalog;
-  call(tool: McpTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult>;
+  call(
+    tool: McpTool,
+    args: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    api: ToolExecutionApi,
+  ): Promise<CallToolResult>;
 }
 
 // The namespace part is unique. Hash both members of a collision within it, regardless of listing order.
@@ -149,11 +163,11 @@ export function createMcpTools(source: McpToolSource) {
       structuredOutputSchema: createMcpResultSchema(tool.outputSchema),
       deferred: true,
       callers: ["tools"],
-      execute: async (args, _api, context): Promise<ToolExecutionResult> => {
+      execute: async (args, api, context): Promise<ToolExecutionResult> => {
         // Cancelling this waiter must not cancel discovery shared with another call.
         const callArgs = args && typeof args === "object" && !Array.isArray(args) ? args : {};
         const result = await awaitWithContext(
-          source.call(tool, callArgs as Record<string, unknown>, context.abortSignal),
+          source.call(tool, callArgs as Record<string, unknown>, context.abortSignal, api),
           context,
         );
         const content = await toMcpModelContent(alias, result);

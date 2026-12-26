@@ -132,10 +132,17 @@ interface HostConnectionPoolEntry {
   readonly hostId: string;
   readonly kind: PoolEntryKind;
   readonly connection: Connection;
+  readonly lifetime: AbortController;
   sshRemote?: DetectedSshPlatform;
   disconnect?: () => void;
   inFlight: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface EnvConnectionLease {
+  readonly connection: Connection;
+  readonly signal: AbortSignal;
+  release(): void;
 }
 
 export interface ResolvedConversationEnv {
@@ -249,6 +256,31 @@ export class ProjectEnvManager {
 
   getResolvedEnvMeta(env: ExecutionEnv): ResolvedConversationEnv | undefined {
     return this.#resolvedMeta.get(env);
+  }
+
+  /** Hold the same pooled connection across multiple requests by a remote program. */
+  acquireConnection(hostId: string): EnvConnectionLease {
+    const entry = this.#pool.get(hostId);
+    if (!entry || entry.kind === "sandbox") throw new Error("远端执行环境连接不可用。");
+    this.#beginActivity(entry);
+    let released = false;
+    return {
+      connection: entry.connection,
+      signal: entry.lifetime.signal,
+      release: () => {
+        if (released) return;
+        released = true;
+        this.#endActivity(entry);
+      },
+    };
+  }
+
+  async checkGrant(grantId: string, hostId: string): Promise<void> {
+    const projectId = this.#getProjectId();
+    const grant =
+      projectId &&
+      (await getProjectEnvGrant.run(this.#env.DB, { id: grantId, project_id: projectId }));
+    if (!grant || grant.host_id !== hostId) throw new Error("执行环境授权已变更或撤销。");
   }
 
   async resolveDetailedEnvForTarget(
@@ -485,6 +517,7 @@ export class ProjectEnvManager {
       hostId,
       kind,
       connection: undefined as unknown as Connection,
+      lifetime: new AbortController(),
       inFlight: 0,
       idleTimer: null,
     };
@@ -548,6 +581,7 @@ export class ProjectEnvManager {
     if (this.#pool.get(entry.hostId) === entry) {
       this.#pool.delete(entry.hostId);
     }
+    entry.lifetime.abort();
     // Connection.close() also aborts the signal of a pending transport.
     void entry.connection.close().catch(() => undefined);
   }

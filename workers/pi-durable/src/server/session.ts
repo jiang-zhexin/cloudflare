@@ -94,6 +94,7 @@ import {
 import { generateOpaqueToken, timingSafeEqualHex } from "./env/crypto.ts";
 import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env/relay.ts";
 import { ProjectMcpManager } from "./mcp.ts";
+import { EnvMcpManager } from "./mcp/env.ts";
 import {
   buildSharedFileStoredName,
   extractEntryImage,
@@ -545,6 +546,7 @@ export class Session extends DurableObject<Env> {
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
   #mcpClients!: ProjectMcpManager;
+  #envMcp!: EnvMcpManager;
   #envManager!: ProjectEnvManager;
   #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
   #scheduleRunnerTask!: ScheduleRunnerTaskType;
@@ -683,8 +685,11 @@ export class Session extends DurableObject<Env> {
     }
     this.#settings = normalizedSettings;
     this.#registry = createRegistry();
-    this.#mcpClients = new ProjectMcpManager(this.env, this.#registry);
     this.#envManager = new ProjectEnvManager(this.env, () => this.#projectId);
+    this.#envMcp = new EnvMcpManager(this.#registry, this.#envManager, () => this.#harness);
+    this.#mcpClients = new ProjectMcpManager(this.env, this.#registry, () =>
+      this.#envMcp.refreshNamespaces(),
+    );
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,
       remote: () => this.env.CODEMODE_SANDBOX.getByName(crypto.randomUUID()),
@@ -709,6 +714,7 @@ export class Session extends DurableObject<Env> {
           getSettings: () => this.#settings,
           resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
           getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
+          envMcp: this.#envMcp,
           envContextStore,
         });
       this.#powershellToolExtension = powershellToolExtension;
@@ -735,6 +741,7 @@ export class Session extends DurableObject<Env> {
     void harness.closed.then((end) => {
       void sandbox.close().catch(() => undefined);
       void this.#mcpClients.close().catch(() => undefined);
+      this.#envMcp.close();
       this.#envManager.closeAll();
       if (end.kind === "failed") this.ctx.abort("Harness failed");
     });
@@ -1692,6 +1699,7 @@ export class Session extends DurableObject<Env> {
     }
     this.#activeUserBash.clear();
     this.#closeAllFileSearches();
+    this.#envMcp.close();
     this.#envManager.closeAll();
     this.#envContextCache.clear();
     await this.#mcpClients.close();
@@ -1755,6 +1763,7 @@ export class Session extends DurableObject<Env> {
     }
 
     await this.#ensureAllViewsRestored();
+    if (this.#needsResume) await this.#envMcp.restore();
     this.#needsResume = false;
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
@@ -2317,6 +2326,7 @@ export class Session extends DurableObject<Env> {
 
         for (const targetId of idsToDelete) {
           const cid = targetId as ConversationId;
+          this.#envMcp.forget(cid);
           const runningBash = this.#activeUserBash.get(cid);
           if (runningBash !== undefined) {
             runningBash.abortController.abort(new Error("Conversation deleted"));
@@ -2511,6 +2521,7 @@ export class Session extends DurableObject<Env> {
           });
         }, BACKGROUND_CONTEXT);
 
+        this.#envMcp.forget(id);
         await this.#deleteLockedEnvContexts([Number(id)]);
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
