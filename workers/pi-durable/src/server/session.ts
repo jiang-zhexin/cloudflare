@@ -93,7 +93,7 @@ import {
 } from "./env/client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env/crypto.ts";
 import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env/relay.ts";
-import { buildProjectMcpExtensions, McpClientManager } from "./mcp.ts";
+import { ProjectMcpManager } from "./mcp.ts";
 import {
   buildSharedFileStoredName,
   extractEntryImage,
@@ -544,15 +544,13 @@ export class Session extends DurableObject<Env> {
   readonly #providerSyncQueue = new KeyedSerialQueue<string>();
   #sandbox!: RemoteCodemodeSandbox;
   #registry!: Registry;
-  #mcpClients!: McpClientManager;
+  #mcpClients!: ProjectMcpManager;
   #envManager!: ProjectEnvManager;
   #powershellToolExtension!: ReturnType<typeof createProjectPowerShellToolExtension>;
   #scheduleRunnerTask!: ScheduleRunnerTaskType;
   #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
-  readonly #installedMcpExtensions = new Set<string>();
   readonly #envContextCache = new Map<number, LockedEnvPromptContext | null>();
-  #mcpSyncChain: Promise<void> = Promise.resolve();
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
@@ -685,7 +683,7 @@ export class Session extends DurableObject<Env> {
     }
     this.#settings = normalizedSettings;
     this.#registry = createRegistry();
-    this.#mcpClients = new McpClientManager(this.env);
+    this.#mcpClients = new ProjectMcpManager(this.env, this.#registry);
     this.#envManager = new ProjectEnvManager(this.env, () => this.#projectId);
     const sandbox = new RemoteCodemodeSandbox({
       timeoutMs: CODEMODE_TIMEOUT_MS,
@@ -716,7 +714,7 @@ export class Session extends DurableObject<Env> {
       this.#powershellToolExtension = powershellToolExtension;
       this.#scheduleRunnerTask = scheduleRunnerTask;
       this.#syncBuiltinExtensions();
-      await this.#syncMcpExtensions();
+      await this.#mcpClients.reconcile(this.#projectId);
       harness = await Harness.open(
         storage,
         {
@@ -729,6 +727,7 @@ export class Session extends DurableObject<Env> {
       );
     } catch (error) {
       await sandbox.close().catch(() => undefined);
+      await this.#mcpClients.close();
       this.#envManager.closeAll();
       throw error;
     }
@@ -780,7 +779,10 @@ export class Session extends DurableObject<Env> {
     if (this.#projectId === projectId) return;
     await this.ctx.storage.put(PROJECT_ID_STORAGE_KEY, projectId);
     this.#projectId = projectId;
-    await Promise.all([this.#restoreDynamicCatalogsFromCache(), this.#syncMcpExtensions()]);
+    await Promise.all([
+      this.#restoreDynamicCatalogsFromCache(),
+      this.#mcpClients.reconcile(projectId),
+    ]);
   }
 
   async #restoreDynamicCatalogsFromCache(): Promise<void> {
@@ -913,37 +915,6 @@ export class Session extends DurableObject<Env> {
     }
   }
 
-  #syncMcpExtensions(resetConnections = false): Promise<void> {
-    const run = this.#mcpSyncChain.then(async () => {
-      if (resetConnections) {
-        await this.#mcpClients.close();
-      }
-      const projectId = this.#projectId;
-      const nextExtensions =
-        projectId === undefined
-          ? []
-          : await buildProjectMcpExtensions(this.env.DB, projectId, this.#mcpClients);
-      const nextNames = new Set(nextExtensions.map((extension) => extension.name));
-
-      for (const existingName of this.#installedMcpExtensions) {
-        if (!nextNames.has(existingName)) {
-          const installed = this.#registry.snapshot().extension(existingName);
-          if (installed !== undefined) {
-            this.#registry.uninstall(installed);
-          }
-          this.#installedMcpExtensions.delete(existingName);
-        }
-      }
-
-      for (const extension of nextExtensions) {
-        this.#registry.install(extension);
-        this.#installedMcpExtensions.add(extension.name);
-      }
-    });
-    this.#mcpSyncChain = run.catch(() => undefined);
-    return run;
-  }
-
   // --- Typed DO RPC methods (called by Hono control-plane routes) ---
 
   async initProject(projectId: string): Promise<void> {
@@ -997,7 +968,7 @@ export class Session extends DurableObject<Env> {
       await this.#ensureProjectId(projectId);
       return;
     }
-    await this.#syncMcpExtensions(true);
+    await this.#mcpClients.reconcile(projectId);
   }
 
   rejectEnvChannel(connectionId: string, code: number | null): void {
@@ -3473,6 +3444,7 @@ export class Session extends DurableObject<Env> {
   }
 
   #arm(wake: Wake): Promise<void> {
+    this.#mcpClients.setActive(wake.active);
     const write = this.#alarmWrites.then(async () => {
       if (this.#needsResume) {
         await this.ctx.storage.setAlarm(Date.now());

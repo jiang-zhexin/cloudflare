@@ -10,6 +10,13 @@ set
   "last_error" = :last_error::nullable(text),
   "updated_at" = :updated_at
 where "id" = :id
+  and "config_json" = :config_json
+  and "tools_synced_at" is :previous_sync::nullable(integer)
+  -- Workbench sync has no grant; a live session must still have the one it opened with.
+  and (:grant_id::nullable(text) is null or exists (
+    select 1 from "project_mcp_grant" g
+    where g."id" = :grant_id::nullable(text) and g."mcp_server_id" = "user_mcp_server"."id"
+  ))
 returning
   "id",
   "auth_required",

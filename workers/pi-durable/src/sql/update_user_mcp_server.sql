@@ -2,6 +2,11 @@ update "user_mcp_server"
 set
   "name" = :name,
   "config_json" = :config_json,
+  "cached_tools_json" = case when :reset_catalog::integer then null else "cached_tools_json" end,
+  "cached_instructions" = case when :reset_catalog::integer then null else "cached_instructions" end,
+  "tools_synced_at" = case when :reset_catalog::integer then null else "tools_synced_at" end,
+  "auth_required" = case when :reset_catalog::integer then 0 else "auth_required" end,
+  "last_error" = case when :reset_catalog::integer then null else "last_error" end,
   "updated_at" = :updated_at
 where "id" = :id
   and "user_id" = :user_id

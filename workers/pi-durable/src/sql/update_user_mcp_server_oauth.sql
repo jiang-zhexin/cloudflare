@@ -6,3 +6,6 @@ set
   "last_error" = null,
   "updated_at" = :updated_at
 where "id" = :id
+  and "config_json" = :config_json
+  and "oauth_state_json" is :previous_state::nullable(text)
+returning "id"

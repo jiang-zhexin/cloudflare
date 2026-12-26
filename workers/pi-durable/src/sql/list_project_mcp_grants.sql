@@ -7,6 +7,7 @@ select
   g."granted_by_name",
   g."created_at",
   s."name" as "server_name",
+  s."user_id" as "owner_id",
   s."config_json",
   s."oauth_state_json",
   s."auth_required",

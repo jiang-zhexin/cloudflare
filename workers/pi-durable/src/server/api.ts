@@ -101,11 +101,13 @@ import {
   buildMcpOAuthClientOptions,
   buildProjectMcpAlias,
   completeMcpSignIn,
+  connectionKey,
   getAdditionalMcpHeaders,
   isAuthorizationHeader,
   MCP_OAUTH_CALLBACK_URL,
   MCP_OAUTH_PENDING_FLOW_TTL_MS,
   mcpNamespace,
+  namespacePart,
   parseCachedMcpToolsJson,
   parseMcpOAuthChallenge,
   parseStoredMcpConfig,
@@ -366,6 +368,8 @@ const mcpHeadersSchema = v.pipe(
 
 const mcpHttpConfigSchema = v.object({
   url: v.string(),
+  timeout: v.optional(v.number()),
+  protocol: v.optional(v.string()),
   description: v.optional(v.string()),
   headers: mcpHeadersSchema,
   authentication: v.variant("kind", [
@@ -398,7 +402,8 @@ async function validateMcpConfigInput(
   previous?: ReturnType<typeof parseStoredMcpConfig>,
 ): Promise<ReturnType<typeof validateRemoteMcpConfig>> {
   const { db, userId } = context;
-  const { authentication, headers, ...config } = input;
+  const { authentication, headers, ...fields } = input;
+  const config = { timeout: previous?.timeout, protocol: previous?.protocol, ...fields };
   const headerEntries = headers.map(({ key, value }): [string, string] => [key, value]);
 
   if (authentication.kind === "provider") {
@@ -473,6 +478,8 @@ function formatUserMcpServer(row: {
     name: row.name,
     namespace: mcpNamespace(row.name),
     url: config.url,
+    timeout: config.timeout,
+    protocol: config.protocol,
     description: config.description ?? null,
     headers: summarizeHeaders(config),
     providerAuth: config.auth ?? null,
@@ -516,7 +523,7 @@ function formatProjectMcpGrant(
     id: row.id,
     mcpServerId: row.mcp_server_id,
     alias: row.alias,
-    namespace: mcpNamespace(row.alias),
+    namespace: mcpNamespace(namespacePart(row.alias)),
     serverName: row.server_name,
     url: config.url,
     description: config.description ?? null,
@@ -1146,6 +1153,7 @@ const api = baseApp
       ...serverKey,
       name: nextName,
       config_json: JSON.stringify(validated.config),
+      reset_catalog: connectionKey(prevConfig) === connectionKey(validated.config) ? 0 : 1,
     };
 
     let updated;
@@ -1249,6 +1257,7 @@ const api = baseApp
     const clientOptions = buildMcpOAuthClientOptions({
       db: c.env.DB,
       mcpServerId: existing.id,
+      configJson: existing.config_json,
       config,
     });
     const challenge = parseMcpOAuthChallenge(existing.oauth_challenge_json);
@@ -1383,6 +1392,7 @@ const api = baseApp
         ...buildMcpOAuthClientOptions({
           db: c.env.DB,
           mcpServerId: server.id,
+          configJson: server.config_json,
           config,
         }),
         redirectUrl: flow.redirect_url,
