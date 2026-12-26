@@ -1,0 +1,170 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {
+  ROOT_CONVERSATION_ID,
+  type EntryRecord,
+  type EntryId,
+  type EntryLoader,
+} from "@earendil-works/pi-durable";
+import { test, expect, vi, assert } from "vitest";
+
+import { ConversationModel } from "@/client/conversation-model.ts";
+import { DraftStore } from "@/client/draft.ts";
+import { PiSessionClient, Disconnected } from "@/client/session-client.ts";
+import { createInitialSessionState, createMessageSelector } from "@/client/session-state.ts";
+import type { ServerEvent } from "@/shared/protocol.ts";
+
+function entry(id: number): EntryRecord {
+  return {
+    id: id as EntryId,
+    conversationId: ROOT_CONVERSATION_ID,
+    kind: "pi.user",
+    model: [{ role: "user", content: "[name]\nbody", timestamp: id }],
+  };
+}
+
+function view(ids: number[], before?: number) {
+  return {
+    conversation: { id: ROOT_CONVERSATION_ID },
+    docs: {},
+    entries: ids.map(entry),
+    before: before as EntryId | undefined,
+  };
+}
+
+test("a new window preserves sparse history, fills a gap once, and reveals a distant target with two bounded queries", async () => {
+  const load = vi.fn<EntryLoader>(async (query) => ({
+    items: query.minEntryId === undefined ? [entry(7), entry(3)] : [entry(query.minEntryId)],
+  }));
+  const model = new ConversationModel(load);
+  model.receive(view([23, 39], 19));
+  const state = model.receive(view([503], 490));
+  const gap = state.items.find((item) => item.kind === "gap");
+  assert(gap);
+  await Promise.all([model.load(gap), model.load(gap)]);
+  expect(load).toHaveBeenCalledTimes(1);
+  await model.reveal(7);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(
+    model.current().items.map((item) => (item.kind === "entry" ? item.entry.id : item.kind)),
+  ).toEqual([3, 7, "gap", 23, 39, 40, 503]);
+});
+
+test("streaming leaves the committed rows and transcript untouched", () => {
+  const model = new ConversationModel(vi.fn<EntryLoader>());
+  const select = createMessageSelector();
+  const state = {
+    ...createInitialSessionState(),
+    activeConversationId: 1,
+    ...model.receive(view([4])),
+  };
+  const first = select(state);
+  const next = model.apply([["s", ["docs", "pi.live"], { generation: { startedAt: 1 } }]]);
+  expect(next.items).toBe(state.items);
+  expect(select({ ...state, ...next }).history).toBe(first.history);
+  expect(first.history[0]?.speaker).toBe("name");
+});
+
+test("tool progress updates the owning assistant row without rebuilding preceding history", () => {
+  const select = createMessageSelector();
+  const model = new ConversationModel(vi.fn<EntryLoader>());
+  const raw = view([1]);
+  raw.entries.push({
+    id: 2 as EntryId,
+    kind: "pi.assistant",
+    conversationId: ROOT_CONVERSATION_ID,
+    model: [fauxAssistantMessage(fauxToolCall("test", {}, { id: "t" }), { stopReason: "toolUse" })],
+  });
+  const state = { ...createInitialSessionState(), activeConversationId: 1 };
+  const progress = (output: string) =>
+    select({
+      ...state,
+      ...model.receive({
+        ...raw,
+        docs: { "pi.live": { tools: [{ callId: "t", status: "running", output }] } },
+      }),
+    });
+  const first = progress("hello");
+  const next = progress("world");
+  expect(first.history.length).toBe(1);
+  expect(first.history).toBe(next.history);
+  expect(first.tail[0]?.toolCalls?.[0]?.output).toBe("hello");
+  expect(next.tail[0]?.toolCalls?.[0]?.output).toBe("world");
+});
+
+test("draft isolation, recovery before newer typing, and retry identity", () => {
+  const store = new DraftStore("a", "b");
+  const image = {
+    id: "1",
+    name: "test.png",
+    mimeType: "image/png",
+    data: "eA==",
+    previewUrl: "data:image/png;base64,eA==",
+  } as const;
+  store.set("1", { text: "one", images: [image] });
+  const id = store.begin("1", "send");
+  store.finish("1", "unknown");
+  expect(store.begin("1", "send")).toBe(id);
+  store.set("1", { text: "two", images: [] });
+  store.finish("1", "rejected");
+  expect(store.get("1")).toEqual({ text: "one\ntwo", images: [image] });
+  expect(store.get("fork:1:2").text).toBe("");
+});
+
+test("out-of-order results, stale watches and connection loss", async (t) => {
+  class Socket extends EventTarget {
+    static OPEN = 1;
+    static current: Socket;
+    readyState = Socket.OPEN;
+    constructor() {
+      super();
+      Socket.current = this;
+    }
+    send() {}
+    close() {}
+    receive(event: ServerEvent) {
+      this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+    }
+  }
+  t.onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("document", new EventTarget());
+  const client = new PiSessionClient("project", 1);
+  client.connect();
+  const socket = Socket.current;
+  socket.dispatchEvent(new Event("open"));
+  socket.receive({ type: "conversation.view", conversationId: 1, watchId: 3, view: view([4]) });
+  socket.receive({ type: "conversation.view", conversationId: 1, watchId: 2, view: view([2]) });
+  socket.receive({ type: "conversation.ops", conversationId: 1, watchId: 2, ops: [["r", {}]] });
+  expect(client.state.view?.entries[0]?.id).toBe(4);
+  const command = {
+    type: "prompt.submit",
+    conversationId: 1,
+    content: "hello",
+    whenBusy: "steer",
+  } as const;
+  const send = (id: string) => client.submit(command, id);
+  const first = send("1");
+  const second = send("2");
+  const result = {
+    type: "command.result",
+    command: command.type,
+    conversationId: 1,
+    ok: true,
+  } as const;
+  socket.receive({ ...result, requestId: "2" });
+  await second;
+  socket.receive({
+    ...result,
+    requestId: "1",
+    ok: false,
+    error: { code: "command_failed", message: "rejected" },
+  });
+  await expect(first).rejects.toThrow("rejected");
+  const third = send("3");
+  client.disconnect();
+  socket.receive({ ...result, requestId: "3" });
+  await expect(third).rejects.toBeInstanceOf(Disconnected);
+});

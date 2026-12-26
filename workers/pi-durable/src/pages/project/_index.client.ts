@@ -12,6 +12,7 @@ import {
   buildProjectUrl,
   parseConversationIdParam,
 } from "@/client/config.ts";
+import { DraftStore } from "@/client/draft.ts";
 import { formatBannerError, formatRunFailureBanner } from "@/client/error-format.ts";
 import { formatBytes } from "@/client/format-bytes.ts";
 import {
@@ -40,10 +41,11 @@ import {
   type ProviderModelItem,
   resolveDefaultProjectModel,
 } from "@/client/models.ts";
+import { Disconnected } from "@/client/session-client.ts";
 import { PiSessionClient } from "@/client/session-client.ts";
 import {
   COMPACTION_KEEP_RECENT_TOKENS,
-  deriveChatMessages,
+  createMessageSelector,
   deriveContextUsage,
   deriveConversationUsage,
   deriveSidebarTrees,
@@ -75,7 +77,6 @@ import {
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
   BUILTIN_SANDBOX_HOST_NAME,
-  MAX_ENTRY_PAGE,
   MAX_ENV_UPLOAD_BYTES,
   MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
   type ConversationSummary,
@@ -270,6 +271,10 @@ class ProjectChat extends HTMLElement {
   #projectDetail: ProjectDetail | null = null;
   #providers: readonly ProviderCatalogItem[] = [];
   #session: PiSessionClient | null = null;
+  readonly #messages = createMessageSelector();
+  #renderedHistory: readonly ChatMessageItem[] = [];
+  #tailKeys: string[] = [];
+  #revealing: number | null = null;
   #messageNodes = new Map<string, HTMLLIElement>();
   #markdownRenderers = new Map<string, MarkdownStreamRenderer>();
   #thinkingRenderers = new Map<string, MarkdownStreamRenderer>();
@@ -314,6 +319,8 @@ class ProjectChat extends HTMLElement {
   #messageTextByEntryId = new Map<number, string>();
   #messageImagesByEntryId = new Map<number, readonly ChatMessageImage[]>();
   #pendingImages: PendingPromptImage[] = [];
+  #drafts!: DraftStore;
+  #scope = "";
   #imageLoadController = new AbortController();
   #imageQueue: Promise<void> | null = null;
   readonly #activeUploads = new Map<string, ActiveEnvUpload>();
@@ -332,7 +339,7 @@ class ProjectChat extends HTMLElement {
   #lastUsageKey: {
     readonly conversationId: number | null;
     readonly entries: unknown;
-    readonly olderEntries: unknown;
+
     readonly usageDoc: unknown;
     readonly compacting: boolean;
     readonly compactionFailure: string | undefined;
@@ -947,6 +954,7 @@ class ProjectChat extends HTMLElement {
     this.#chatInput?.addEventListener(
       "input",
       () => {
+        this.#saveDraft();
         this.#syncBashMode();
         this.#updateFileAutocomplete();
       },
@@ -1149,10 +1157,45 @@ class ProjectChat extends HTMLElement {
     next: { readonly conversationId: number; readonly beforeEntryId: number } | null,
   ) {
     this.#pendingForkEdit = next;
+    this.#selectDraft();
     this.#syncBashMode();
     if (this.#forkEditBar) {
       this.#forkEditBar.hidden = next === null;
     }
+  }
+
+  #saveDraft() {
+    if (this.#scope)
+      this.#drafts.set(this.#scope, {
+        text: this.#chatInput?.value ?? "",
+        images: this.#pendingImages,
+      });
+  }
+
+  #selectDraft() {
+    if (!this.#session) return;
+    const { activeConversationId, pendingConversationId } = this.#session.state;
+    const id = pendingConversationId ?? activeConversationId;
+    const fork = this.#pendingForkEdit;
+    if (fork && fork.conversationId !== id) {
+      this.#setPendingForkEdit(null);
+      return;
+    }
+    const scope = fork ? `fork:${id}:${fork.beforeEntryId}` : String(id ?? "new");
+    if (scope === this.#scope) return;
+    this.#saveDraft();
+    this.#scope = scope;
+    this.#restoreDraft();
+  }
+
+  #restoreDraft() {
+    this.#clearPendingImages();
+    const draft = this.#drafts.get(this.#scope);
+    if (this.#chatInput) this.#chatInput.value = draft.text;
+    this.#pendingImages = draft.images;
+    this.#renderComposerAttachments();
+    this.#closeFileAutocomplete();
+    this.#syncBashMode();
   }
 
   #syncUrl(conversationId: number | null, mode: "push" | "replace") {
@@ -1284,6 +1327,7 @@ class ProjectChat extends HTMLElement {
       ]);
       if (signal.aborted) return;
 
+      this.#drafts = new DraftStore(detail.viewerId, this.#projectId);
       this.#projectDetail = detail;
       this.#providers = providersRes.providers;
 
@@ -1299,6 +1343,20 @@ class ProjectChat extends HTMLElement {
       const session = new PiSessionClient(this.#projectId, this.#initialConversationId);
       this.#session = session;
       session.addEventListener("change", () => this.#renderSession(), { signal });
+      session.addEventListener(
+        "stream",
+        () => {
+          const { history, tail } = this.#messages(session.state);
+          this.#renderMessages(
+            history,
+            tail,
+            false,
+            session.state.pendingConversationId !== null,
+            session.state,
+          );
+        },
+        { signal },
+      );
       session.connect();
       this.#renderSession();
     } catch (error) {
@@ -1410,6 +1468,7 @@ class ProjectChat extends HTMLElement {
     const session = this.#session;
     if (!session) return;
     const state = session.state;
+    this.#selectDraft();
 
     if (this.#connPill) {
       const labels = {
@@ -1591,11 +1650,11 @@ class ProjectChat extends HTMLElement {
     }
 
     this.#lastConversationId = state.activeConversationId;
-    const items = deriveChatMessages(state);
+    const { history, tail } = this.#messages(state);
 
     const live = getLiveState(state.view);
     const failure = live?.runFailure;
-    const lastItem = items.at(-1);
+    const lastItem = tail.at(-1) ?? history.at(-1);
     const failureShownInMessages =
       failure?.reason === "model_error" &&
       lastItem?.role === "assistant" &&
@@ -1633,7 +1692,7 @@ class ProjectChat extends HTMLElement {
     }
     this.#wasLoadingOlder = state.loadingOlder;
 
-    this.#renderMessages(items, switched, isLoadingConversation, state);
+    this.#renderMessages(history, tail, switched, isLoadingConversation, state);
 
     const runJustEnded = this.#lastWasBusy && !busy;
     if (this.#lastWasBusy !== busy) {
@@ -1745,7 +1804,8 @@ class ProjectChat extends HTMLElement {
   }
 
   #renderMessages(
-    items: readonly ChatMessageItem[],
+    history: readonly ChatMessageItem[],
+    tail: readonly ChatMessageItem[],
     forceScrollBottom: boolean,
     isLoadingConversation: boolean,
     state: SessionSnapshotState,
@@ -1756,7 +1816,7 @@ class ProjectChat extends HTMLElement {
     if (!list || !template || !viewport) return;
 
     if (this.#emptyState) {
-      this.#emptyState.hidden = items.length > 0 || isLoadingConversation;
+      this.#emptyState.hidden = history.length + tail.length > 0 || isLoadingConversation;
     }
 
     const hasExplicitScroll =
@@ -1764,11 +1824,14 @@ class ProjectChat extends HTMLElement {
     const followBottom = !hasExplicitScroll && (forceScrollBottom || isAtBottom(viewport));
     this.#stickToBottom = followBottom;
 
+    const tailOnly = !forceScrollBottom && history === this.#renderedHistory;
+    this.#renderedHistory = history;
+    const items = tailOnly ? tail : [...history, ...tail];
     const nextKeys = new Set(items.map((item) => item.key));
     let anchorNode: HTMLLIElement | null = null;
     let prevAnchorOffsetTop = 0;
     const prevScrollTop = viewport.scrollTop;
-    if (!forceScrollBottom && this.#scrollAnchorEntryId === null && !followBottom) {
+    if (!tailOnly && !forceScrollBottom && this.#scrollAnchorEntryId === null && !followBottom) {
       const survivingNodes = new Set<HTMLLIElement>();
       for (const [key, node] of this.#messageNodes) {
         if (nextKeys.has(key)) survivingNodes.add(node);
@@ -1784,10 +1847,11 @@ class ProjectChat extends HTMLElement {
 
     this.#syncLoadOlderIndicator(state);
 
-    this.#branchGroupsByEntryId.clear();
-    this.#messageTextByEntryId.clear();
-    this.#messageImagesByEntryId.clear();
-
+    if (!tailOnly) {
+      this.#branchGroupsByEntryId.clear();
+      this.#messageTextByEntryId.clear();
+      this.#messageImagesByEntryId.clear();
+    }
     if (forceScrollBottom) {
       for (const renderer of this.#markdownRenderers.values()) {
         renderer.destroy();
@@ -1805,9 +1869,10 @@ class ProjectChat extends HTMLElement {
       list.replaceChildren();
     }
 
-    for (const [key, node] of this.#messageNodes) {
+    const previousKeys = tailOnly ? this.#tailKeys : this.#messageNodes.keys();
+    for (const key of previousKeys) {
       if (!nextKeys.has(key)) {
-        node.remove();
+        this.#messageNodes.get(key)?.remove();
         this.#messageNodes.delete(key);
         this.#markdownRenderers.get(key)?.destroy();
         this.#markdownRenderers.delete(key);
@@ -1819,7 +1884,9 @@ class ProjectChat extends HTMLElement {
     }
 
     const today = new Date();
-    let previousNode: HTMLLIElement | null = null;
+    this.#tailKeys = tail.map((item) => item.key);
+    let previousNode: HTMLLIElement | null =
+      tailOnly && history.length ? (this.#messageNodes.get(history.at(-1)!.key) ?? null) : null;
     for (const item of items) {
       let li = this.#messageNodes.get(item.key);
       if (!li) {
@@ -1835,6 +1902,22 @@ class ProjectChat extends HTMLElement {
         list.insertBefore(li, previousNode.nextSibling);
       }
 
+      if (item.gap) {
+        const gap = item.gap;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "history-gap";
+        button.textContent = "加载中间的消息";
+        button.onclick = () => {
+          button.disabled = true;
+          void this.#session?.loadOlderEntries(gap).finally(() => {
+            button.disabled = false;
+          });
+        };
+        li.replaceChildren(button);
+        previousNode = li;
+        continue;
+      }
       li.dataset.role = item.role;
       if (item.entryId !== undefined) {
         li.dataset.entryId = String(item.entryId);
@@ -2031,7 +2114,6 @@ class ProjectChat extends HTMLElement {
     }
 
     let scrolledToTarget = false;
-    let shouldContinueTreeJump = false;
 
     if (this.#scrollAnchorEntryId !== null) {
       const anchorId = this.#scrollAnchorEntryId;
@@ -2055,13 +2137,8 @@ class ProjectChat extends HTMLElement {
         this.#syncLoadOlderIndicator(state);
         scrolledToTarget = true;
         void this.#scrollToAndFlash(targetEl);
-      } else if (this.#canPageForScrollTarget(state, targetId)) {
-        shouldContinueTreeJump = true;
       } else {
-        this.#failScrollTarget(state);
-        if (forceScrollBottom) {
-          viewport.scrollTop = viewport.scrollHeight;
-        }
+        this.#scheduleAutoLoadCheck();
       }
     } else if (followBottom) {
       viewport.scrollTop = viewport.scrollHeight;
@@ -2084,9 +2161,7 @@ class ProjectChat extends HTMLElement {
       !isLoadingConversation &&
       state.hasOlder &&
       !state.loadingOlder &&
-      (shouldContinueTreeJump ||
-        this.#topSentinelVisible ||
-        viewport.scrollTop <= AUTO_LOAD_TOP_THRESHOLD_PX)
+      (this.#topSentinelVisible || viewport.scrollTop <= AUTO_LOAD_TOP_THRESHOLD_PX)
     ) {
       this.#scheduleAutoLoadCheck();
     }
@@ -2097,30 +2172,13 @@ class ProjectChat extends HTMLElement {
     this.#scrollTargetConversationId = null;
   }
 
-  #canPageForScrollTarget(state: SessionSnapshotState, targetEntryId: number): boolean {
-    // The session reducer clears hasOlder on exhaustion or when a page makes no progress.
-    if (!state.hasOlder) return false;
-    return state.oldestLoadedId === null || targetEntryId < state.oldestLoadedId;
-  }
-
-  #isSearchingScrollTarget(state: SessionSnapshotState): boolean {
-    if (this.#scrollTargetEntryId === null) return false;
-    if (
-      this.#scrollTargetConversationId !== null &&
-      state.activeConversationId !== this.#scrollTargetConversationId
-    ) {
-      return false;
-    }
-    return this.#canPageForScrollTarget(state, this.#scrollTargetEntryId);
-  }
-
   #syncLoadOlderIndicator(state: SessionSnapshotState) {
     const wrap = this.#loadOlderWrap;
     if (!wrap) return;
-    wrap.hidden = !state.hasOlder;
+    wrap.hidden = !state.hasOlder && this.#scrollTargetEntryId === null;
     const status = this.#loadOlderStatus;
     if (!status) return;
-    const searchingTarget = this.#isSearchingScrollTarget(state);
+    const searchingTarget = this.#scrollTargetEntryId !== null;
     status.hidden = !(state.loadingOlder || searchingTarget);
     status.textContent = searchingTarget ? "正在定位历史消息…（Esc取消）" : "加载历史消息…";
   }
@@ -2161,7 +2219,7 @@ class ProjectChat extends HTMLElement {
     });
   }
 
-  #stepScrollTarget(): boolean {
+  #revealTarget(): boolean {
     if (!this.#session || this.#scrollTargetEntryId === null) return false;
     const state = this.#session.state;
     if (state.connection !== "connected") return false;
@@ -2187,17 +2245,18 @@ class ProjectChat extends HTMLElement {
       void this.#scrollToAndFlash(targetEl);
       return true;
     }
-    if (!this.#canPageForScrollTarget(state, targetId)) {
-      this.#failScrollTarget(state);
-      return true;
-    }
-    if (state.loadingOlder) {
-      this.#syncLoadOlderIndicator(state);
-      return true;
-    }
-    if (!this.#session.loadOlderEntries(MAX_ENTRY_PAGE) && this.#scrollTargetEntryId !== null) {
-      this.#failScrollTarget(this.#session.state);
-    }
+    if (state.loadingOlder || this.#revealing === targetId) return true;
+    this.#revealing = targetId;
+    const session = this.#session;
+    void session.reveal(targetId).then(() => {
+      if (this.#revealing === targetId) this.#revealing = null;
+      if (
+        this.#session === session &&
+        session.state.activeConversationId === state.activeConversationId &&
+        this.#scrollTargetEntryId === targetId
+      )
+        this.#failScrollTarget(session.state);
+    });
     return true;
   }
 
@@ -2213,7 +2272,7 @@ class ProjectChat extends HTMLElement {
       return;
     }
     if (this.#scrollTargetEntryId !== null) {
-      if (this.#stepScrollTarget()) return;
+      if (this.#revealTarget()) return;
     }
     if (this.#programmaticScrolling) return;
     if (!state.hasOlder || state.loadingOlder) return;
@@ -2547,6 +2606,7 @@ class ProjectChat extends HTMLElement {
 
   #removePendingImage(imageId: string) {
     this.#pendingImages = this.#pendingImages.filter((item) => item.id !== imageId);
+    this.#saveDraft();
     this.#localRuntimeError = null;
     this.#renderComposerAttachments();
     this.#renderSession();
@@ -2717,6 +2777,7 @@ class ProjectChat extends HTMLElement {
     }
 
     const disabled =
+      this.#drafts?.busy(this.#scope) ||
       isLoadingConversation ||
       this.#imageQueue !== null ||
       uploadingFiles ||
@@ -2935,6 +2996,7 @@ class ProjectChat extends HTMLElement {
     const nextValue = `${input.value.slice(0, mention.start)}${inserted}${input.value.slice(mention.end)}`;
     const nextCursor = mention.start + inserted.length;
     input.value = nextValue;
+    this.#saveDraft();
     input.setSelectionRange(nextCursor, nextCursor);
     input.focus();
 
@@ -3140,6 +3202,7 @@ class ProjectChat extends HTMLElement {
         (prevEnd ?? current.length) === current.length);
 
     input.value = `${current}${addition}`;
+    this.#saveDraft();
     if (wasAtEnd) {
       const end = input.value.length;
       input.setSelectionRange(end, end);
@@ -3315,6 +3378,7 @@ class ProjectChat extends HTMLElement {
       .finally(() => {
         if (this.#imageQueue !== task) return;
         this.#imageQueue = null;
+        this.#saveDraft();
         this.#renderComposerAttachments();
         this.#renderSession();
       });
@@ -3460,6 +3524,34 @@ class ProjectChat extends HTMLElement {
     }
   }
 
+  async #send(command: Parameters<PiSessionClient["submit"]>[0]) {
+    const session = this.#session;
+    const scope = this.#scope;
+    const drafts = this.#drafts;
+    if (!session || drafts.busy(scope)) return;
+    this.#saveDraft();
+    const id = drafts.begin(scope, JSON.stringify(command));
+    this.#restoreDraft();
+    this.#chatInput?.focus();
+    try {
+      await session.submit(command, id);
+      drafts.finish(scope, "accepted");
+      if (
+        session === this.#session &&
+        scope === this.#scope &&
+        command.type === "conversation.fork"
+      )
+        this.#setPendingForkEdit(null);
+    } catch (e) {
+      drafts.finish(scope, e instanceof Disconnected ? "unknown" : "rejected");
+      if (session === this.#session && scope === this.#scope) {
+        this.#restoreDraft();
+        this.#localRuntimeError = (e as Error).message;
+      }
+    }
+    if (session === this.#session) this.#renderSession();
+  }
+
   #onSubmit(event: SubmitEvent) {
     event.preventDefault();
     const input = this.#chatInput;
@@ -3505,20 +3597,16 @@ class ProjectChat extends HTMLElement {
       const draftEnv = isDraft ? this.#resolveDraftEnvSelection() : undefined;
 
       this.#localRuntimeError = null;
-      if (
-        this.#session.execBash(
-          bashMode.command,
-          bashMode.excludeFromContext,
-          draftModel,
-          draftThinkingLevel,
-          draftEnv,
-        )
-      ) {
-        input.value = "";
-        this.#closeFileAutocomplete();
-        this.#syncBashMode();
-        input.focus();
-      }
+      void this.#send({
+        type: "bash.exec",
+        conversationId: activeConversationId ?? undefined,
+        command: bashMode.command,
+        excludeFromContext: bashMode.excludeFromContext,
+        model: draftModel,
+        thinkingLevel: draftThinkingLevel,
+        envGrantId: draftEnv?.grantId,
+        envCwd: draftEnv?.cwd,
+      });
       return;
     }
 
@@ -3544,21 +3632,13 @@ class ProjectChat extends HTMLElement {
     if (this.#pendingForkEdit !== null) {
       const pending = this.#pendingForkEdit;
       this.#localRuntimeError = null;
-      if (
-        this.#session.forkConversation({
-          conversationId: pending.conversationId,
-          beforeEntryId: pending.beforeEntryId,
-          mode: "branch",
-          initialPrompt: content || undefined,
-          initialImages: imagePayloads,
-        })
-      ) {
-        this.#setPendingForkEdit(null);
-        input.value = "";
-        this.#clearPendingImages();
-        this.#syncComposerImageState();
-        input.focus();
-      }
+      void this.#send({
+        type: "conversation.fork",
+        ...pending,
+        mode: "branch",
+        initialPrompt: content || undefined,
+        initialImages: imagePayloads,
+      });
       return;
     }
 
@@ -3587,22 +3667,17 @@ class ProjectChat extends HTMLElement {
     }
 
     this.#localRuntimeError = null;
-    if (
-      this.#session.submitPrompt(
-        content,
-        draftModel,
-        draftThinkingLevel,
-        imagePayloads.length > 0 ? imagePayloads : undefined,
-        draftEnv,
-        event.submitter === this.#followUpBtn ? "followUp" : "steer",
-      )
-    ) {
-      input.value = "";
-      this.#closeFileAutocomplete();
-      this.#clearPendingImages();
-      this.#syncBashMode();
-      input.focus();
-    }
+    void this.#send({
+      type: "prompt.submit",
+      conversationId: activeConversationId ?? undefined,
+      content: content || undefined,
+      model: draftModel,
+      thinkingLevel: draftThinkingLevel,
+      images: imagePayloads.length ? imagePayloads : undefined,
+      envGrantId: draftEnv?.grantId,
+      envCwd: draftEnv?.cwd,
+      whenBusy: event.submitter === this.#followUpBtn ? "followUp" : "steer",
+    });
   }
 
   #onModelChange() {
@@ -3946,6 +4021,7 @@ class ProjectChat extends HTMLElement {
         const originalText = this.#messageTextByEntryId.get(entryId) ?? "";
         const originalImages = this.#messageImagesByEntryId.get(entryId) ?? [];
         this.#setPendingForkEdit({ conversationId: convId, beforeEntryId: entryId });
+        if (this.#chatInput?.value || this.#pendingImages.length) break;
         this.#clearPendingImages();
         this.#queueImages(originalImages);
         const input = this.#chatInput;
@@ -3958,12 +4034,7 @@ class ProjectChat extends HTMLElement {
       }
       case "cancel-fork-edit": {
         this.#setPendingForkEdit(null);
-        this.#clearPendingImages();
-        this.#syncComposerImageState();
-        if (this.#chatInput) {
-          this.#chatInput.value = "";
-          this.#chatInput.focus();
-        }
+        this.#chatInput?.focus();
         break;
       }
       case "fork-after-message": {
@@ -4037,7 +4108,7 @@ class ProjectChat extends HTMLElement {
           this.#clearScrollTarget();
         }
         if (this.#session.state.activeConversationId === branchId) {
-          this.#stepScrollTarget();
+          this.#revealTarget();
         } else {
           this.#openConversation(branchId);
         }
@@ -4228,7 +4299,7 @@ class ProjectChat extends HTMLElement {
     const hasEntries =
       effectiveConversationId !== null &&
       state.activeConversationId === effectiveConversationId &&
-      (state.olderEntries.length > 0 ||
+      (state.items.length > 0 ||
         (state.view?.entries.length ?? 0) > 0 ||
         state.view?.before !== undefined);
 
@@ -4550,8 +4621,7 @@ class ProjectChat extends HTMLElement {
     const unchanged =
       this.#lastUsageKey !== null &&
       this.#lastUsageKey.conversationId === effectiveConversationId &&
-      this.#lastUsageKey.entries === state.view.entries &&
-      this.#lastUsageKey.olderEntries === state.olderEntries &&
+      this.#lastUsageKey.entries === state.items &&
       this.#lastUsageKey.usageDoc === usageDoc &&
       this.#lastUsageKey.compacting === compacting &&
       this.#lastUsageKey.compactionFailure === compactionFailure &&
@@ -4565,8 +4635,7 @@ class ProjectChat extends HTMLElement {
 
     this.#lastUsageKey = {
       conversationId: effectiveConversationId,
-      entries: state.view.entries,
-      olderEntries: state.olderEntries,
+      entries: state.items,
       usageDoc,
       compacting,
       compactionFailure,

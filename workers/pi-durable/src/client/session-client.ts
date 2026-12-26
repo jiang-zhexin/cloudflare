@@ -1,30 +1,40 @@
 import type { ModelRef } from "@earendil-works/pi-durable";
 
 import {
-  DEFAULT_INITIAL_WINDOW_ENTRIES,
-  MAX_ENTRY_PAGE,
   type ClientCommand,
+  type CommandResult,
   type FileSearchResultPayload,
-  type PromptImageInput,
-  type PromptWhenBusy,
   type ServerEvent,
   type ThinkingLevel,
 } from "@/shared/protocol.ts";
 
-import {
-  applyServerEvent,
-  computeNewestEntryId,
-  createInitialSessionState,
-  mergeEntryLists,
-  type CachedConversationEntries,
-  type ConnectionStatus,
-  type SessionSnapshotState,
-} from "./session-state.ts";
+import { ConversationModel, type Gap } from "./conversation-model.ts";
+import { createInitialSessionState, type SessionSnapshotState } from "./session-state.ts";
 
 const PERMANENT_CLOSE_CODES = new Set([1002, 1008, 1009, 4003, 4004]);
 const MAX_BACKOFF_MS = 10_000;
-const HISTORY_PAGE_SIZE = 30;
+// Bound retained histories; active streams only own the current model.
 const MAX_CACHED_CONVERSATIONS = 20;
+
+type Input<T extends ClientCommand = ClientCommand> = T extends ClientCommand
+  ? Omit<T, "requestId">
+  : never;
+type Of<K extends ClientCommand["type"]> = Extract<Input, { type: K }>;
+type Success = Extract<CommandResult, { ok: true }>;
+type Outputs = {
+  "conversation.entries": "page";
+  "conversation.tree": "tree";
+  "env.fileSearch": "fileSearch";
+  "prompt.submit": "conversationId";
+  "conversation.fork": "conversationId";
+  "bash.exec": "conversationId";
+};
+type Result<K> = K extends keyof Outputs ? Success & Required<Pick<Success, Outputs[K]>> : Success;
+export class Disconnected extends Error {
+  constructor() {
+    super("连接中断，未收到确认。请核对对话后再决定是否重试。");
+  }
+}
 
 export class PiSessionClient extends EventTarget {
   readonly #projectId: string;
@@ -34,21 +44,19 @@ export class PiSessionClient extends EventTarget {
   #lifecycleController: AbortController | null = null;
   #reconnectTimer: number | null = null;
   #reconnectAttempt = 0;
-  #pendingOpenConversationId: number | null = null;
-  #pendingOpenRequestId: string | null = null;
-  #awaitingNewRequestId: string | null = null;
-  #awaitingNewPreviousId: number | null = null;
-  #activeWatchId: number | null = null;
-  readonly #conversationCache = new Map<number, CachedConversationEntries>();
-  readonly #pendingFileSearches = new Map<
+  #watchId: number | undefined;
+  #navigation = 0;
+  #treeRequest = 0;
+  #model: ConversationModel | undefined;
+  readonly #models = new Map<number, ConversationModel>();
+  readonly #pending = new Map<
     string,
-    { readonly resolve: (result: FileSearchResultPayload | null) => void; readonly timer: number }
+    { command: string; resolve: (result: Success) => void; reject: (error: Error) => void }
   >();
 
   constructor(projectId: string, initialConversationId: number | null = null) {
     super();
     this.#projectId = projectId;
-    this.#pendingOpenConversationId = initialConversationId;
     this.#state = createInitialSessionState(initialConversationId);
   }
 
@@ -78,7 +86,7 @@ export class PiSessionClient extends EventTarget {
       }
       this.#socket = null;
     }
-    this.#rejectAllFileSearches();
+    this.#rejectPending();
     this.#setState({ ...this.#state, connection: "closed", activeBash: null });
   }
 
@@ -123,49 +131,70 @@ export class PiSessionClient extends EventTarget {
       this.#reconnectTimer = null;
     }
     this.#socket = null;
+    this.#rejectPending();
     this.#reconnectAttempt = Math.max(this.#reconnectAttempt, 1);
     this.#openSocket();
   }
 
-  openConversation(conversationId: number): boolean {
-    if (this.#closed || this.#state.connection === "closed") {
-      this.#setState({ ...this.#state, error: "未连接到实时对话，请稍后重试。" });
-      return false;
+  #request<C extends Input>(
+    command: C,
+    requestId = crypto.randomUUID() as string,
+  ): Promise<Result<C["type"]>> {
+    const socket = this.#socket;
+    if (socket?.readyState !== WebSocket.OPEN)
+      return Promise.reject(new Error("未连接到实时对话，请稍后重试。"));
+    if (this.#pending.has(requestId)) return Promise.reject(new Error("消息正在发送。"));
+    const pending = Promise.withResolvers<Success>();
+    this.#pending.set(requestId, { command: command.type, ...pending });
+    try {
+      socket.send(JSON.stringify({ ...command, requestId }));
+    } catch {
+      this.#pending.delete(requestId);
+      pending.reject(new Disconnected());
     }
-    this.#saveActiveToCache();
-    this.#awaitingNewRequestId = null;
-    this.#awaitingNewPreviousId = null;
-    this.#pendingOpenConversationId = conversationId;
-    this.#pendingOpenRequestId = null;
-
-    if (this.#socket?.readyState === WebSocket.OPEN) {
-      const requestId = crypto.randomUUID();
-      this.#pendingOpenRequestId = requestId;
-      this.#setState({ ...this.#state, pendingConversationId: conversationId, error: null });
-      this.#socket.send(JSON.stringify(this.#buildOpenCommand(conversationId, requestId)));
-      return true;
-    }
-
-    this.#setState({ ...this.#state, pendingConversationId: conversationId, error: null });
-    return true;
+    return pending.promise as Promise<Result<C["type"]>>;
   }
 
-  startDraft(): void {
-    const wasWatching =
-      this.#state.activeConversationId !== null || this.#pendingOpenConversationId !== null;
-    this.#saveActiveToCache();
-    this.#awaitingNewRequestId = null;
-    this.#awaitingNewPreviousId = null;
-    this.#pendingOpenConversationId = null;
-    this.#pendingOpenRequestId = null;
-    this.#activeWatchId = null;
-    this.#setState({
-      ...this.#state,
+  #rejectPending() {
+    for (const p of this.#pending.values()) p.reject(new Disconnected());
+    this.#pending.clear();
+  }
+
+  #command(command: Input) {
+    const nav = this.#navigation;
+    void this.#request(command).then(
+      () => {
+        if (nav === this.#navigation && this.#state.error) this.#update({ error: null });
+      },
+      (e: Error) => {
+        if (nav === this.#navigation) this.#update({ error: e.message });
+      },
+    );
+    return this.#socket?.readyState === WebSocket.OPEN;
+  }
+
+  openConversation(conversationId: number) {
+    if (this.#closed || this.#state.connection === "closed") return;
+    const nav = ++this.#navigation;
+    this.#update({ pendingConversationId: conversationId, error: null, treeLoading: false });
+    if (this.#socket?.readyState !== WebSocket.OPEN) return;
+    void this.#request({ type: "conversation.open", conversationId }).catch((e: Error) => {
+      if (nav !== this.#navigation || e instanceof Disconnected) return;
+      if (this.#state.activeConversationId === conversationId) this.startDraft();
+      this.#update({ pendingConversationId: null, error: e.message });
+    });
+  }
+
+  startDraft() {
+    const watching = this.#model || this.#state.pendingConversationId !== null;
+    this.#navigation++;
+    this.#watchId = undefined;
+    this.#model = undefined;
+    this.#update({
       activeConversationId: null,
       pendingConversationId: null,
       view: null,
-      olderEntries: [],
-      oldestLoadedId: null,
+      items: [],
       hasOlder: false,
       loadingOlder: false,
       tree: null,
@@ -173,524 +202,248 @@ export class PiSessionClient extends EventTarget {
       activeBash: null,
       error: null,
     });
-    if (wasWatching && this.#socket?.readyState === WebSocket.OPEN) {
-      this.#socket.send(
-        JSON.stringify({
-          type: "conversation.detach",
-          requestId: crypto.randomUUID(),
-        } satisfies ClientCommand),
+    if (watching && this.#socket?.readyState === WebSocket.OPEN)
+      this.#command({ type: "conversation.detach" });
+  }
+
+  /** An acknowledgment, not a successful socket write, finishes a send. */
+  async submit(
+    command: Of<"prompt.submit" | "conversation.fork" | "bash.exec">,
+    requestId: string,
+  ) {
+    const nav = this.#navigation;
+    const result = await this.#request(command, requestId);
+    if (
+      nav === this.#navigation &&
+      (command.type === "conversation.fork" || command.conversationId === undefined)
+    )
+      this.openConversation(result.conversationId);
+    else if (nav === this.#navigation && this.#state.error) this.#update({ error: null });
+  }
+
+  forkConversation(options: Omit<Of<"conversation.fork">, "type">) {
+    const nav = this.#navigation;
+    void this.submit({ type: "conversation.fork", ...options }, crypto.randomUUID()).catch(
+      (e: Error) => {
+        if (nav === this.#navigation) this.#update({ error: e.message });
+      },
+    );
+  }
+
+  renameConversation(conversationId: number, title: string) {
+    return this.#command({ type: "conversation.rename", conversationId, title: title.trim() });
+  }
+  deleteConversation(conversationId: number, cascade = false) {
+    return this.#command({ type: "conversation.delete", conversationId, cascade });
+  }
+  #active() {
+    return this.#state.pendingConversationId === null ? this.#state.activeConversationId : null;
+  }
+  setConversationEnv(envGrantId: string, envCwd?: string | null) {
+    const conversationId = this.#active();
+    return (
+      conversationId !== null &&
+      this.#command({ type: "conversation.env", conversationId, envGrantId, envCwd })
+    );
+  }
+  setModel(model: ModelRef) {
+    const conversationId = this.#active();
+    return (
+      conversationId !== null &&
+      this.#command({ type: "conversation.model", conversationId, model })
+    );
+  }
+  setThinkingLevel(thinkingLevel: ThinkingLevel) {
+    const conversationId = this.#active();
+    return (
+      conversationId !== null &&
+      this.#command({ type: "conversation.thinking", conversationId, thinkingLevel })
+    );
+  }
+  abort() {
+    const conversationId = this.#active();
+    if (conversationId !== null) this.#command({ type: "conversation.abort", conversationId });
+  }
+  abortBash() {
+    const conversationId = this.#active();
+    if (conversationId !== null) this.#command({ type: "bash.abort", conversationId });
+  }
+  compactConversation() {
+    const conversationId = this.#active();
+    return (
+      conversationId !== null && this.#command({ type: "conversation.compact", conversationId })
+    );
+  }
+
+  async requestTree(conversationId: number) {
+    if (this.#socket?.readyState !== WebSocket.OPEN) return;
+    const seq = ++this.#treeRequest;
+    const nav = this.#navigation;
+    this.#update({ treeLoading: true });
+    try {
+      const { tree } = await this.#request({ type: "conversation.tree", conversationId });
+      if (seq === this.#treeRequest && nav === this.#navigation)
+        this.#update({ tree, treeLoading: false });
+    } catch (e) {
+      if (seq === this.#treeRequest && nav === this.#navigation)
+        this.#update({ treeLoading: false, error: (e as Error).message });
+    }
+  }
+
+  async searchFiles(
+    options: Omit<Of<"env.fileSearch">, "type" | "conversationId">,
+  ): Promise<FileSearchResultPayload | null> {
+    const conversationId = this.#active();
+    const requestId = crypto.randomUUID();
+    // The environment request times out on the server first.
+    const timer = window.setTimeout(() => {
+      this.#pending.get(requestId)?.reject(new Error("搜索超时"));
+      this.#pending.delete(requestId);
+    }, 5000);
+    try {
+      const result = await this.#request(
+        { type: "env.fileSearch", ...options, conversationId: conversationId ?? undefined },
+        requestId,
       );
+      return result.fileSearch;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
-  submitPrompt(
-    content: string,
-    model?: ModelRef,
-    thinkingLevel?: ThinkingLevel,
-    images?: readonly PromptImageInput[],
-    env?: { readonly grantId: string; readonly cwd?: string | null },
-    whenBusy: PromptWhenBusy = "steer",
-  ): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
+  loadOlderEntries(gap?: Gap) {
+    return this.#load((model) => model.load(gap));
+  }
+  reveal(entry: number) {
+    return this.#load((model) => model.reveal(entry));
+  }
+  async #load(load: (model: ConversationModel) => Promise<void>) {
+    const model = this.#model;
+    if (!model) return;
+    this.#update({ loadingOlder: true, error: null });
+    try {
+      await load(model);
+      if (this.#model === model) this.#update({ ...model.current(), loadingOlder: false });
+    } catch (e) {
+      if (this.#model === model) this.#update({ loadingOlder: false, error: (e as Error).message });
     }
-    const conversationId = this.#state.activeConversationId;
-    const trimmed = content.trim();
-    const imageList = images && images.length > 0 ? [...images] : undefined;
-    if (trimmed.length === 0 && imageList === undefined) return false;
-    if (conversationId === null) {
-      const requestId = crypto.randomUUID();
-      this.#awaitingNewRequestId = requestId;
-      this.#awaitingNewPreviousId = null;
-      const sent = this.#send({
-        type: "prompt.submit",
-        requestId,
-        whenBusy,
-        model,
-        thinkingLevel,
-        envGrantId: env?.grantId,
-        envCwd: env?.cwd,
-        content: trimmed || undefined,
-        images: imageList,
-      });
-      if (!sent) {
-        this.#awaitingNewRequestId = null;
+  }
+
+  #receive(event: ServerEvent) {
+    const state = this.#state;
+    switch (event.type) {
+      case "command.result": {
+        const pending = this.#pending.get(event.requestId);
+        if (pending?.command !== event.command) return;
+        this.#pending.delete(event.requestId);
+        if (event.ok) pending.resolve(event);
+        else pending.reject(new Error(event.error.message));
+        return;
       }
-      return sent;
-    }
-    return this.#send({
-      type: "prompt.submit",
-      requestId: crypto.randomUUID(),
-      whenBusy,
-      conversationId,
-      content: trimmed || undefined,
-      images: imageList,
-    });
-  }
-
-  setConversationEnv(envGrantId: string, envCwd?: string | null): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
-    }
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) return false;
-    return this.#send({
-      type: "conversation.env",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      envGrantId,
-      envCwd,
-    });
-  }
-
-  renameConversation(conversationId: number, title: string): boolean {
-    const trimmed = title.trim();
-    if (trimmed.length === 0) return false;
-    return this.#send({
-      type: "conversation.rename",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      title: trimmed,
-    });
-  }
-
-  deleteConversation(conversationId: number, cascade = false): boolean {
-    if (this.#pendingOpenConversationId === conversationId) {
-      this.#pendingOpenConversationId = null;
-      this.#pendingOpenRequestId = null;
-      if (this.#state.pendingConversationId === conversationId) {
-        this.#setState({ ...this.#state, pendingConversationId: null });
+      case "session.snapshot": {
+        const { conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel } = event;
+        this.#update({ conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel });
+        return;
       }
-    }
-    return this.#send({
-      type: "conversation.delete",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      cascade: cascade || undefined,
-    });
-  }
-
-  forkConversation(options: {
-    readonly conversationId: number;
-    readonly atEntryId?: number;
-    readonly beforeEntryId?: number;
-    readonly mode: "branch" | "fork";
-    readonly title?: string;
-    readonly initialPrompt?: string;
-    readonly initialImages?: readonly PromptImageInput[];
-    readonly resetEnv?: boolean;
-  }): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
-    }
-    const initialImages =
-      options.initialImages && options.initialImages.length > 0
-        ? [...options.initialImages]
-        : undefined;
-    const requestId = crypto.randomUUID();
-    this.#awaitingNewRequestId = requestId;
-    this.#awaitingNewPreviousId = this.#state.activeConversationId;
-    const sent = this.#send({
-      type: "conversation.fork",
-      requestId,
-      conversationId: options.conversationId,
-      atEntryId: options.atEntryId,
-      beforeEntryId: options.beforeEntryId,
-      mode: options.mode,
-      title: options.title,
-      initialPrompt: options.initialPrompt,
-      initialImages,
-      resetEnv: options.resetEnv || undefined,
-    });
-    if (!sent) {
-      this.#awaitingNewRequestId = null;
-      this.#awaitingNewPreviousId = null;
-    }
-    return sent;
-  }
-
-  requestTree(conversationId: number): boolean {
-    if (this.#socket?.readyState !== WebSocket.OPEN) {
-      return false;
-    }
-    this.#setState({ ...this.#state, treeLoading: true });
-    return this.#send({
-      type: "conversation.tree",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
-  }
-
-  setModel(model: ModelRef): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
-    }
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) return false;
-    return this.#send({
-      type: "conversation.model",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      model,
-    });
-  }
-
-  setThinkingLevel(thinkingLevel: ThinkingLevel): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
-    }
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) return false;
-    return this.#send({
-      type: "conversation.thinking",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      thinkingLevel,
-    });
-  }
-
-  abort(): void {
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) return;
-    this.#send({
-      type: "conversation.abort",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
-  }
-
-  execBash(
-    command: string,
-    excludeFromContext: boolean,
-    model?: ModelRef,
-    thinkingLevel?: ThinkingLevel,
-    env?: { readonly grantId: string; readonly cwd?: string | null },
-  ): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
-    }
-    const trimmed = command.trim();
-    if (trimmed.length === 0) return false;
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) {
-      const requestId = crypto.randomUUID();
-      this.#awaitingNewRequestId = requestId;
-      this.#awaitingNewPreviousId = null;
-      const sent = this.#send({
-        type: "bash.exec",
-        requestId,
-        model,
-        thinkingLevel,
-        envGrantId: env?.grantId,
-        envCwd: env?.cwd,
-        command: trimmed,
-        excludeFromContext,
-      });
-      if (!sent) {
-        this.#awaitingNewRequestId = null;
+      case "conversation.view": {
+        const id = event.conversationId;
+        if ((state.pendingConversationId ?? state.activeConversationId) !== id) return;
+        if (this.#watchId !== undefined && event.watchId <= this.#watchId) return;
+        this.#watchId = event.watchId;
+        const model =
+          this.#models.get(id) ??
+          new ConversationModel(async (query, limit) => {
+            const { page } = await this.#request({
+              type: "conversation.entries",
+              conversationId: id,
+              ...query,
+              limit,
+            });
+            return page;
+          });
+        this.#models.delete(id);
+        this.#models.set(id, model);
+        if (this.#models.size > MAX_CACHED_CONVERSATIONS)
+          this.#models.delete(this.#models.keys().next().value!);
+        this.#model = model;
+        const root = state.conversations.find((c) => c.id === id)?.rootId;
+        this.#update({
+          ...model.receive(event.view),
+          activeConversationId: id,
+          pendingConversationId: null,
+          activeBash: null,
+          tree: root === state.tree?.rootId ? state.tree : null,
+          loadingOlder: false,
+          error: null,
+        });
+        return;
       }
-      return sent;
-    }
-    return this.#send({
-      type: "bash.exec",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      command: trimmed,
-      excludeFromContext,
-    });
-  }
-
-  abortBash(): boolean {
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) return false;
-    return this.#send({
-      type: "bash.abort",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
-  }
-
-  searchFiles(options: {
-    readonly query: string;
-    readonly limit?: number;
-    readonly envGrantId?: string;
-    readonly envCwd?: string | null;
-  }): Promise<FileSearchResultPayload | null> {
-    if (this.#socket?.readyState !== WebSocket.OPEN) {
-      return Promise.resolve(null);
-    }
-    const conversationId = this.#state.activeConversationId;
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      const timer = window.setTimeout(() => {
-        if (this.#pendingFileSearches.delete(requestId)) {
-          resolve(null);
+      case "conversation.ops":
+        if (
+          this.#model &&
+          event.watchId === this.#watchId &&
+          event.conversationId === state.activeConversationId
+        ) {
+          const next = this.#model.apply(event.ops);
+          if (
+            event.ops.every(
+              (op) =>
+                op[0] !== "r" &&
+                op[1][0] === "docs" &&
+                op[1][1] === "pi.live" &&
+                ((op[1][2] === "generation" && op[1].length > 3) ||
+                  op[1][2] === "tools" ||
+                  op[1][2] === "nestedTools"),
+            )
+          ) {
+            this.#state = { ...state, ...next };
+            this.dispatchEvent(new Event("stream"));
+          } else this.#update(next);
         }
-      }, 5_000);
-      this.#pendingFileSearches.set(requestId, { resolve, timer });
-      const payload: ClientCommand = {
-        type: "env.fileSearch",
-        requestId,
-        ...(conversationId === null
-          ? {
-              envGrantId: options.envGrantId,
-              envCwd: options.envCwd,
-            }
-          : { conversationId }),
-        query: options.query,
-        limit: options.limit,
-      };
-      try {
-        this.#socket?.send(JSON.stringify(payload));
-      } catch {
-        window.clearTimeout(timer);
-        this.#pendingFileSearches.delete(requestId);
-        resolve(null);
-      }
-    });
+        return;
+      case "conversation.deleted":
+        this.#models.delete(event.conversationId);
+        if (event.conversationId === (state.pendingConversationId ?? state.activeConversationId))
+          this.startDraft();
+        return;
+      case "bash.status":
+        if (event.conversationId === state.activeConversationId)
+          this.#update({ activeBash: event.active });
+        return;
+      case "error":
+        this.#update({ error: event.error.message });
+    }
   }
 
-  compactConversation(): boolean {
-    if (
-      this.#pendingOpenConversationId !== null &&
-      this.#state.activeConversationId !== this.#pendingOpenConversationId
-    ) {
-      return false;
-    }
-    const conversationId = this.#state.activeConversationId;
-    if (conversationId === null) return false;
-    return this.#send({
-      type: "conversation.compact",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
-  }
-
-  loadOlderEntries(limit: number = HISTORY_PAGE_SIZE): boolean {
-    const conversationId = this.#state.activeConversationId;
-    if (
-      conversationId === null ||
-      this.#state.loadingOlder ||
-      !this.#state.hasOlder ||
-      this.#socket?.readyState !== WebSocket.OPEN
-    ) {
-      return false;
-    }
-    const beforeId = this.#state.oldestLoadedId ?? this.#state.view?.entries[0]?.id;
-    if (beforeId === undefined || beforeId <= 1) {
-      this.#setState({ ...this.#state, hasOlder: false });
-      return false;
-    }
-    const clampedLimit = Math.max(1, Math.min(MAX_ENTRY_PAGE, Math.trunc(limit)));
-    this.#setState({ ...this.#state, loadingOlder: true });
-    const sent = this.#send({
-      type: "conversation.entries",
-      requestId: crypto.randomUUID(),
-      conversationId,
-      maxEntryId: beforeId - 1,
-      order: "descending",
-      limit: clampedLimit,
-    });
-    if (!sent) {
-      this.#setState({ ...this.#state, loadingOlder: false });
-      return false;
-    }
-    return true;
-  }
-
-  #openSocket(): void {
+  #openSocket() {
     if (this.#closed) return;
-    const status: ConnectionStatus = this.#reconnectAttempt === 0 ? "connecting" : "reconnecting";
-    this.#setState({ ...this.#state, connection: status });
-
-    const socket = new WebSocket(`/api/projects/${encodeURIComponent(this.#projectId)}/ws`);
+    this.#update({ connection: this.#reconnectAttempt === 0 ? "connecting" : "reconnecting" });
+    const socket = new WebSocket(`/api/projects/${encodeURIComponent(this.#projectId)}/ws?v=2`);
     this.#socket = socket;
-
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return;
       this.#reconnectAttempt = 0;
-      this.#saveActiveToCache();
-      const targetConversation =
-        this.#pendingOpenConversationId ?? this.#state.activeConversationId;
-      if (targetConversation !== null) {
-        const requestId = crypto.randomUUID();
-        this.#pendingOpenConversationId = targetConversation;
-        this.#pendingOpenRequestId = requestId;
-        this.#setState({
-          ...this.#state,
-          connection: "connected",
-          pendingConversationId: targetConversation,
-          error: null,
-        });
-        socket.send(JSON.stringify(this.#buildOpenCommand(targetConversation, requestId)));
-      } else {
-        this.#setState({ ...this.#state, connection: "connected", error: null });
-      }
+      this.#watchId = undefined;
+      const target = this.#state.pendingConversationId ?? this.#state.activeConversationId;
+      this.#update({ connection: "connected", error: null });
+      if (target !== null) this.openConversation(target);
     });
-
     socket.addEventListener("message", (event) => {
       if (this.#socket !== socket || typeof event.data !== "string") return;
       try {
-        const parsed = JSON.parse(event.data) as ServerEvent;
-        if (parsed.type === "conversation.ops") {
-          if (
-            this.#activeWatchId === null ||
-            parsed.watchId !== this.#activeWatchId ||
-            this.#state.activeConversationId !== parsed.conversationId
-          ) {
-            return;
-          }
-          const prevViewEntries = this.#state.view?.entries;
-          const prevOlderEntries = this.#state.olderEntries;
-          const nextState = applyServerEvent(this.#state, parsed);
-          this.#setState(nextState);
-          if (
-            nextState.view?.entries !== prevViewEntries ||
-            nextState.olderEntries !== prevOlderEntries
-          ) {
-            this.#saveActiveToCache();
-          }
-          return;
-        }
-        if (parsed.type === "conversation.view") {
-          const awaitingNew = this.#awaitingNewRequestId !== null;
-          const isNewConversationView =
-            awaitingNew && parsed.conversationId !== this.#awaitingNewPreviousId;
-          const matchesPending = this.#pendingOpenConversationId === parsed.conversationId;
-          const matchesRestoredActive =
-            this.#pendingOpenConversationId === null &&
-            this.#state.activeConversationId === parsed.conversationId;
-          if (!isNewConversationView && !matchesPending && !matchesRestoredActive) {
-            return;
-          }
-          if (
-            this.#state.activeConversationId !== null &&
-            this.#state.activeConversationId !== parsed.conversationId
-          ) {
-            this.#saveActiveToCache();
-          }
-          if (isNewConversationView) {
-            this.#awaitingNewRequestId = null;
-            this.#awaitingNewPreviousId = null;
-          }
-          if (matchesPending || isNewConversationView) {
-            this.#pendingOpenConversationId = null;
-            this.#pendingOpenRequestId = null;
-          }
-          this.#activeWatchId = parsed.watchId;
-          const cached = this.#getCachedConversation(parsed.conversationId);
-          this.#setState(applyServerEvent(this.#state, parsed, cached));
-          this.#saveActiveToCache();
-          return;
-        } else if (parsed.type === "conversation.deleted") {
-          this.#conversationCache.delete(parsed.conversationId);
-          if (this.#pendingOpenConversationId === parsed.conversationId) {
-            this.#pendingOpenConversationId = null;
-            this.#pendingOpenRequestId = null;
-          }
-          if (this.#state.activeConversationId === parsed.conversationId) {
-            this.#activeWatchId = null;
-          }
-        } else if (parsed.type === "command.result") {
-          if (parsed.command === "env.fileSearch") {
-            const pending = this.#pendingFileSearches.get(parsed.requestId);
-            if (pending !== undefined) {
-              window.clearTimeout(pending.timer);
-              this.#pendingFileSearches.delete(parsed.requestId);
-              pending.resolve(parsed.ok ? (parsed.fileSearch ?? null) : null);
-            }
-            return;
-          }
-          if (parsed.command === "conversation.open") {
-            if (parsed.requestId !== this.#pendingOpenRequestId) {
-              return;
-            }
-            const failedConversationId = this.#pendingOpenConversationId;
-            this.#pendingOpenRequestId = null;
-            if (!parsed.ok) {
-              this.#pendingOpenConversationId = null;
-              const activeFailed =
-                failedConversationId !== null &&
-                this.#state.activeConversationId === failedConversationId;
-              if (activeFailed) {
-                this.#activeWatchId = null;
-              }
-              const nextState = applyServerEvent(this.#state, parsed);
-              this.#setState({
-                ...nextState,
-                pendingConversationId: null,
-                ...(activeFailed
-                  ? {
-                      activeConversationId: null,
-                      view: null,
-                      olderEntries: [],
-                      oldestLoadedId: null,
-                      hasOlder: false,
-                      loadingOlder: false,
-                    }
-                  : {}),
-              });
-              return;
-            }
-          } else if (
-            parsed.command === "prompt.submit" ||
-            parsed.command === "conversation.fork" ||
-            parsed.command === "bash.exec"
-          ) {
-            const matchesAwaiting = parsed.requestId === this.#awaitingNewRequestId;
-            if (matchesAwaiting) {
-              this.#awaitingNewRequestId = null;
-              this.#awaitingNewPreviousId = null;
-            }
-            if (
-              parsed.ok &&
-              parsed.conversationId !== undefined &&
-              (matchesAwaiting || parsed.command === "conversation.fork") &&
-              this.#state.activeConversationId !== parsed.conversationId &&
-              this.#pendingOpenConversationId !== parsed.conversationId
-            ) {
-              this.#setState(applyServerEvent(this.#state, parsed));
-              this.openConversation(parsed.conversationId);
-              return;
-            }
-          }
-        }
-        const nextState = applyServerEvent(this.#state, parsed);
-        this.#setState(nextState);
-        if (
-          parsed.type === "command.result" &&
-          parsed.ok &&
-          parsed.command === "conversation.entries"
-        ) {
-          this.#saveActiveToCache();
-        }
-      } catch {
-        this.#setState({ ...this.#state, error: "收到无法解析的服务端消息。" });
+        this.#receive(JSON.parse(event.data) as ServerEvent);
+      } catch (e) {
+        console.error(e);
+        socket.close(4000, "Invalid view");
       }
     });
 
     socket.addEventListener("close", (event) => {
       if (this.#socket !== socket) return;
       this.#socket = null;
-      this.#rejectAllFileSearches();
+      this.#rejectPending();
       if (this.#closed) return;
 
       if (PERMANENT_CLOSE_CODES.has(event.code)) {
@@ -718,68 +471,9 @@ export class PiSessionClient extends EventTarget {
     });
   }
 
-  #buildOpenCommand(conversationId: number, requestId: string): ClientCommand {
-    const cached = this.#getCachedConversation(conversationId);
-    const afterEntryId = cached?.newestEntryId ?? undefined;
-    return {
-      type: "conversation.open",
-      requestId,
-      conversationId,
-      windowMin: DEFAULT_INITIAL_WINDOW_ENTRIES,
-      afterEntryId,
-    };
+  #update(patch: Partial<SessionSnapshotState>) {
+    this.#setState({ ...this.#state, ...patch });
   }
-
-  #getCachedConversation(conversationId: number): CachedConversationEntries | undefined {
-    const entry = this.#conversationCache.get(conversationId);
-    if (entry === undefined) return undefined;
-    // Touch LRU order.
-    this.#conversationCache.delete(conversationId);
-    this.#conversationCache.set(conversationId, entry);
-    return entry;
-  }
-
-  #saveActiveToCache(): void {
-    const convId = this.#state.activeConversationId;
-    const view = this.#state.view;
-    if (convId === null || view === null) return;
-
-    const entries = mergeEntryLists(this.#state.olderEntries, view.entries);
-    const newestEntryId = computeNewestEntryId(view, this.#state.olderEntries);
-    const oldestLoadedId = entries[0]?.id ?? this.#state.oldestLoadedId;
-
-    this.#conversationCache.delete(convId);
-    this.#conversationCache.set(convId, {
-      entries,
-      oldestLoadedId,
-      newestEntryId,
-      hasOlder: this.#state.hasOlder,
-    });
-
-    while (this.#conversationCache.size > MAX_CACHED_CONVERSATIONS) {
-      const oldestKey = this.#conversationCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.#conversationCache.delete(oldestKey);
-    }
-  }
-
-  #rejectAllFileSearches(): void {
-    for (const pending of this.#pendingFileSearches.values()) {
-      window.clearTimeout(pending.timer);
-      pending.resolve(null);
-    }
-    this.#pendingFileSearches.clear();
-  }
-
-  #send(command: ClientCommand): boolean {
-    if (this.#socket?.readyState !== WebSocket.OPEN) {
-      this.#setState({ ...this.#state, error: "未连接到实时对话，请稍后重试。" });
-      return false;
-    }
-    this.#socket.send(JSON.stringify(command));
-    return true;
-  }
-
   #setState(next: SessionSnapshotState): void {
     this.#state = next;
     this.dispatchEvent(new Event("change"));

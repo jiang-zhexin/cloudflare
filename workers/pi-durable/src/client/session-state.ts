@@ -1,4 +1,3 @@
-import { applyImmutable, type Op } from "@earendil-works/chord/delta";
 import type {
   AssistantMessage,
   Message,
@@ -12,6 +11,7 @@ import type {
   AgentState,
   ConversationView,
   EntryRecord,
+  TranscriptItem,
   InboxState,
   LiveState,
   ModelRef,
@@ -37,7 +37,6 @@ import {
   type ScheduleReportEntryData,
   type ScheduleReportLevel,
   type ScheduleTriggerEntryData,
-  type ServerEvent,
   type ThinkingLevel,
   type UserBashEntryData,
 } from "@/shared/protocol.ts";
@@ -112,13 +111,6 @@ export interface ChatMessageImage {
   readonly mediaRef?: MediaImageRef;
 }
 
-export interface CachedConversationEntries {
-  readonly entries: readonly EntryRecord[];
-  readonly oldestLoadedId: number | null;
-  readonly newestEntryId: number | null;
-  readonly hasOlder: boolean;
-}
-
 export interface UsageTotals {
   readonly input: number;
   readonly output: number;
@@ -191,6 +183,7 @@ export interface ChatMessageItem {
   readonly errorDetail?: string;
   readonly timestamp?: number;
   readonly streaming?: boolean;
+  readonly gap?: Extract<TranscriptItem, { kind: "gap" }>;
   readonly queueMode?: PromptWhenBusy;
   readonly isError?: boolean;
   readonly meta?: string;
@@ -205,8 +198,7 @@ export interface SessionSnapshotState {
   readonly activeConversationId: number | null;
   readonly pendingConversationId: number | null;
   readonly view: ConversationView | null;
-  readonly olderEntries: readonly EntryRecord[];
-  readonly oldestLoadedId: number | null;
+  readonly items: readonly TranscriptItem[];
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
   readonly tree: ConversationTreeSnapshot | null;
@@ -227,8 +219,7 @@ export function createInitialSessionState(
     activeConversationId: null,
     pendingConversationId: initialConversationId,
     view: null,
-    olderEntries: [],
-    oldestLoadedId: null,
+    items: [],
     hasOlder: false,
     loadingOlder: false,
     tree: null,
@@ -570,19 +561,22 @@ function buildToolCallView(
     };
   }
 
-  if (liveSlot !== undefined) {
-    const status: ToolCallStatus = liveSlot.status === "done" ? "ok" : liveSlot.status;
-    const nestedCalls = mapLiveNestedSlots(liveNested);
-    return {
-      ...base,
-      status,
-      details: liveSlot.details,
-      output: liveSlot.output || undefined,
-      nestedCalls,
-    };
-  }
+  return withProgress({ ...base, status: fallbackStatus }, liveSlot, liveNested);
+}
 
-  return { ...base, status: fallbackStatus };
+function withProgress(
+  call: ToolCallView,
+  slot?: ToolSlot,
+  nested?: readonly NestedToolSlot[],
+): ToolCallView {
+  if (!slot || !isToolCallActive(call.status)) return call;
+  return {
+    ...call,
+    status: slot.status === "done" ? "ok" : slot.status,
+    details: slot.details,
+    output: slot.output || undefined,
+    nestedCalls: mapLiveNestedSlots(nested),
+  };
 }
 
 interface IndexedToolResult {
@@ -671,8 +665,6 @@ function formatAssistantSpeaker(provider?: string, model?: string): string {
 function entryToChatMessage(
   entry: EntryRecord,
   toolResultsByCallId: ReadonlyMap<string, IndexedToolResult>,
-  liveToolsByCallId: ReadonlyMap<string, ToolSlot>,
-  liveNestedByParent: ReadonlyMap<string, readonly NestedToolSlot[]>,
   matchedToolResultIds: Set<string>,
 ): ChatMessageItem | null {
   const firstModelMessage = entry.model?.[0];
@@ -716,8 +708,8 @@ function entryToChatMessage(
       const view = buildToolCallView(
         call,
         indexed?.message,
-        liveToolsByCallId.get(call.id),
-        liveNestedByParent.get(call.id),
+        undefined,
+        undefined,
         interrupted ? "cancelled" : "pending",
       );
       if (isToolCallActive(view.status)) hasIncompleteTools = true;
@@ -1024,20 +1016,12 @@ export function deriveContextUsage(
     };
   }
 
-  const merged = new Map<number, EntryRecord>();
-  for (const entry of state.olderEntries) {
-    merged.set(entry.id, entry);
-  }
-  for (const entry of view.entries) {
-    merged.set(entry.id, entry);
-  }
-  const ordered = [...merged.values()].toSorted((a, b) => a.id - b.id);
-
   let tokens = 0;
   let compacted = false;
-  for (let i = ordered.length - 1; i >= 0; i -= 1) {
-    const entry = ordered[i];
-    if (entry === undefined) continue;
+  for (let i = state.items.length - 1; i >= 0; i--) {
+    const item = state.items[i];
+    if (item?.kind !== "entry") continue;
+    const entry = item.entry;
     if (entry.kind === "pi.compaction") {
       compacted = true;
       break;
@@ -1087,56 +1071,28 @@ export function isConversationBusy(view: ConversationView | null): boolean {
   return getLiveState(view)?.run !== undefined;
 }
 
-export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMessageItem[] {
-  const view = state.view;
-  if (view === null) return [];
-
-  const merged = new Map<number, EntryRecord>();
-  for (const entry of state.olderEntries) {
-    merged.set(entry.id, entry);
-  }
-  for (const entry of view.entries) {
-    merged.set(entry.id, entry);
-  }
-
-  const orderedEntries = [...merged.values()].toSorted((a, b) => a.id - b.id);
-
+function committedMessages(state: SessionSnapshotState) {
   const toolResultsByCallId = new Map<string, IndexedToolResult>();
-  for (const entry of orderedEntries) {
+  for (const row of state.items) {
+    if (row.kind !== "entry") continue;
+    const entry = row.entry;
     const first = entry.model?.[0];
     if (entry.kind === "pi.tool-result" && isToolResultMessage(first)) {
       toolResultsByCallId.set(first.toolCallId, { entryId: entry.id, message: first });
     }
   }
 
-  const live = getLiveState(view);
-  const liveToolsByCallId = new Map<string, ToolSlot>();
-  if (live?.tools) {
-    for (const slot of live.tools) {
-      liveToolsByCallId.set(slot.callId, slot);
-    }
-  }
-
-  const liveNestedByParent = new Map<string, NestedToolSlot[]>();
-  if (live?.nestedTools) {
-    for (const nested of live.nestedTools) {
-      const existing = liveNestedByParent.get(nested.parentCallId);
-      if (existing) existing.push(nested);
-      else liveNestedByParent.set(nested.parentCallId, [nested]);
-    }
-  }
-
   const matchedToolResultIds = new Set<string>();
   const items: ChatMessageItem[] = [];
 
-  for (const entry of orderedEntries) {
-    const item = entryToChatMessage(
-      entry,
-      toolResultsByCallId,
-      liveToolsByCallId,
-      liveNestedByParent,
-      matchedToolResultIds,
-    );
+  for (const row of state.items) {
+    if (row.kind === "earlier") continue;
+    if (row.kind === "gap") {
+      items.push({ key: "gap-" + row.after, gap: row, role: "system", speaker: "", text: "" });
+      continue;
+    }
+    const entry = row.entry;
+    const item = entryToChatMessage(entry, toolResultsByCallId, matchedToolResultIds);
     if (item !== null) {
       items.push(item);
       continue;
@@ -1286,6 +1242,69 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
     }
   }
 
+  const bashIds = new Set(
+    items.flatMap((item) => (item.userBashRequestId ? [item.userBashRequestId] : [])),
+  );
+  const owners = new Map<string, number>();
+  items.forEach((row, index) => {
+    for (const call of row.toolCalls ?? [])
+      if (isToolCallActive(call.status)) owners.set(call.callId, index);
+  });
+  return { items, owners, bashIds };
+}
+
+export function createMessageSelector() {
+  let previous: SessionSnapshotState | undefined;
+  let committed: ReturnType<typeof committedMessages> | undefined;
+  let history: ChatMessageItem[] = [];
+  return (state: SessionSnapshotState) => {
+    const changed =
+      !committed ||
+      previous?.items !== state.items ||
+      previous.conversations !== state.conversations ||
+      previous.activeConversationId !== state.activeConversationId;
+    if (!committed || changed) committed = committedMessages(state);
+    previous = state;
+    const { owners, items, bashIds } = committed;
+    const live = getLiveState(state.view);
+    const slots = new Map<string, ToolSlot>();
+    // The assistant may already be committed while its tool calls still run.
+    // Only that suffix belongs to the live render pass.
+    let start = items.length;
+    for (const slot of live?.tools ?? []) {
+      slots.set(slot.callId, slot);
+      start = Math.min(start, owners.get(slot.callId) ?? start);
+    }
+    if (changed || start !== history.length)
+      history = start === items.length ? items : items.slice(0, start);
+    const tail = items.slice(start).map((row) => {
+      if (!row.toolCalls || row.canForkAfter !== false) return row;
+      const toolCalls = row.toolCalls.map((call) =>
+        withProgress(
+          call,
+          slots.get(call.callId),
+          live?.nestedTools?.filter((n) => n.parentCallId === call.callId),
+        ),
+      );
+      return {
+        ...row,
+        toolCalls,
+        canForkAfter: !toolCalls.some((call) => isToolCallActive(call.status)),
+      };
+    });
+    appendLive(tail, state, slots, bashIds);
+    return { history, tail };
+  };
+}
+
+function appendLive(
+  items: ChatMessageItem[],
+  state: SessionSnapshotState,
+  liveToolsByCallId: Map<string, ToolSlot>,
+  bashIds: Set<string>,
+) {
+  const view = state.view;
+  const live = getLiveState(view);
   const partial = live?.generation?.message as AssistantMessage | undefined;
   const hasRunningTools = (live?.tools?.length ?? 0) > 0;
   // The answer is already in the entry list while yield or afterRun tasks finish.
@@ -1327,12 +1346,6 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
   }
 
   const seenBashRequestIds = new Set<string>();
-  for (const item of items) {
-    if (item.userBashRequestId) {
-      seenBashRequestIds.add(item.userBashRequestId);
-    }
-  }
-
   const inbox = getInboxState(view);
   if (inbox?.items) {
     for (const queued of inbox.items) {
@@ -1365,7 +1378,11 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
     }
   }
 
-  if (state.activeBash !== null && !seenBashRequestIds.has(state.activeBash.requestId)) {
+  if (
+    state.activeBash !== null &&
+    !bashIds.has(state.activeBash.requestId) &&
+    !seenBashRequestIds.has(state.activeBash.requestId)
+  ) {
     const active = state.activeBash;
     const truncated = (active.droppedLines ?? 0) > 0 || (active.droppedBytes ?? 0) > 0;
     const output = formatUserBashOutput(active.output, truncated, undefined);
@@ -1387,8 +1404,6 @@ export function deriveChatMessages(state: SessionSnapshotState): readonly ChatMe
       ],
     });
   }
-
-  return items;
 }
 
 function formatUserBashOutput(
@@ -1452,225 +1467,4 @@ function userBashDataToChatMessage(
       },
     ],
   };
-}
-
-export function mergeEntryLists(
-  a: readonly EntryRecord[],
-  b: readonly EntryRecord[],
-): readonly EntryRecord[] {
-  if (a.length === 0) return b;
-  if (b.length === 0) return a;
-  const merged = new Map<number, EntryRecord>();
-  for (const item of a) merged.set(item.id, item);
-  for (const item of b) merged.set(item.id, item);
-  return [...merged.values()].toSorted((x, y) => x.id - y.id);
-}
-
-export function computeNewestEntryId(
-  view: ConversationView | null,
-  olderEntries: readonly EntryRecord[],
-): number | null {
-  const fromView = view?.entries.at(-1)?.id;
-  if (fromView !== undefined) return fromView;
-  if (view?.before !== undefined) return view.before;
-  const fromOlder = olderEntries.at(-1)?.id;
-  return fromOlder ?? null;
-}
-
-export function applyServerEvent(
-  state: SessionSnapshotState,
-  event: ServerEvent,
-  cachedConversation?: CachedConversationEntries,
-): SessionSnapshotState {
-  switch (event.type) {
-    case "session.snapshot":
-      return {
-        ...state,
-        conversations: event.conversations,
-        envGrants: event.envGrants,
-        defaultEnvGrantId: event.defaultEnvGrantId,
-        defaultThinkingLevel: event.defaultThinkingLevel,
-      };
-
-    case "conversation.view": {
-      const sameConversation = state.activeConversationId === event.conversationId;
-      let baselineEntries: readonly EntryRecord[] = [];
-      let baselineHasOlder = false;
-      if (sameConversation && state.view !== null) {
-        baselineEntries = mergeEntryLists(state.olderEntries, state.view.entries);
-        baselineHasOlder = state.hasOlder;
-      } else if (cachedConversation !== undefined) {
-        baselineEntries = cachedConversation.entries;
-        baselineHasOlder = cachedConversation.hasOlder;
-      }
-
-      const baselineNewestId = baselineEntries.at(-1)?.id ?? null;
-      const canMergeBaseline =
-        baselineEntries.length > 0 &&
-        baselineNewestId !== null &&
-        (event.view.before === undefined || event.view.before <= baselineNewestId);
-
-      let olderEntries: readonly EntryRecord[];
-      let hasOlder: boolean;
-      if (canMergeBaseline) {
-        const firstViewEntryId = event.view.entries[0]?.id;
-        olderEntries =
-          firstViewEntryId === undefined
-            ? baselineEntries
-            : baselineEntries.filter((entry) => entry.id < firstViewEntryId);
-        hasOlder = olderEntries.length === 0 ? event.view.before !== undefined : baselineHasOlder;
-      } else {
-        olderEntries = [];
-        hasOlder = event.view.before !== undefined;
-      }
-
-      const firstEntryId = olderEntries[0]?.id ?? event.view.entries[0]?.id ?? null;
-      const activeSummary = state.conversations.find((item) => item.id === event.conversationId);
-      const keepTree =
-        state.tree !== null &&
-        activeSummary !== undefined &&
-        state.tree.rootId === activeSummary.rootId;
-      return {
-        ...state,
-        activeConversationId: event.conversationId,
-        pendingConversationId: null,
-        view: event.view,
-        olderEntries,
-        oldestLoadedId: firstEntryId,
-        hasOlder,
-        loadingOlder: false,
-        tree: keepTree ? state.tree : null,
-        activeBash: sameConversation ? state.activeBash : null,
-        error: null,
-      };
-    }
-
-    case "conversation.ops": {
-      if (state.activeConversationId !== event.conversationId || state.view === null) {
-        return state;
-      }
-      const prevView = state.view;
-      const nextView = applyImmutable<ConversationView>(prevView, event.ops as readonly Op[]);
-
-      let olderEntries = state.olderEntries;
-      let oldestLoadedId = state.oldestLoadedId;
-      let hasOlder = state.hasOlder;
-
-      if (nextView.before !== prevView.before && nextView.before !== undefined) {
-        const prevNewestId = computeNewestEntryId(prevView, state.olderEntries);
-        if (prevNewestId !== null && nextView.before > prevNewestId) {
-          // Overflow root replacement introduced a gap: reset olderEntries to avoid silent holes.
-          olderEntries = [];
-          oldestLoadedId = nextView.entries[0]?.id ?? null;
-          hasOlder = true;
-        } else if (prevView.entries.length > 0) {
-          const nextFirstId = nextView.entries[0]?.id;
-          const evicted = prevView.entries.filter(
-            (entry) => nextFirstId === undefined || entry.id < nextFirstId,
-          );
-          if (evicted.length > 0) {
-            olderEntries = mergeEntryLists(olderEntries, evicted);
-            oldestLoadedId = olderEntries[0]?.id ?? oldestLoadedId;
-          }
-        }
-      }
-
-      if (oldestLoadedId === null) {
-        oldestLoadedId = olderEntries[0]?.id ?? nextView.entries[0]?.id ?? null;
-      }
-
-      return {
-        ...state,
-        view: nextView,
-        olderEntries,
-        oldestLoadedId,
-        hasOlder,
-      };
-    }
-
-    case "conversation.deleted": {
-      const clearActive = state.activeConversationId === event.conversationId;
-      const clearPending = state.pendingConversationId === event.conversationId;
-      if (!clearActive && !clearPending) {
-        return state;
-      }
-      return {
-        ...state,
-        ...(clearPending ? { pendingConversationId: null } : {}),
-        ...(clearActive
-          ? {
-              activeConversationId: null,
-              view: null,
-              olderEntries: [],
-              oldestLoadedId: null,
-              hasOlder: false,
-              loadingOlder: false,
-              tree: null,
-              treeLoading: false,
-              activeBash: null,
-              error: null,
-            }
-          : {}),
-      };
-    }
-
-    case "bash.status": {
-      if (state.activeConversationId !== event.conversationId) {
-        return state;
-      }
-      return {
-        ...state,
-        activeBash: event.active,
-      };
-    }
-
-    case "command.result": {
-      if (!event.ok) {
-        return {
-          ...state,
-          loadingOlder: false,
-          treeLoading: false,
-          error: event.error.message,
-        };
-      }
-      if (
-        event.command === "conversation.entries" &&
-        event.conversationId === state.activeConversationId &&
-        event.page !== undefined
-      ) {
-        const merged = new Map<number, EntryRecord>();
-        for (const item of event.page.items) merged.set(item.id, item);
-        for (const item of state.olderEntries) merged.set(item.id, item);
-        const ordered = [...merged.values()].toSorted((a, b) => a.id - b.id);
-        const nextOldestLoadedId = ordered[0]?.id ?? state.oldestLoadedId;
-        const madeProgress =
-          event.page.items.length > 0 &&
-          (state.oldestLoadedId === null ||
-            (nextOldestLoadedId !== null && nextOldestLoadedId < state.oldestLoadedId));
-        return {
-          ...state,
-          olderEntries: ordered,
-          oldestLoadedId: nextOldestLoadedId,
-          hasOlder: event.page.next !== undefined && madeProgress,
-          loadingOlder: false,
-          error: null,
-        };
-      }
-      if (event.command === "conversation.tree" && event.tree !== undefined) {
-        return {
-          ...state,
-          tree: event.tree,
-          treeLoading: false,
-          error: null,
-        };
-      }
-      return { ...state, error: null };
-    }
-
-    case "error":
-      return {
-        ...state,
-        error: event.error.message,
-      };
-  }
 }

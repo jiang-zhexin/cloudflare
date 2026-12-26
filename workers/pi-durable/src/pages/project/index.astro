@@ -1400,6 +1400,17 @@ export const prerender = true;
     overflow-wrap: anywhere;
     tab-size: 2;
   }
+  .message :global(.history-gap) {
+    margin-inline: auto;
+    display: block;
+    color: var(--accent-fg);
+    background: var(--surface-subtle);
+    border: none;
+    border-radius: 1rem;
+    padding: 0.45rem 1rem;
+    cursor: pointer;
+  }
+
   .message.is-queued {
     opacity: 0.72;
   }
