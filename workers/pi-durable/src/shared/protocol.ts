@@ -446,6 +446,7 @@ export type CommandResult =
     };
 
 export type ServerEvent =
+  | { readonly type: "session.ops"; readonly conversationId?: number; readonly ops: readonly Op[] }
   | {
       readonly type: "session.snapshot";
       readonly protocol?: 2;

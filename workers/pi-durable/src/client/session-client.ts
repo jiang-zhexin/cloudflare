@@ -1,3 +1,4 @@
+import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ModelRef } from "@earendil-works/pi-durable";
 
 import {
@@ -364,6 +365,26 @@ export class PiSessionClient extends EventTarget {
         this.#pending.delete(event.requestId);
         if (event.ok) pending.resolve(event);
         else pending.reject(new Error(event.error.message));
+        return;
+      }
+      case "session.ops": {
+        const { conversationId, ops } = event;
+        if (conversationId !== undefined) {
+          const index = state.conversations.findIndex((c) => c.id === conversationId);
+          const summary = state.conversations[index];
+          if (summary)
+            this.#update({
+              conversations: state.conversations.with(index, applyImmutable(summary, ops)),
+            });
+        } else {
+          const { conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel } = state;
+          this.#update(
+            applyImmutable(
+              { conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel },
+              ops,
+            ),
+          );
+        }
         return;
       }
       case "session.snapshot": {

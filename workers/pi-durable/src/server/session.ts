@@ -108,6 +108,7 @@ import {
   WINDOWS_RESERVED_FILENAME_RE,
   type ExtractedImageBinary,
 } from "./media/core.ts";
+import { ProjectView, type ProjectChange } from "./project-view.ts";
 import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./providers/credentials.ts";
 import {
   createProjectModels,
@@ -510,6 +511,8 @@ export class Session extends DurableObject<Env> {
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
   #needsResume = false;
   readonly #feeds = new Map<ConversationId, ConversationFeed>();
+  readonly #projectQueue = new KeyedSerialQueue<"project">();
+  readonly #projectView = new ProjectView();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   readonly #envUploadNameQueue = new KeyedSerialQueue<string>();
   readonly #fileSearches = new Map<string, CachedFileSearch>();
@@ -955,7 +958,7 @@ export class Session extends DurableObject<Env> {
         this.#settings = nextSettings;
       }
     }
-    await this.#broadcastSessionSnapshot();
+    await this.#publishProject("environments");
   }
 
   async #getLockedEnvContext(
@@ -1190,7 +1193,7 @@ export class Session extends DurableObject<Env> {
       this.#syncBuiltinExtensions();
     }
     if (defaultEnvChanged || defaultThinkingChanged) {
-      await this.#broadcastSessionSnapshot();
+      await this.#publishProject("defaults");
     }
 
     // If root conversation already exists with no model configured yet, apply the newly set default model.
@@ -1696,7 +1699,7 @@ export class Session extends DurableObject<Env> {
     });
 
     try {
-      await this.#connect(server);
+      await this.#publishProject("connect", server);
     } catch (error) {
       reportError("Session WebSocket connection failed", error, { userId });
       try {
@@ -1933,7 +1936,7 @@ export class Session extends DurableObject<Env> {
           chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
         await this.#setConversationTitle(conversation.id, title);
       }
-      await this.#broadcastSessionSnapshot();
+      await this.#publishProject("topology");
     }
 
     await this.#arm({ ...this.#harness.wake(), active: true });
@@ -2128,7 +2131,7 @@ export class Session extends DurableObject<Env> {
         await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
         this.#conversationMeta = nextMeta;
       }
-      await this.#broadcastSessionSnapshot();
+      await this.#publishProject("topology");
     }
 
     let submissionId: SubmissionId | undefined;
@@ -2162,10 +2165,6 @@ export class Session extends DurableObject<Env> {
     const resolved = this.#models.getModel(model.provider, model.modelId);
     if (resolved === undefined) return level;
     return clampThinkingLevel(resolved, level);
-  }
-
-  async #connect(server: WebSocket): Promise<void> {
-    await this.#sendSessionSnapshot(server);
   }
 
   async #processMessage(socket: WebSocket, message: WSMessage): Promise<void> {
@@ -2247,7 +2246,7 @@ export class Session extends DurableObject<Env> {
           command.conversationId as ConversationId,
         );
         await this.#setConversationTitle(conversation.id, command.title);
-        await this.#broadcastSessionSnapshot();
+        await this.#publishProject({ id: conversation.id, patch: { title: command.title } });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2297,7 +2296,7 @@ export class Session extends DurableObject<Env> {
             this.#send(conn, { type: "conversation.deleted", conversationId: deletedId });
           }
         }
-        await this.#broadcastSessionSnapshot();
+        await this.#publishProject("topology");
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2461,7 +2460,10 @@ export class Session extends DurableObject<Env> {
 
         this.#envMcp.forget(id);
         await this.#deleteLockedEnvContexts([Number(id)]);
-        await this.#broadcastSessionSnapshot();
+        await this.#publishProject({
+          id,
+          patch: { envGrantId: resolvedGrant.id, envCwd: resolvedCwd },
+        });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2877,7 +2879,7 @@ export class Session extends DurableObject<Env> {
       const title =
         chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
       await this.#setConversationTitle(conversation.id, title);
-      await this.#broadcastSessionSnapshot();
+      await this.#publishProject("topology");
     }
 
     // Reserve before invoking an external side effect. A lost acknowledgment must not run it twice.
@@ -3078,32 +3080,33 @@ export class Session extends DurableObject<Env> {
     return conversation;
   }
 
-  async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
-    const payload = await this.#buildSessionSnapshotEvent();
-    this.#send(socket, payload);
-  }
-
-  async #broadcastSessionSnapshot(): Promise<void> {
-    const payload = await this.#buildSessionSnapshotEvent();
-    this.#broadcast(payload);
-  }
-
-  async #buildSessionSnapshotEvent(): Promise<Extract<ServerEvent, { type: "session.snapshot" }>> {
-    const [conversations, envGrants] = await Promise.all([
-      this.#sessionSnapshot(),
-      this.#listProjectEnvGrantsWithStatus(),
-    ]);
-    const defaultEnvGrantId = this.#resolveEffectiveDefaultEnvGrantId(
-      new Set(envGrants.map((grant) => grant.id)),
-    );
-    return {
-      type: "session.snapshot",
-      protocol: 2,
-      conversations,
-      envGrants,
-      defaultEnvGrantId,
-      defaultThinkingLevel: this.#settings.defaultThinkingLevel ?? "off",
-    };
+  #publishProject(change: ProjectChange, joining?: WebSocket) {
+    return this.#projectQueue.run("project", async () => {
+      const sockets = this.#connections();
+      if (!sockets.length) {
+        this.#projectView.reset();
+        return;
+      }
+      const { snapshot, delta } = await this.#projectView.update(
+        change,
+        {
+          conversations: () => this.#sessionSnapshot(),
+          environments: () => this.#listProjectEnvGrantsWithStatus(),
+          defaults: (grants) => ({
+            defaultEnvGrantId: this.#resolveEffectiveDefaultEnvGrantId(
+              new Set(grants.map((g) => g.id)),
+            ),
+            defaultThinkingLevel: this.#settings.defaultThinkingLevel ?? "off",
+          }),
+        },
+        sockets.every((socket) => connectionState(socket)?.v2),
+      );
+      for (const socket of sockets) {
+        if (socket !== joining && delta) {
+          if (delta.ops.length) this.#send(socket, connectionState(socket)?.v2 ? delta : snapshot!);
+        } else if (snapshot) this.#send(socket, snapshot);
+      }
+    });
   }
 
   async #listProjectEnvGrantsWithStatus(): Promise<readonly ProjectEnvGrantSummary[]> {
@@ -3341,11 +3344,6 @@ export class Session extends DurableObject<Env> {
 
   #connections(): WebSocket[] {
     return this.ctx.getWebSockets().filter((socket) => socket.readyState === WebSocket.OPEN);
-  }
-
-  #broadcast(event: ServerEvent): void {
-    const message = JSON.stringify(event);
-    for (const socket of this.#connections()) this.#sendMessage(socket, message);
   }
 
   #send(socket: WebSocket, event: ServerEvent): void {
