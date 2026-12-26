@@ -95,6 +95,7 @@ export function createChatHarnessOptions(options: {
     // Built-in sandboxes may opt into context discovery in the future.
     if (isBuiltinSandboxEnvId(grantId)) {
       return {
+        envId: input.env?.id ?? BUILTIN_SANDBOX_ENV_ID,
         cwd: input.env?.cwd ?? BUILTIN_SANDBOX_DEFAULT_CWD,
         contextFiles: [],
         skills: [],
@@ -103,9 +104,9 @@ export function createChatHarnessOptions(options: {
 
     const existing = await options.envContextStore.get(input.conversationId);
     const env = input.env;
-    if (env === undefined || existing?.cwd === env.cwd) {
-      return existing;
-    }
+    // Snapshots without a file namespace predate machine-scoped discovery.
+    if (env === undefined) return existing?.envId ? existing : undefined;
+    if (existing?.envId === env.id && existing.cwd === env.cwd) return existing;
 
     const inflight = inFlightEnvContext.get(input.conversationId);
     if (inflight !== undefined) {
@@ -115,6 +116,7 @@ export function createChatHarnessOptions(options: {
     const meta = options.getEnvMeta(env);
     if (meta === undefined) {
       return {
+        envId: env.id,
         cwd: env.cwd,
         contextFiles: [],
         skills: [],
