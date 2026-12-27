@@ -11,7 +11,6 @@ import { test, expect, assert, vi, onTestFinished } from "vitest";
 import { expandAttachments, fileReference } from "@/server/media/attachments.ts";
 import { importMediaSecretKey } from "@/server/media/core.ts";
 import { uploadAttachment } from "@/server/media/upload.ts";
-import { parseClientCommand } from "@/shared/protocol.ts";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
 async function setup() {
@@ -34,7 +33,7 @@ async function setup() {
   return { key, processor, env, upload };
 }
 
-test("binary transport preserves originals and the wire carries only scoped references", async () => {
+test("same-name uploads preserve both originals and only vision models receive the image", async () => {
   const { key, processor, env, upload } = await setup();
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -42,44 +41,53 @@ test("binary transport preserves originals and the wire carries only scoped refe
   );
   const image = await upload(new Blob([png]));
   const file = await upload(new Blob(["hello"]));
-  expect(file.path).not.toBe(image.path);
-  expect(file.path).toContain(join(".pi", "uploads", "project"));
   expect(await readFile(image.path)).toEqual(png);
-  const command = {
-    type: "prompt.submit",
-    requestId: crypto.randomUUID(),
-    attachments: [image, file],
-  };
-  expect(parseClientCommand(JSON.stringify(command))).toMatchObject(command);
+  expect(await readFile(file.path, "utf8")).toBe("hello");
   const models = createModels();
   models.setProvider(
-    fauxProvider({ models: [{ id: "vision", input: ["text", "image"] }] }).provider,
+    fauxProvider({
+      models: [
+        { id: "vision", input: ["text", "image"] },
+        { id: "text", input: ["text"] },
+      ],
+    }).provider,
   );
   const vision = models.getModel("faux", "vision");
-  assert(vision);
-  const resolve = vi.fn(async () => env);
-  const expanded = await expandAttachments([image, file], key, vision, processor, resolve);
-  expect(resolve).toHaveBeenCalledTimes(1);
+  const text = models.getModel("faux", "text");
+  assert(vision && text);
+  const resolve = async () => env;
+  const expanded = await expandAttachments([file, image], key, vision, processor, resolve);
+  expect(expanded.imageAttachmentIndices).toEqual([1]);
   expect(expanded.context).toContain("hello");
   expect(expanded.images).toHaveLength(1);
-  expect(
-    (await expandAttachments([image], key, undefined, processor, resolve)).images,
-  ).toHaveLength(0);
+  const fallback = await expandAttachments([image], key, text, processor, resolve);
+  expect(fallback.images).toHaveLength(0);
+  expect(fallback.context).toContain(JSON.stringify(image.path));
 });
 
-test("workspace references read the selected machine at send time, never a same-name file on another machine", async () => {
+test("the same absolute path resolves on its original machine at send time", async () => {
   const { key, processor, env } = await setup();
-  const dest = await setup();
-  const path = join(env.cwd, "index.ts");
-  await writeFile(path, "original");
+  const path = "/index.ts";
+  const other = new NodeExecutionEnv({ cwd: await mkdtemp(join(env.cwd, "other-")) });
+  // Each machine sees its own root at the same absolute path.
+  for (const machine of [env, other]) {
+    const open = machine.openBinaryReader.bind(machine);
+    vi.spyOn(machine, "openBinaryReader").mockImplementation((name, options, ctx) =>
+      open(join(machine.cwd, name), options, ctx),
+    );
+  }
+  await writeFile(join(env.cwd, path), "old source data");
   const ref = await fileReference(key, "source", path, "index.ts");
-  await writeFile(path, "current");
-  await writeFile(join(dest.env.cwd, "index.ts"), "unrelated");
-  const resolve = vi.fn(async (grant: string) => (grant === "source" ? env : dest.env));
-  const result = await expandAttachments([ref], key, undefined, processor, resolve);
-  expect(resolve.mock.calls.map(([grant]) => grant)).toEqual(["source"]);
-  expect(result.context).toContain("current");
-  expect(result.context).not.toContain("unrelated");
+  await writeFile(join(env.cwd, path), "updated source data");
+  await writeFile(join(other.cwd, path), "other machine data");
+  const resolve = async (grant: string) => (grant === "source" ? env : other);
+  const otherRef = await fileReference(key, "other", path, "index.ts");
+  const source = await expandAttachments([ref], key, undefined, processor, resolve);
+  const destination = await expandAttachments([otherRef], key, undefined, processor, resolve);
+  expect(source.context).toContain("updated source data");
+  expect(source.context).not.toContain("other machine data");
+  expect(destination.context).toContain("other machine data");
+  expect(destination.context).not.toContain("updated source data");
 });
 
 test("altered references, unavailable grants and modified content fail closed", async () => {

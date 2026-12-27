@@ -1,42 +1,77 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { AgentDoc, InboxDoc, type SubmissionId } from "@earendil-works/pi-durable";
 import { test, expect } from "vitest";
 
 import { EnvPromptDoc } from "@/server/agent/remote-context.ts";
-import { createConversationTreeBuilder } from "@/server/agent/tree.ts";
-import { assertMovable, assertRevision, recordMove } from "@/server/env/location.ts";
+import { ConversationEnvDoc, moveConversation } from "@/server/env/location.ts";
 import { ScheduleDoc } from "@/server/tools/schedule/runtime.ts";
-import { EnvironmentEntry } from "@/shared/entries.ts";
+import { EnvironmentEntry, environmentChange } from "@/shared/entries.ts";
 
 import { openHarness } from "./harness.ts";
 
-test("idle history does not lock a conversation; moves are visible to the model and readers", async () => {
-  const h = await openHarness();
-  const { id } = await h.root(ctx);
-  const author = { id: "a", name: "A" };
-  const before = { id: "source", cwd: "/old" },
-    after = { id: "destination", cwd: "/new" };
-  await h.commit((tx) => recordMove(tx, id, author, before, after), ctx);
-  await h.commit((tx) => assertMovable(tx, id, false), ctx);
-  await expect(h.commit((tx) => assertMovable(tx, id, true), ctx)).rejects.toThrow("排队");
-  const { items } = await h.commit((tx) => tx.scanEntries({ conversationId: id }, 10), ctx);
-  expect(items.filter(EnvironmentEntry.is).map((item) => item.data)).toEqual([
-    { author, from: "source · /old", to: "destination · /new" },
-  ]);
-  expect(items[0]?.model?.[0]?.content).toContain("/new");
-  const tree = createConversationTreeBuilder(id, new Set());
-  for (const entry of items) tree.append(entry);
-  expect(tree.finish().nodes).toMatchObject([{ role: "system", preview: "destination · /new" }]);
-  expect(() => assertRevision(2, 1)).toThrow("环境");
-  expect(() => assertRevision(1, undefined)).toThrow("环境");
-  expect(() => assertRevision(undefined, 0)).not.toThrow();
-});
-
-test("a paused schedule blocks relocation but is not inherited by a fork", async () => {
+async function setup() {
   const h = await openHarness();
   const { id } = await h.root(ctx);
   const at = await h.commit(async (tx) => {
-    const prompt = await tx.doc(EnvPromptDoc, id);
-    prompt.snapshot = { envId: "original", cwd: "/old", skills: [], contextFiles: [] };
+    (await tx.doc(ConversationEnvDoc, id)).grantId = "source";
+    (await tx.doc(AgentDoc, id)).cwd = "/old";
+    (await tx.doc(EnvPromptDoc, id)).snapshot = {
+      envId: "source",
+      cwd: "/old",
+      skills: [],
+      contextFiles: [],
+    };
+    return tx.appendEntry(id, { kind: "test" });
+  }, ctx);
+  const move = ({ conversationId = id, bash = false, cwd = "/new" } = {}) =>
+    h.commit(
+      (tx) =>
+        moveConversation(tx, conversationId, {
+          target: { id: "destination", cwd },
+          author: { id: "a", name: "A" },
+          names: [{ id: "destination", alias: "armbian" }],
+          revision: 0,
+          bash,
+        }),
+      ctx,
+    );
+  return { h, id, at, move };
+}
+
+test("only one switch from the same revision commits, replacing cwd and invalidating the old prompt", async () => {
+  const { h, id, move } = await setup();
+  const paths = ["/first", "/second"];
+  const results = await Promise.allSettled(paths.map((cwd) => move({ cwd })));
+  const committed = paths.filter((_, i) => results[i]?.status === "fulfilled");
+  expect(committed).toHaveLength(1);
+  expect(await h.snapshot(ConversationEnvDoc, id, ctx)).toMatchObject({
+    grantId: "destination",
+    revision: 1,
+  });
+  expect((await h.snapshot(AgentDoc, id, ctx))?.cwd).toBe(committed[0]);
+  expect((await h.snapshot(EnvPromptDoc, id, ctx))?.snapshot).toBeUndefined();
+  const { items } = await h.commit((tx) => tx.scanEntries({ conversationId: id }, 10), ctx);
+  const moves = items.filter(EnvironmentEntry.is);
+  expect(moves).toHaveLength(1);
+  expect(moves[0]?.model?.[0]?.content).toContain(committed[0]);
+  expect(environmentChange(moves[0]!.data, [])).toContain("armbian");
+});
+
+test("bash and a queued input each block a switch without an active generation", async () => {
+  const { h, id, move } = await setup();
+  await expect(move({ bash: true })).rejects.toThrow();
+  await h.commit(async (tx) => {
+    const inbox = await tx.doc(InboxDoc, id);
+    inbox.items.push({ id: 1 as SubmissionId, mode: "followUp", content: "pending" });
+  }, ctx);
+  await expect(move()).rejects.toThrow();
+  expect((await h.snapshot(ConversationEnvDoc, id, ctx))?.grantId).toBe("source");
+  expect((await h.snapshot(EnvPromptDoc, id, ctx))?.snapshot?.cwd).toBe("/old");
+});
+
+test("a paused schedule blocks relocation but is not inherited by a fork", async () => {
+  const { h, id, at, move } = await setup();
+  await h.commit(async (tx) => {
     const doc = await tx.doc(ScheduleDoc, id);
     doc.schedules.job = {
       id: "job",
@@ -54,14 +89,13 @@ test("a paused schedule blocks relocation but is not inherited by a fork", async
       consecutiveErrors: 0,
       recentLogs: [],
     };
-    return tx.appendEntry(id, { kind: "test" });
   }, ctx);
-  await expect(h.commit((tx) => assertMovable(tx, id, false), ctx)).rejects.toThrow("计划任务");
+  await expect(move()).rejects.toThrow();
   const fork = await h.commit(
     (tx) => tx.forkConversation(id, at.id, { ownership: { kind: "ownerless" } }),
     ctx,
   );
-  await h.commit((tx) => assertMovable(tx, fork.id, false), ctx);
   expect((await h.snapshot(EnvPromptDoc, fork.id, ctx))?.snapshot).toBeUndefined();
+  await move({ conversationId: fork.id });
   expect((await h.snapshot(EnvPromptDoc, id, ctx))?.snapshot?.cwd).toBe("/old");
 });

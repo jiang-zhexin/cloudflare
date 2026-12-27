@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 
-import { ROOT_CONVERSATION_ID, type EntryId, type EntryLoader } from "@earendil-works/pi-durable";
+import {
+  ROOT_CONVERSATION_ID,
+  type EntryId,
+  type EntryLoader,
+  type JsonObject,
+} from "@earendil-works/pi-durable";
 import { expect, test, vi } from "vitest";
 
 import { renderMessageImages } from "@/client/chat-images.ts";
@@ -15,12 +20,33 @@ const image = {
   mediaRef: { kind: "entry", entryId: 4, index: 0, token },
 } as const;
 
+const queued = {
+  mimeType: image.mimeType,
+  mediaRef: { kind: "inbox", conversationId: 1, submissionId: 3, index: 0, token },
+} as const;
+
+test("only a previewed file loses its chip; both references remain editable", () => {
+  const file = { kind: "file", grantId: "a", token, path: "/notes", filename: "notes" };
+  const attachments = [file, { ...file, path: "/capture", filename: "capture" }];
+  const data = { author: { id: "1", name: "A" }, attachments, imageAttachmentIndices: [1] };
+  const content: JsonObject[] = [
+    { type: "text", text: "" },
+    { type: "image", data: "", ...queued },
+  ];
+  const item = { id: 3, mode: "steer", entry: { kind: "app.user", data }, content };
+  const docs = { "pi.inbox": { items: [item] } };
+  const { tail } = createMessageSelector()({
+    ...createInitialSessionState(),
+    view: { conversation: { id: ROOT_CONVERSATION_ID }, docs, entries: [] },
+  });
+  const row = tail[0];
+  expect(row?.images).toEqual([queued]);
+  expect(row?.files).toEqual([file]);
+  expect(row?.attachments).toEqual(attachments);
+});
+
 test("a queued thumbnail can become a committed image without replacing unrelated thumbnails", () => {
   const el = document.createElement("div");
-  const queued = {
-    ...image,
-    mediaRef: { kind: "inbox", conversationId: 1, submissionId: 3, index: 0, token },
-  } as const;
   renderMessageImages(el, [image, queued], "p", "图片");
   const first = el.firstElementChild;
   expect(el.lastElementChild?.querySelector("img")?.getAttribute("src")).toBe(

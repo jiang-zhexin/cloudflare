@@ -15,6 +15,7 @@ import {
   createMessageSelector,
   deriveContextUsage,
 } from "@/client/session-state.ts";
+import { environmentChange } from "@/shared/entries.ts";
 import { parseClientCommand, type ServerEvent } from "@/shared/protocol.ts";
 
 function entry(id: number): EntryRecord {
@@ -51,6 +52,14 @@ test("a new window preserves sparse history, fills a gap once, and reveals a dis
   expect(
     model.current().items.map((item) => (item.kind === "entry" ? item.entry.id : item.kind)),
   ).toEqual([3, 7, "gap", 23, 39, 40, 503]);
+});
+
+test("legacy moves keep separators in paths and never expose revoked grant IDs", () => {
+  const move = { author: { id: "a", name: "A" }, from: "old-id · /root", to: "new-id · /a · b" };
+  const text = environmentChange(move, [{ id: "new-id", alias: "armbian" }]);
+  expect(text).toContain("armbian");
+  expect(text).toContain("/a · b");
+  expect(text).not.toContain("old-id");
 });
 
 test.each([
