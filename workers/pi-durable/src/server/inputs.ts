@@ -10,12 +10,12 @@ import {
   type InboxItem,
 } from "@earendil-works/pi-durable";
 
+import { AppUserEntry, authorOf, userMessage, type Author } from "@/shared/entries.ts";
 import {
   isSupportedPromptImageMimeType,
   type PromptImageInput,
   type ReturnedInput,
 } from "@/shared/protocol.ts";
-import { USER_ENTRY, authorOf, userMessage, type Author } from "@/shared/user-message.ts";
 
 export function requestKey(userId: string, command: { type: string; requestId: string }) {
   return JSON.stringify([userId, command.type, command.requestId]);
@@ -27,7 +27,7 @@ export function attributedInput(author: Author, text: string, images: readonly P
     ...(text ? [{ type: "text" as const, text }] : []),
     ...images.map((img) => ({ type: "image" as const, ...img })),
   ];
-  return { entry: { kind: USER_ENTRY, data: { author } }, content };
+  return { entry: { kind: AppUserEntry.kind, data: { author } }, content };
 }
 
 const returns = {
@@ -56,15 +56,13 @@ export async function saveReturns(h: Harness, cid: ConversationId, items: readon
   await h.commit(async (tx) => {
     for (const item of items) {
       if (item.mode === "write") continue;
-      const author = authorOf(item.entry);
+      const { author, text, images: blocks } = userMessage(item.entry, item.content);
       if (!author) continue;
-      const { text } = userMessage(item.entry, item.content);
       const images: PromptImageInput[] = [];
-      if (typeof item.content !== "string")
-        for (const block of item.content) {
-          if (block.type === "image" && isSupportedPromptImageMimeType(block.mimeType))
-            images.push({ data: block.data, mimeType: block.mimeType });
-        }
+      for (const block of blocks) {
+        if (isSupportedPromptImageMimeType(block.mimeType))
+          images.push({ data: block.data, mimeType: block.mimeType });
+      }
       const index = await tx.doc(ReturnsDoc, cid, author.id, null);
       const body = await tx.doc(Body, cid, String(item.id), null);
       body.value = { text, images };

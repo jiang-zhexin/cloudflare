@@ -7,11 +7,8 @@ import type {
 } from "@earendil-works/pi-durable";
 import { env } from "cloudflare:workers";
 
-import {
-  USER_BASH_ENTRY_KIND,
-  BUILTIN_SANDBOX_ENV_ID,
-  type MediaImageRef,
-} from "@/shared/protocol.ts";
+import { UserBashEntry } from "@/shared/entries.ts";
+import { BUILTIN_SANDBOX_ENV_ID, type MediaImageRef } from "@/shared/protocol.ts";
 
 export const SHARE_HASH_HEX_LENGTH = 16;
 export const SHARE_SANDBOX_ENV_SLUG = "sandbox";
@@ -491,7 +488,7 @@ async function projectInboxItem(
       id: item.id,
       mode: item.mode,
       entry:
-        item.entry.kind === USER_BASH_ENTRY_KIND
+        item.entry.kind === UserBashEntry.kind
           ? { kind: item.entry.kind, data: item.entry.data ?? null }
           : {},
     };

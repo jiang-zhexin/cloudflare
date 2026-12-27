@@ -1,19 +1,29 @@
-import type { AssistantMessage, Message, UserMessage } from "@earendil-works/pi-ai";
-import type { ConversationRecord, EntryRecord } from "@earendil-works/pi-durable";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { contentText } from "@earendil-works/pi-ai/utils/text";
+import {
+  AssistantEntry,
+  ResetEntry,
+  ToolResultEntry,
+  type ConversationRecord,
+  type EntryRecord,
+} from "@earendil-works/pi-durable";
 
 import {
+  isCompaction,
+  isPromptEntry,
+  ScheduleReportEntry,
+  scheduleReport,
+  ScheduleTriggerEntry,
+  scheduleTrigger,
+  UserBashEntry,
+  userMessage,
+} from "@/shared/entries.ts";
+import {
   findForkNode,
-  SCHEDULE_REPORT_ENTRY_KIND,
-  SCHEDULE_TRIGGER_ENTRY_KIND,
-  USER_BASH_ENTRY_KIND,
   type ConversationParentRef,
   type ConversationSummary,
   type ConversationTreeNode,
-  type ScheduleReportEntryData,
-  type ScheduleTriggerEntryData,
-  type UserBashEntryData,
 } from "@/shared/protocol.ts";
-import { userMessage, USER_ENTRY } from "@/shared/user-message.ts";
 
 export interface ConversationMetaEntry {
   readonly title?: string;
@@ -162,31 +172,6 @@ export function collectCascadeDeleteIds(
   return result;
 }
 
-function isUserMessage(message: Message | undefined): message is UserMessage {
-  return message?.role === "user";
-}
-
-function isAssistantMessage(message: Message | undefined): message is AssistantMessage {
-  return message?.role === "assistant";
-}
-
-function extractUserContentSummary(content: UserMessage["content"]): {
-  readonly rawText: string;
-  readonly imageCount: number;
-} {
-  if (typeof content === "string") return { rawText: content, imageCount: 0 };
-  const textParts: string[] = [];
-  let imageCount = 0;
-  for (const block of content) {
-    if (block.type === "text") {
-      textParts.push(block.text);
-    } else if (block.type === "image") {
-      imageCount++;
-    }
-  }
-  return { rawText: textParts.join("\n"), imageCount };
-}
-
 function extractSingleLinePreview(raw: string, maxLen = 110): string {
   for (const line of raw.split(/\r?\n/)) {
     const cleaned = line
@@ -210,15 +195,8 @@ function extractAssistantSummary(message: AssistantMessage): {
   readonly toolCount: number;
   readonly model?: string;
 } {
-  let text = "";
-  let toolCount = 0;
-  for (const block of message.content) {
-    if (block.type === "text" && block.text.length > 0) {
-      text += block.text;
-    } else if (block.type === "toolCall") {
-      toolCount++;
-    }
-  }
+  const text = contentText(message.content, "");
+  const toolCount = message.content.filter((block) => block.type === "toolCall").length;
 
   const preview =
     extractSingleLinePreview(text) ||
@@ -262,9 +240,9 @@ export function createConversationTreeBuilder(
     ownEntryCount++;
     const first = entry.model?.[0];
 
-    if ((entry.kind === USER_ENTRY || entry.kind === "pi.user") && isUserMessage(first)) {
-      const { imageCount } = extractUserContentSummary(first.content);
-      const { speaker, text } = userMessage(entry, first.content);
+    if (isPromptEntry(entry) && first?.role === "user") {
+      const { speaker, text, images } = userMessage(entry, first.content);
+      const imageCount = images.length;
       const textPreview = extractSingleLinePreview(text);
       const imageLabel =
         imageCount === 0 ? "" : imageCount === 1 ? "[图片]" : `[${imageCount} 张图片]`;
@@ -288,7 +266,7 @@ export function createConversationTreeBuilder(
       return;
     }
 
-    if (entry.kind === "pi.assistant" && isAssistantMessage(first)) {
+    if (AssistantEntry.is(entry) && first?.role === "assistant") {
       const summary = extractAssistantSummary(first);
       if (activeTurn !== null && activeTurn.role === "user") {
         activeTurn.forkAtEntryId = entry.id;
@@ -315,24 +293,17 @@ export function createConversationTreeBuilder(
       return;
     }
 
-    if (entry.kind === "pi.tool-result") {
+    if (ToolResultEntry.is(entry)) {
       if (activeTurn !== null) {
         activeTurn.forkAtEntryId = entry.id;
       }
       return;
     }
 
-    if (entry.kind === SCHEDULE_TRIGGER_ENTRY_KIND && isUserMessage(first)) {
-      const data = entry.data as Partial<ScheduleTriggerEntryData> | undefined;
-      const { rawText } = extractUserContentSummary(first.content);
-      const cleaned = rawText.replace(/^\[Scheduled (?:Run|Trigger) #\d+[^\]]*\]\n+/, "").trim();
-      const runLabel =
-        typeof data?.runSeq === "number" ? `定时唤醒 · 第 ${data.runSeq} 次` : "定时唤醒";
-      const speaker =
-        typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
-          ? `${data.scheduleName.trim()} · ${runLabel}`
-          : runLabel;
-      const preview = extractSingleLinePreview(cleaned || rawText) || runLabel;
+    if (ScheduleTriggerEntry.is(entry) && first?.role === "user") {
+      const { name, label, text } = scheduleTrigger(entry.data, first.content);
+      const speaker = name ? `${name} · ${label}` : label;
+      const preview = extractSingleLinePreview(text) || label;
       const node: MutableTurnNode = {
         id: `turn-${entry.id}`,
         entryId: entry.id,
@@ -349,16 +320,10 @@ export function createConversationTreeBuilder(
       return;
     }
 
-    if (entry.kind === SCHEDULE_REPORT_ENTRY_KIND) {
+    if (ScheduleReportEntry.is(entry)) {
       activeTurn = null;
-      const data = entry.data as Partial<ScheduleReportEntryData> | undefined;
-      const speaker =
-        typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
-          ? data.scheduleName.trim()
-          : "定时任务";
-      const message = typeof data?.message === "string" ? data.message : "";
-      const prefix = data?.level === "error" ? "[错误] " : "";
-      const preview = `${prefix}${extractSingleLinePreview(message) || "定时通知"}`;
+      const { speaker, text, isError, timestamp } = scheduleReport(entry.data, first);
+      const preview = `${isError ? "[错误] " : ""}${extractSingleLinePreview(text) || "定时通知"}`;
       nodes.push({
         id: `turn-${entry.id}`,
         entryId: entry.id,
@@ -368,14 +333,14 @@ export function createConversationTreeBuilder(
         speaker,
         preview,
         toolCount: 0,
-        timestamp: typeof data?.at === "number" ? data.at : undefined,
+        timestamp,
       });
       return;
     }
 
-    if (entry.kind === USER_BASH_ENTRY_KIND) {
+    if (UserBashEntry.is(entry)) {
       activeTurn = null;
-      const data = entry.data as Partial<UserBashEntryData> | undefined;
+      const data = entry.data;
       const speaker =
         typeof data?.username === "string" && data.username.trim().length > 0
           ? data.username.trim()
@@ -397,13 +362,10 @@ export function createConversationTreeBuilder(
       return;
     }
 
-    if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
+    const compacted = isCompaction(entry);
+    if (compacted || ResetEntry.is(entry)) {
       // Compaction changes model context, not the turn that owns the next tool call or reply.
-      const isCompaction =
-        entry.kind === "pi.compaction" ||
-        (isUserMessage(first) &&
-          extractUserContentSummary(first.content).rawText.includes("<summary>"));
-      if (!isCompaction) activeTurn = null;
+      if (!compacted) activeTurn = null;
       nodes.push({
         id: `turn-${entry.id}`,
         entryId: entry.id,
@@ -411,7 +373,7 @@ export function createConversationTreeBuilder(
         conversationId,
         role: "system",
         speaker: "系统",
-        preview: isCompaction ? "上下文已压缩摘要" : "上下文已重置",
+        preview: compacted ? "上下文已压缩摘要" : "上下文已重置",
         toolCount: 0,
       });
     }

@@ -28,6 +28,7 @@ import {
   type Registry,
   ROOT_CONVERSATION_ID,
   type SubmissionId,
+  UserEntry,
   type Tx,
   type Wake,
 } from "@earendil-works/pi-durable";
@@ -41,6 +42,7 @@ import {
   type BuiltinToolConfig,
   type BuiltinToolId,
 } from "@/shared/builtin-tools.ts";
+import { AppUserEntry, type Author, UserBashEntry } from "@/shared/entries.ts";
 import {
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
@@ -50,7 +52,6 @@ import {
   MAX_ENV_UPLOAD_BYTES,
   normalizeScopedModelType,
   parseClientCommand,
-  USER_BASH_ENTRY_KIND,
   type ActiveUserBashState,
   type ClientCommand,
   type ConversationSummary,
@@ -64,7 +65,6 @@ import {
   type ThinkingLevel,
   type UserBashEntryData,
 } from "@/shared/protocol.ts";
-import type { Author } from "@/shared/user-message.ts";
 
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
@@ -3025,7 +3025,7 @@ export class Session extends DurableObject<Env> {
             type: "write",
             requestId: `bash:${active.requestId}`,
             entry: {
-              kind: USER_BASH_ENTRY_KIND,
+              kind: UserBashEntry.kind,
               data: copyJson(data as unknown as JsonObject, { omitUndefinedProperties: true }),
               ...(active.excludeFromContext
                 ? {}
@@ -3354,7 +3354,7 @@ export class Session extends DurableObject<Env> {
       JSON.stringify(
         event,
         legacy
-          ? (key, value) => (key === "kind" && value === "app.user" ? "pi.user" : value)
+          ? (key, value) => (key === "kind" && value === AppUserEntry.kind ? UserEntry.kind : value)
           : undefined,
       ),
     );

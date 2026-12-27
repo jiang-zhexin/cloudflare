@@ -7,8 +7,6 @@ export {
   SCHEDULE_TASK_NAME,
   SCHEDULE_TOOL_NAME,
   ScheduleDoc,
-  ScheduleReportEntry,
-  ScheduleTriggerEntry,
   WATCHDOG_TIMEOUT_MS,
   type ScheduleDelivery,
   type ScheduleDocState,

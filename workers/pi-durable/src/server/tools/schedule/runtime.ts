@@ -11,7 +11,6 @@ import {
 } from "@earendil-works/pi-codemode/portable";
 import {
   defineDoc,
-  defineEntry,
   defineExtension,
   defineSignal,
   defineTask,
@@ -33,9 +32,8 @@ import { CODEMODE_TOOL_NAME } from "@earendil-works/pi-durable/codemode";
 import { int, obj, oneOf } from "@earendil-works/pi-schema";
 
 import type { EnvMcpManager } from "@/server/mcp/env.ts";
+import { ScheduleReportEntry, ScheduleTriggerEntry } from "@/shared/entries.ts";
 import {
-  SCHEDULE_REPORT_ENTRY_KIND,
-  SCHEDULE_TRIGGER_ENTRY_KIND,
   type ScheduleReportEntryData,
   type ScheduleReportLevel,
   type ScheduleTriggerEntryData,
@@ -100,11 +98,6 @@ export type ScheduleRecord = {
 export type ScheduleDocState = {
   schedules: Record<string, ScheduleRecord>;
 };
-
-export const ScheduleReportEntry = defineEntry<ScheduleReportEntryData>(SCHEDULE_REPORT_ENTRY_KIND);
-export const ScheduleTriggerEntry = defineEntry<ScheduleTriggerEntryData>(
-  SCHEDULE_TRIGGER_ENTRY_KIND,
-);
 
 /**
  * Conversation durable schedule registry.
@@ -758,7 +751,7 @@ async function admitScheduleNotification(
     type: "write",
     requestId: options.requestId,
     entry: {
-      kind: SCHEDULE_REPORT_ENTRY_KIND,
+      kind: ScheduleReportEntry.kind,
       data: copyJson(data as unknown as JsonObject, { omitUndefinedProperties: true }),
       model: [
         {
@@ -803,7 +796,7 @@ async function admitScheduleWake(
     onAbort: "keep",
     requestId: options.requestId,
     entry: {
-      kind: SCHEDULE_TRIGGER_ENTRY_KIND,
+      kind: ScheduleTriggerEntry.kind,
       data: copyJson(triggerData as unknown as JsonObject, { omitUndefinedProperties: true }),
     },
   });

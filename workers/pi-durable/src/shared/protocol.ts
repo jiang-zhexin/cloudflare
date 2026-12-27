@@ -292,10 +292,6 @@ export interface ProjectEnvGrantSummary {
   readonly builtin?: boolean;
 }
 
-export const SCHEDULE_REPORT_ENTRY_KIND = "app.schedule-report";
-export const SCHEDULE_TRIGGER_ENTRY_KIND = "app.schedule-trigger";
-export const USER_BASH_ENTRY_KIND = "app.user-bash";
-
 export type ScheduleReportLevel = "info" | "error";
 
 export type ScheduleReportEntryData = {

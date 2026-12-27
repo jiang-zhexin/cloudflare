@@ -5,7 +5,7 @@ import { configure } from "@earendil-works/pi-durable";
 import { test, expect } from "vitest";
 
 import { requestKey, attributedInput, saveReturns, takeReturn, withdraw } from "@/server/inputs.ts";
-import { userMessage } from "@/shared/user-message.ts";
+import { userMessage } from "@/shared/entries.ts";
 
 import { openHarness } from "./harness.ts";
 

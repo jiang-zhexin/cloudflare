@@ -10,7 +10,11 @@ import { test, expect, vi, assert } from "vitest";
 import { ConversationModel } from "@/client/conversation-model.ts";
 import { DraftStore } from "@/client/draft.ts";
 import { PiSessionClient, Disconnected } from "@/client/session-client.ts";
-import { createInitialSessionState, createMessageSelector } from "@/client/session-state.ts";
+import {
+  createInitialSessionState,
+  createMessageSelector,
+  deriveContextUsage,
+} from "@/client/session-state.ts";
 import type { ServerEvent } from "@/shared/protocol.ts";
 
 function entry(id: number): EntryRecord {
@@ -48,6 +52,42 @@ test("a new window preserves sparse history, fills a gap once, and reveals a dis
     model.current().items.map((item) => (item.kind === "entry" ? item.entry.id : item.kind)),
   ).toEqual([3, 7, "gap", 23, 39, 40, 503]);
 });
+
+test.each(["pi.compaction", "pi.reset"])(
+  "chat and context usage recognize %s summaries without treating handoffs as prompts",
+  (kind) => {
+    const model = new ConversationModel(vi.fn<EntryLoader>());
+    const raw = view([1]);
+    raw.entries.push({
+      ...entry(2),
+      kind,
+      data: kind === "pi.compaction" ? { reason: "manual" } : undefined,
+      model: [{ role: "user", content: "<summary>  context  </summary>", timestamp: 2 }],
+    });
+    const initial = { ...createInitialSessionState(), activeConversationId: 1 };
+    const state = { ...initial, ...model.receive(raw) };
+    expect(createMessageSelector()(state).history).toMatchObject([
+      { role: "user", speaker: "name", text: "body" },
+      {
+        role: "system",
+        compaction: {
+          summary: "context",
+          sourceLabel: kind === "pi.compaction" ? "手动压缩" : "自动压缩",
+        },
+      },
+    ]);
+    expect(deriveContextUsage(state).compacted).toBe(true);
+
+    const handoff: EntryRecord = {
+      ...entry(3),
+      kind: "pi.reset",
+      model: [{ role: "user", content: "Write a <summary> tag", timestamp: 3 }],
+    };
+    const reset = { ...initial, ...model.receive({ ...raw, entries: [...raw.entries, handoff] }) };
+    expect(deriveContextUsage(reset).compacted).toBe(false);
+    expect(createMessageSelector()(reset).history).toHaveLength(2);
+  },
+);
 
 test("streaming leaves the committed rows and transcript untouched", () => {
   const model = new ConversationModel(vi.fn<EntryLoader>());

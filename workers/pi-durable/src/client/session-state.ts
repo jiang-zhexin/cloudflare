@@ -1,12 +1,16 @@
 import type {
   AssistantMessage,
-  Message,
   ModelThinkingLevel,
   ToolCall,
   ToolResultMessage,
   Usage,
-  UserMessage,
 } from "@earendil-works/pi-ai";
+import {
+  AssistantEntry,
+  CompactionEntry,
+  ResetEntry,
+  ToolResultEntry,
+} from "@earendil-works/pi-durable";
 import type {
   AgentState,
   ConversationView,
@@ -22,11 +26,19 @@ import type {
 import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
 import {
+  compactionSummary,
+  isCompaction,
+  isPromptEntry,
+  ScheduleReportEntry,
+  scheduleReport,
+  ScheduleTriggerEntry,
+  scheduleTrigger,
+  UserBashEntry,
+  userMessage,
+} from "@/shared/entries.ts";
+import {
   BUILTIN_SANDBOX_ENV_ID,
   isSupportedPromptImageMimeType,
-  SCHEDULE_REPORT_ENTRY_KIND,
-  SCHEDULE_TRIGGER_ENTRY_KIND,
-  USER_BASH_ENTRY_KIND,
   type ActiveUserBashState,
   type ConversationSummary,
   type ConversationTreeSnapshot,
@@ -34,13 +46,9 @@ import {
   type ProjectEnvGrantSummary,
   type PromptImageMimeType,
   type PromptWhenBusy,
-  type ScheduleReportEntryData,
-  type ScheduleReportLevel,
-  type ScheduleTriggerEntryData,
   type ThinkingLevel,
   type UserBashEntryData,
 } from "@/shared/protocol.ts";
-import { userMessage, USER_ENTRY } from "@/shared/user-message.ts";
 
 import { formatErrorMessage } from "./error-format.ts";
 
@@ -137,21 +145,10 @@ export interface ConversationUsageSummary {
   readonly cacheHitRate?: number;
 }
 
-export type CompactionSource = "manual" | "threshold" | "overflow";
-
 export interface CompactionView {
-  readonly source: CompactionSource;
   readonly sourceLabel: string;
   readonly summary: string;
   readonly preview?: string;
-}
-
-export interface ScheduleReportView {
-  readonly scheduleId: string;
-  readonly scheduleName: string;
-  readonly level: ScheduleReportLevel;
-  readonly message: string;
-  readonly runSeq?: number;
 }
 
 export interface ContextUsageInfo {
@@ -178,7 +175,7 @@ export interface ChatMessageItem {
   readonly images?: readonly ChatMessageImage[];
   readonly thinking?: ThinkingView;
   readonly compaction?: CompactionView;
-  readonly scheduleReport?: ScheduleReportView;
+  readonly scheduleReport?: true;
   readonly userBashRequestId?: string;
   readonly toolCalls?: readonly ToolCallView[];
   readonly errorDetail?: string;
@@ -307,24 +304,6 @@ function isValidMediaImageRef(value: unknown): value is MediaImageRef {
     );
   }
   return false;
-}
-
-function extractUserContent(content: UserMessage["content"]): {
-  readonly rawText: string;
-  readonly images: readonly ChatMessageImage[];
-} {
-  if (typeof content === "string") return { rawText: content, images: [] };
-  const textParts: string[] = [];
-  const images: ChatMessageImage[] = [];
-  for (const block of content) {
-    if (block.type === "text") {
-      textParts.push(block.text);
-    } else if (block.type === "image") {
-      const image = extractImageBlock(block);
-      if (image) images.push(image);
-    }
-  }
-  return { rawText: textParts.join("\n"), images };
 }
 
 const CODEMODE_OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\nOutput:\n$/;
@@ -456,18 +435,6 @@ function extractAssistantContent(
   return { text: text || (stopped ? "（已停止生成）" : ""), thinking, toolCalls };
 }
 
-function isUserMessage(message: Message | undefined): message is UserMessage {
-  return message?.role === "user";
-}
-
-function isAssistantMessage(message: Message | undefined): message is AssistantMessage {
-  return message?.role === "assistant";
-}
-
-function isToolResultMessage(message: Message | undefined): message is ToolResultMessage {
-  return message?.role === "toolResult";
-}
-
 function parseNestedArgs(preview: string): unknown {
   try {
     return JSON.parse(preview);
@@ -580,9 +547,6 @@ interface IndexedToolResult {
   readonly message: ToolResultMessage;
 }
 
-const COMPACTION_SUMMARY_RE =
-  /^The conversation history before this point was compacted into the following summary:\s*<summary>\s*([\s\S]*?)\s*<\/summary>\s*$/;
-
 function extractCompactionPreview(summary: string): string | undefined {
   let headingFallback: string | undefined;
   for (const rawLine of summary.split(/\r?\n/)) {
@@ -611,45 +575,12 @@ function extractCompactionPreview(summary: string): string | undefined {
 }
 
 function extractCompactionView(entry: EntryRecord): CompactionView | undefined {
-  if (entry.kind !== "pi.compaction") {
-    return undefined;
-  }
-  const firstModelMessage = entry.model?.[0];
-  if (!isUserMessage(firstModelMessage)) {
-    return undefined;
-  }
-  const { rawText } = extractUserContent(firstModelMessage.content);
-  const trimmedRaw = rawText.trim();
-  if (trimmedRaw.length === 0) return undefined;
-
-  const match = COMPACTION_SUMMARY_RE.exec(trimmedRaw);
-  const summary = (match?.[1] ?? trimmedRaw).trim();
-  if (summary.length === 0) return undefined;
-
-  let source: CompactionSource;
-  let sourceLabel: string;
-  const reason =
-    typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data)
-      ? (entry.data as { readonly reason?: unknown }).reason
-      : undefined;
-  if (reason === "manual") {
-    source = "manual";
-    sourceLabel = "手动压缩";
-  } else if (reason === "overflow") {
-    source = "overflow";
-    sourceLabel = "溢出压缩";
-  } else {
-    source = "threshold";
-    sourceLabel = "自动压缩";
-  }
-
-  const preview = extractCompactionPreview(summary);
-  return {
-    source,
-    sourceLabel,
-    summary,
-    preview,
-  };
+  const summary = compactionSummary(entry);
+  if (!summary) return;
+  const reason = CompactionEntry.is(entry) ? entry.data?.reason : undefined;
+  const sourceLabel =
+    reason === "manual" ? "手动压缩" : reason === "overflow" ? "溢出压缩" : "自动压缩";
+  return { sourceLabel, summary, preview: extractCompactionPreview(summary) };
 }
 
 function formatAssistantSpeaker(provider?: string, model?: string): string {
@@ -665,9 +596,9 @@ function entryToChatMessage(
 ): ChatMessageItem | null {
   const firstModelMessage = entry.model?.[0];
 
-  if ((entry.kind === USER_ENTRY || entry.kind === "pi.user") && isUserMessage(firstModelMessage)) {
-    const { images } = extractUserContent(firstModelMessage.content);
-    const { speaker, text } = userMessage(entry, firstModelMessage.content);
+  if (isPromptEntry(entry) && firstModelMessage?.role === "user") {
+    const { speaker, text, images: blocks } = userMessage(entry, firstModelMessage.content);
+    const images = blocks.map(extractImageBlock).filter((image) => image !== null);
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
@@ -683,7 +614,7 @@ function entryToChatMessage(
     };
   }
 
-  if (entry.kind === "pi.assistant" && isAssistantMessage(firstModelMessage)) {
+  if (AssistantEntry.is(entry) && firstModelMessage?.role === "assistant") {
     const { text, thinking, errorDetail, toolCalls } = extractAssistantContent(
       firstModelMessage,
       false,
@@ -734,25 +665,18 @@ function entryToChatMessage(
     };
   }
 
-  if (entry.kind === SCHEDULE_TRIGGER_ENTRY_KIND && isUserMessage(firstModelMessage)) {
-    const { rawText } = extractUserContent(firstModelMessage.content);
-    const data = entry.data as Partial<ScheduleTriggerEntryData> | undefined;
-    const scheduleName =
-      typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
-        ? data.scheduleName.trim()
-        : "定时任务";
-    const runMeta =
-      typeof data?.runSeq === "number" ? `定时唤醒 · 第 ${data.runSeq} 次` : "定时唤醒";
-    const cleanedText = rawText.replace(/^\[Scheduled (?:Run|Trigger) #\d+[^\]]*\]\n+/, "").trim();
+  if (ScheduleTriggerEntry.is(entry) && firstModelMessage?.role === "user") {
+    const data = entry.data;
+    const { name, label, text } = scheduleTrigger(data, firstModelMessage.content);
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId: entry.id,
       sourceConversationId: entry.conversationId,
       role: "user",
-      speaker: scheduleName,
-      meta: runMeta,
-      text: cleanedText || rawText,
+      speaker: name || "定时任务",
+      meta: label,
+      text,
       timestamp:
         typeof firstModelMessage.timestamp === "number"
           ? firstModelMessage.timestamp
@@ -762,58 +686,22 @@ function entryToChatMessage(
     };
   }
 
-  if (entry.kind === SCHEDULE_REPORT_ENTRY_KIND) {
-    const data = entry.data as Partial<ScheduleReportEntryData> | undefined;
-    const scheduleId = typeof data?.scheduleId === "string" ? data.scheduleId : "";
-    const scheduleName =
-      typeof data?.scheduleName === "string" && data.scheduleName.trim().length > 0
-        ? data.scheduleName.trim()
-        : "定时任务";
-    const level: ScheduleReportLevel = data?.level === "error" ? "error" : "info";
-    const message =
-      typeof data?.message === "string" && data.message.trim().length > 0
-        ? data.message.trim()
-        : isUserMessage(firstModelMessage)
-          ? extractUserContent(firstModelMessage.content).rawText.trim()
-          : "";
-    const timestamp =
-      typeof data?.at === "number"
-        ? data.at
-        : isUserMessage(firstModelMessage) && typeof firstModelMessage.timestamp === "number"
-          ? firstModelMessage.timestamp
-          : undefined;
-    const runSeq =
-      typeof data?.runSeq === "number" && Number.isSafeInteger(data.runSeq)
-        ? data.runSeq
-        : undefined;
-    const metaParts = ["定时通知"];
-    if (runSeq !== undefined) {
-      metaParts.push(`第 ${runSeq} 次`);
-    }
+  if (ScheduleReportEntry.is(entry)) {
+    const runSeq = entry.data?.runSeq;
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId: entry.id,
       sourceConversationId: entry.conversationId,
       role: "system",
-      speaker: scheduleName,
-      meta: metaParts.join(" · "),
-      text: message,
-      isError: level === "error",
-      scheduleReport: {
-        scheduleId,
-        scheduleName,
-        level,
-        message,
-        runSeq,
-      },
-      timestamp,
+      ...scheduleReport(entry.data, firstModelMessage),
+      meta: Number.isSafeInteger(runSeq) ? `定时通知 · 第 ${runSeq} 次` : "定时通知",
+      scheduleReport: true,
     };
   }
 
-  if (entry.kind === USER_BASH_ENTRY_KIND) {
-    const data = entry.data as Partial<UserBashEntryData> | undefined;
-    const item = userBashDataToChatMessage(`entry-${entry.id}`, data, {
+  if (UserBashEntry.is(entry)) {
+    const item = userBashDataToChatMessage(`entry-${entry.id}`, entry.data, {
       entryId: entry.id,
       sourceConversationId: entry.conversationId,
     });
@@ -822,10 +710,7 @@ function entryToChatMessage(
 
   const compaction = extractCompactionView(entry);
   if (compaction !== undefined) {
-    const timestamp =
-      isUserMessage(firstModelMessage) && typeof firstModelMessage.timestamp === "number"
-        ? firstModelMessage.timestamp
-        : undefined;
+    const timestamp = firstModelMessage?.role === "user" ? firstModelMessage.timestamp : undefined;
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
@@ -1018,20 +903,15 @@ export function deriveContextUsage(
     const item = state.items[i];
     if (item?.kind !== "entry") continue;
     const entry = item.entry;
-    if (entry.kind === "pi.compaction") {
+    if (isCompaction(entry)) {
       compacted = true;
       break;
     }
-    if (entry.kind === "pi.reset") {
-      if (extractCompactionView(entry) !== undefined) {
-        compacted = true;
-      }
-      break;
-    }
-    if (tokens === 0 && entry.kind === "pi.assistant") {
+    if (ResetEntry.is(entry)) break;
+    if (tokens === 0 && AssistantEntry.is(entry)) {
       const first = entry.model?.[0];
       if (
-        isAssistantMessage(first) &&
+        first?.role === "assistant" &&
         first.stopReason !== "error" &&
         first.stopReason !== "aborted"
       ) {
@@ -1073,7 +953,7 @@ function committedMessages(state: SessionSnapshotState) {
     if (row.kind !== "entry") continue;
     const entry = row.entry;
     const first = entry.model?.[0];
-    if (entry.kind === "pi.tool-result" && isToolResultMessage(first)) {
+    if (ToolResultEntry.is(entry) && first?.role === "toolResult") {
       toolResultsByCallId.set(first.toolCallId, { entryId: entry.id, message: first });
     }
   }
@@ -1097,8 +977,8 @@ function committedMessages(state: SessionSnapshotState) {
     // Fallback for orphaned tool-result entries whose assistant entry fell outside the loaded window.
     const first = entry.model?.[0];
     if (
-      entry.kind === "pi.tool-result" &&
-      isToolResultMessage(first) &&
+      ToolResultEntry.is(entry) &&
+      first?.role === "toolResult" &&
       !matchedToolResultIds.has(first.toolCallId)
     ) {
       const { text: output, images } = extractToolResultContent(first.content, first.toolName);
@@ -1346,11 +1226,8 @@ function appendLive(
   if (inbox?.items) {
     for (const queued of inbox.items) {
       if (queued.mode === "write") {
-        const entryObj = queued.entry as
-          | { readonly kind?: unknown; readonly data?: unknown }
-          | undefined;
-        if (entryObj?.kind === USER_BASH_ENTRY_KIND) {
-          const data = entryObj.data as Partial<UserBashEntryData> | undefined;
+        if (queued.entry.kind === UserBashEntry.kind) {
+          const data = queued.entry.data as Partial<UserBashEntryData> | undefined;
           const bashItem = userBashDataToChatMessage(`inbox-${queued.id}`, data);
           if (bashItem !== null) {
             if (bashItem.userBashRequestId) {
@@ -1361,8 +1238,8 @@ function appendLive(
         }
         continue;
       }
-      const { images } = extractUserContent(queued.content as UserMessage["content"]);
-      const { speaker, text, author } = userMessage(queued.entry, queued.content);
+      const { speaker, text, author, images: blocks } = userMessage(queued.entry, queued.content);
+      const images = blocks.map(extractImageBlock).filter((image) => image !== null);
       items.push({
         key: `inbox-${queued.id}`,
         role: "user",

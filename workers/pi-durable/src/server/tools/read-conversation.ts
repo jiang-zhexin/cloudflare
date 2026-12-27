@@ -1,5 +1,6 @@
 import {
   defineTool,
+  ResetEntry,
   type Cursor,
   type EntryId,
   type EntryRecord,
@@ -11,9 +12,15 @@ import { arr, bool, int, lit, obj, oneOf, opt, str } from "@earendil-works/pi-sc
 import { withToolPrompt } from "@/server/agent/system-prompt.ts";
 import { buildEntryMediaUrl, listEntryMediaBlocks } from "@/server/media/core.ts";
 import type { BuiltinToolExposure } from "@/shared/builtin-tools.ts";
-import { userMessage, USER_ENTRY } from "@/shared/user-message.ts";
+import {
+  isCompaction,
+  isPromptEntry,
+  ScheduleReportEntry,
+  UserBashEntry,
+  userMessage,
+} from "@/shared/entries.ts";
 
-import { callersForExposure, isRecord } from "./shared.ts";
+import { callersForExposure } from "./shared.ts";
 
 export interface ReadConversationToolDeps {
   readonly exposure: BuiltinToolExposure;
@@ -33,17 +40,12 @@ const MAX_TEXT_CHARS_CAP = 100_000;
 type ReadEntryRole = "user" | "assistant" | "tool" | "system";
 
 function classifyEntryRole(entry: EntryRecord): ReadEntryRole | null {
-  const first = entry.model?.[0];
-  if (first !== undefined) {
-    if (first.role === "user") {
-      return entry.kind === "pi.compaction" ? "system" : "user";
-    }
-    if (first.role === "assistant") return "assistant";
-    if (first.role === "toolResult") return "tool";
-    if (first.role === "system") return "system";
-  }
-  if (entry.kind === "pi.compaction") return "system";
-  return null;
+  if (isCompaction(entry)) return "system";
+  const role = entry.model?.[0]?.role;
+  if (!role) return null;
+  if (ResetEntry.is(entry) || ScheduleReportEntry.is(entry) || UserBashEntry.is(entry))
+    return "system";
+  return role === "toolResult" ? "tool" : role;
 }
 
 function extractEntryText(entry: EntryRecord): {
@@ -53,27 +55,18 @@ function extractEntryText(entry: EntryRecord): {
   readonly isError?: boolean;
   readonly timestamp?: number;
 } {
-  const model = entry.model;
-  if (!Array.isArray(model) || model.length === 0) {
-    return { text: "" };
-  }
-
   const parts: string[] = [];
   let toolName: string | undefined;
   let toolCallId: string | undefined;
   let isError: boolean | undefined;
   let timestamp: number | undefined;
 
-  for (const message of model) {
-    if (!isRecord(message)) continue;
+  for (const message of entry.model ?? []) {
     if (timestamp === undefined && typeof message.timestamp === "number") {
       timestamp = message.timestamp;
     }
-    if (message.role === "user" && (entry.kind === USER_ENTRY || entry.kind === "pi.user")) {
-      const { speaker, text } = userMessage(
-        entry,
-        message.content as import("@earendil-works/pi-durable").UserInput,
-      );
+    if (message.role === "user" && isPromptEntry(entry)) {
+      const { speaker, text } = userMessage(entry, message.content);
       parts.push(`[${speaker}]\n${text}`);
       continue;
     }
@@ -88,12 +81,10 @@ function extractEntryText(entry: EntryRecord): {
       if (content.length > 0) parts.push(content);
       continue;
     }
-    if (!Array.isArray(content)) continue;
     for (const block of content) {
-      if (!isRecord(block)) continue;
-      if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
+      if (block.type === "text" && block.text.length > 0) {
         parts.push(block.text);
-      } else if (block.type === "toolCall" && typeof block.name === "string") {
+      } else if (block.type === "toolCall") {
         parts.push(`[toolCall: ${block.name}]`);
       }
     }
