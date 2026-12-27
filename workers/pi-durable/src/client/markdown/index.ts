@@ -1,6 +1,5 @@
 export { highlightCodeElement, normalizeLang } from "./highlight.ts";
 export { renderMathInto } from "./math.ts";
-export { MarkdownStreamRenderer, type MarkdownRenderOptions } from "./renderer.ts";
 export { sanitizeHref, sanitizeImageSrc, setSafeHtml } from "./sanitize.ts";
 
 const copyTimers = new WeakMap<HTMLButtonElement, number>();

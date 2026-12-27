@@ -374,6 +374,7 @@ export const prerender = true;
                       type="button"
                       class="msg-action-btn"
                       data-msg-copy
+                      data-action="copy-message"
                       title="复制"
                       aria-live="polite"
                       hidden
@@ -416,6 +417,9 @@ export const prerender = true;
                       <GitBranchIcon width={13} height={13} aria-hidden="true" />
                       <span>从此处分支</span>
                     </button>
+                    <button type="button" data-action="withdraw-message" data-withdraw hidden>
+                      撤回到草稿
+                    </button>
                   </div>
                 </div>
                 <details class="message-thinking" data-msg-thinking hidden>
@@ -428,7 +432,11 @@ export const prerender = true;
                     <span class="thinking-summary-meta" data-thinking-meta hidden></span>
                   </summary>
                   <div class="thinking-body">
-                    <div class="thinking-content md-prose" data-thinking-content hidden></div>
+                    <chat-markdown
+                      class="thinking-content md-prose"
+                      data-thinking-content
+                      hidden
+                    ></chat-markdown>
                     <p class="thinking-note" data-thinking-note hidden></p>
                   </div>
                 </details>
@@ -439,11 +447,14 @@ export const prerender = true;
                     <span class="compaction-summary-meta" data-compaction-meta hidden></span>
                   </summary>
                   <div class="compaction-body">
-                    <div class="compaction-content md-prose" data-compaction-content></div>
+                    <chat-markdown
+                      class="compaction-content md-prose"
+                      data-compaction-content
+                    ></chat-markdown>
                   </div>
                 </details>
                 <div class="message-images" data-msg-images hidden></div>
-                <div class="message-body" data-msg-body></div>
+                <chat-markdown class="message-body" data-msg-body></chat-markdown>
                 <div class="message-tools" data-msg-tools hidden></div>
                 <details class="message-error-details" data-msg-details hidden>
                   <summary class="message-error-summary">查看原始错误</summary>
@@ -1455,6 +1466,9 @@ export const prerender = true;
   }
   .message-tag[hidden] {
     display: none;
+  }
+  chat-markdown:not([hidden]) {
+    display: block;
   }
   .message-body {
     white-space: pre-wrap;

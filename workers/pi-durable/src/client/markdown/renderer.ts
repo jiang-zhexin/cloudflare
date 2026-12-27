@@ -743,113 +743,74 @@ interface RenderedBlockEntry {
   node: HTMLElement;
 }
 
-export interface MarkdownRenderOptions {
-  readonly streaming: boolean;
-  readonly allowHtml?: boolean;
+interface MarkdownRenderOptions {
+  readonly streaming?: boolean;
+  readonly mode?: "markdown" | "assistant" | "user" | "plain";
   readonly scrollContainer?: HTMLElement | null;
 }
 
-/**
- * Incremental block-level Markdown renderer optimized for streaming LLM responses.
- * Unchanged leading blocks stay untouched in the DOM to preserve text selections,
- * scroll positions, and completed syntax highlights.
- */
-export class MarkdownStreamRenderer {
-  readonly #container: HTMLElement;
-  readonly #onCommit: (() => void) | undefined;
-  readonly #allowArtifacts: boolean;
+/** The host owns its incremental blocks and at most one pending streaming frame. */
+export class ChatMarkdown extends HTMLElement {
   #entries: RenderedBlockEntry[] = [];
   #lastText = "";
   #lastStreaming = false;
-  #lastAllowHtml = true;
+  #mode: MarkdownRenderOptions["mode"];
   #pending: { text: string; options: MarkdownRenderOptions } | null = null;
   #rafId: number | null = null;
 
-  constructor(container: HTMLElement, onCommit?: () => void, allowArtifacts = false) {
-    this.#container = container;
-    this.#onCommit = onCommit;
-    this.#allowArtifacts = allowArtifacts;
+  disconnectedCallback() {
+    // insertBefore can disconnect and reconnect the same row during a reorder.
+    if (!this.isConnected) this.#cancelFrame();
   }
 
-  update(text: string, options: MarkdownRenderOptions): void {
-    const { streaming } = options;
-    const allowHtml = options.allowHtml ?? true;
+  #cancelFrame() {
+    if (this.#rafId !== null) cancelAnimationFrame(this.#rafId);
+    this.#rafId = null;
+    this.#pending = null;
+  }
 
-    if (
-      this.#rafId === null &&
-      text === this.#lastText &&
-      streaming === this.#lastStreaming &&
-      allowHtml === this.#lastAllowHtml
-    ) {
+  update(text: string, options: MarkdownRenderOptions = {}) {
+    const { mode = "markdown", streaming = false } = options;
+    if (mode !== this.#mode) {
+      // Never reuse a parsed block across HTML / artifact permission changes.
+      this.#mode = mode;
+      this.classList.toggle("md-prose", mode !== "plain");
+      this.#entries = [];
+      this.#lastText = "";
+      this.replaceChildren();
+    }
+    const empty = text.length === 0;
+    if (this.hidden !== empty) this.hidden = empty;
+    if (text === this.#lastText && streaming === this.#lastStreaming) {
+      this.#cancelFrame();
+      return;
+    }
+    if (!streaming || empty || mode === "plain") {
+      this.#cancelFrame();
+      this.#commit(text, options);
       return;
     }
 
-    if (streaming) {
-      this.#pending = { text, options };
-      if (this.#rafId === null) {
-        this.#rafId = requestAnimationFrame(() => {
-          this.#rafId = null;
-          const pending = this.#pending;
-          if (pending) {
-            this.#pending = null;
-            this.#commit(pending.text, pending.options);
-            this.#onCommit?.();
-          }
-        });
-      }
-      return;
-    }
-
-    // Finalized or non-streaming render flushes immediately.
-    if (this.#rafId !== null) {
-      cancelAnimationFrame(this.#rafId);
+    this.#pending = { text, options };
+    if (this.#rafId !== null) return;
+    this.#rafId = requestAnimationFrame(() => {
       this.#rafId = null;
-    }
-    this.#pending = null;
-    this.#commit(text, options);
+      const pending = this.#pending;
+      this.#pending = null;
+      if (!pending) return;
+      this.#commit(pending.text, pending.options);
+    });
   }
 
-  clear(): void {
-    if (this.#rafId !== null) {
-      cancelAnimationFrame(this.#rafId);
-      this.#rafId = null;
-    }
-    this.#pending = null;
-    this.#lastText = "";
-    this.#lastStreaming = false;
-    this.#lastAllowHtml = true;
-    this.#entries = [];
-    this.#container.replaceChildren();
-  }
-
-  destroy(): void {
-    if (this.#rafId !== null) {
-      cancelAnimationFrame(this.#rafId);
-      this.#rafId = null;
-    }
-    this.#pending = null;
-    this.#entries = [];
-  }
-
-  #commit(text: string, options: MarkdownRenderOptions): void {
-    const { streaming, allowHtml = true, scrollContainer } = options;
-    const allowHtmlChanged = allowHtml !== this.#lastAllowHtml;
-    if (text === this.#lastText && streaming === this.#lastStreaming && !allowHtmlChanged) return;
+  #commit(text: string, { streaming = false, scrollContainer }: MarkdownRenderOptions) {
     this.#lastText = text;
     this.#lastStreaming = streaming;
-    this.#lastAllowHtml = allowHtml;
-
-    if (text.length === 0) {
+    if (!text || this.#mode === "plain") {
       this.#entries = [];
-      this.#container.replaceChildren();
+      this.textContent = text;
       return;
     }
-
-    if (allowHtmlChanged) {
-      this.#entries = [];
-      this.#container.replaceChildren();
-    }
-
+    const allowHtml = this.#mode !== "user";
     const parser = allowHtml ? mdParser : mdPlainParser;
     const rawTokens = parser.lexer(text);
     const blocks = collectBlockTokens(rawTokens, allowHtml);
@@ -863,7 +824,7 @@ export class MarkdownStreamRenderer {
 
       const code = block.type === "code" ? (block as Tokens.Code) : null;
       const lang = normalizeLang(code?.lang);
-      const artifactSource = this.#allowArtifacts && allowHtml && code?.lang === "artifact";
+      const artifactSource = this.#mode === "assistant" && code?.lang === "artifact";
       const artifact = artifactSource && isClosedFence(code);
       const isActiveStreamingBlock = streaming && i === blocks.length - 1 && !artifact;
       const finalized = !isActiveStreamingBlock;
@@ -922,7 +883,7 @@ export class MarkdownStreamRenderer {
         prev.node.replaceWith(nextNode);
         this.#entries[i] = nextEntry;
       } else {
-        this.#container.appendChild(nextNode);
+        this.appendChild(nextNode);
         this.#entries.push(nextEntry);
       }
       if (artifactSource && isActiveStreamingBlock) {

@@ -38,6 +38,7 @@
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.1",
     "cf": "^1.4.0",
+    "happy-dom": "^21.0.4",
     "vitest": "^5.1.2"
   },
   "allowScripts": {

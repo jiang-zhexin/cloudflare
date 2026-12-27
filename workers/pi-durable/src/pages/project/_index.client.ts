@@ -23,11 +23,8 @@ import {
   resolveMediaImageUrl,
   type PendingPromptImage,
 } from "@/client/image-compress.ts";
-import {
-  copyCodeFromButton,
-  copyTextFromButton,
-  MarkdownStreamRenderer,
-} from "@/client/markdown/index.ts";
+import { copyCodeFromButton, copyTextFromButton } from "@/client/markdown/index.ts";
+import { ChatMarkdown } from "@/client/markdown/renderer.ts";
 import {
   buildEnabledModelSet,
   clampThinkingLevelForLevels,
@@ -275,10 +272,7 @@ class ProjectChat extends HTMLElement {
   #renderedHistory: readonly ChatMessageItem[] = [];
   #tailKeys: string[] = [];
   #revealing: number | null = null;
-  #messageNodes = new Map<string, HTMLLIElement>();
-  #markdownRenderers = new Map<string, MarkdownStreamRenderer>();
-  #thinkingRenderers = new Map<string, MarkdownStreamRenderer>();
-  #compactionRenderers = new Map<string, MarkdownStreamRenderer>();
+  readonly #messageRows = new Map<string, { li: HTMLLIElement; item: ChatMessageItem }>();
   #viewportResizeObserver: ResizeObserver | null = null;
   #topSentinelObserver: IntersectionObserver | null = null;
   #topSentinelVisible = false;
@@ -287,7 +281,7 @@ class ProjectChat extends HTMLElement {
   #olderLoadBlockedUntil = 0;
   #olderLoadRequireScroll = false;
   #programmaticScrolling = false;
-  #lastViewportHeight = 0;
+  #lastBottom = 0;
   #stickToBottom = false;
   #lastConversationId: number | null = null;
   #lastConversationsRef: readonly ConversationSummary[] | null = null;
@@ -315,9 +309,6 @@ class ProjectChat extends HTMLElement {
   #lastVisitedBranchByRoot = new Map<number, number>();
   #pendingForkEdit: { readonly conversationId: number; readonly beforeEntryId: number } | null =
     null;
-  #branchGroupsByEntryId = new Map<number, InlineBranchGroup>();
-  #messageTextByEntryId = new Map<number, string>();
-  #messageImagesByEntryId = new Map<number, readonly ChatMessageImage[]>();
   #pendingImages: PendingPromptImage[] = [];
   #drafts!: DraftStore;
   #scope = "";
@@ -652,13 +643,12 @@ class ProjectChat extends HTMLElement {
 
     const viewport = this.#viewport;
     if (viewport) {
-      this.#lastViewportHeight = viewport.clientHeight;
+      this.#lastBottom = viewport.scrollHeight - viewport.clientHeight;
       viewport.addEventListener(
         "scroll",
         () => {
           if (viewport.clientHeight === 0) return;
-          if (Math.abs(viewport.clientHeight - this.#lastViewportHeight) > 1) return;
-          this.#stickToBottom = isAtBottom(viewport);
+          this.#stickToBottom = isAtBottom(viewport, this.#lastBottom);
           if (viewport.scrollTop > AUTO_LOAD_TOP_THRESHOLD_PX) {
             this.#olderLoadRequireScroll = false;
           } else {
@@ -670,23 +660,16 @@ class ProjectChat extends HTMLElement {
         },
         { signal, passive: true },
       );
-      if (typeof ResizeObserver !== "undefined") {
-        const observer = new ResizeObserver(() => {
-          const nextHeight = viewport.clientHeight;
-          const prevHeight = this.#lastViewportHeight;
-          this.#lastViewportHeight = nextHeight;
-          if (
-            nextHeight > 0 &&
-            prevHeight > 0 &&
-            nextHeight !== prevHeight &&
-            this.#stickToBottom
-          ) {
-            viewport.scrollTop = viewport.scrollHeight;
-          }
-        });
-        observer.observe(viewport);
-        this.#viewportResizeObserver = observer;
-      }
+      // Streaming Markdown, images and animated details can resize the list after the render pass.
+      const observer = new ResizeObserver(() => {
+        this.#lastBottom = viewport.scrollHeight - viewport.clientHeight;
+        if (this.#stickToBottom && !this.#programmaticScrolling)
+          viewport.scrollTop = viewport.scrollHeight;
+      });
+      observer.observe(viewport);
+      const list = this.#messageList;
+      if (list) observer.observe(list);
+      this.#viewportResizeObserver = observer;
       const sentinel = this.#loadOlderWrap;
       if (sentinel && typeof IntersectionObserver !== "undefined") {
         const sentinelObserver = new IntersectionObserver(
@@ -1025,18 +1008,6 @@ class ProjectChat extends HTMLElement {
     const page = this.closest<HTMLElement>(".chat-page");
     page?.style.removeProperty("--vv-height");
     page?.style.removeProperty("--vv-offset-top");
-    for (const renderer of this.#markdownRenderers.values()) {
-      renderer.destroy();
-    }
-    this.#markdownRenderers.clear();
-    for (const renderer of this.#thinkingRenderers.values()) {
-      renderer.destroy();
-    }
-    this.#thinkingRenderers.clear();
-    for (const renderer of this.#compactionRenderers.values()) {
-      renderer.destroy();
-    }
-    this.#compactionRenderers.clear();
     this.#clearPendingImages();
   }
 
@@ -1822,7 +1793,8 @@ class ProjectChat extends HTMLElement {
 
     const hasExplicitScroll =
       this.#scrollTargetEntryId !== null || this.#scrollAnchorEntryId !== null;
-    const followBottom = !hasExplicitScroll && (forceScrollBottom || isAtBottom(viewport));
+    const followBottom =
+      !hasExplicitScroll && (forceScrollBottom || isAtBottom(viewport, this.#lastBottom));
     this.#stickToBottom = followBottom;
 
     const tailOnly = !forceScrollBottom && history === this.#renderedHistory;
@@ -1833,12 +1805,8 @@ class ProjectChat extends HTMLElement {
     let prevAnchorOffsetTop = 0;
     const prevScrollTop = viewport.scrollTop;
     if (!tailOnly && !forceScrollBottom && this.#scrollAnchorEntryId === null && !followBottom) {
-      const survivingNodes = new Set<HTMLLIElement>();
-      for (const [key, node] of this.#messageNodes) {
-        if (nextKeys.has(key)) survivingNodes.add(node);
-      }
       for (const child of list.children) {
-        if (child instanceof HTMLLIElement && survivingNodes.has(child)) {
+        if (child instanceof HTMLLIElement && nextKeys.has(child.dataset.messageKey!)) {
           anchorNode = child;
           prevAnchorOffsetTop = child.offsetTop;
           break;
@@ -1848,84 +1816,50 @@ class ProjectChat extends HTMLElement {
 
     this.#syncLoadOlderIndicator(state);
 
-    if (!tailOnly) {
-      this.#branchGroupsByEntryId.clear();
-      this.#messageTextByEntryId.clear();
-      this.#messageImagesByEntryId.clear();
-    }
     if (forceScrollBottom) {
-      for (const renderer of this.#markdownRenderers.values()) {
-        renderer.destroy();
-      }
-      this.#markdownRenderers.clear();
-      for (const renderer of this.#thinkingRenderers.values()) {
-        renderer.destroy();
-      }
-      this.#thinkingRenderers.clear();
-      for (const renderer of this.#compactionRenderers.values()) {
-        renderer.destroy();
-      }
-      this.#compactionRenderers.clear();
-      this.#messageNodes.clear();
+      this.#messageRows.clear();
       list.replaceChildren();
     }
-
-    const previousKeys = tailOnly ? this.#tailKeys : this.#messageNodes.keys();
+    const previousKeys = tailOnly ? this.#tailKeys : this.#messageRows.keys();
     for (const key of previousKeys) {
       if (!nextKeys.has(key)) {
-        this.#messageNodes.get(key)?.remove();
-        this.#messageNodes.delete(key);
-        this.#markdownRenderers.get(key)?.destroy();
-        this.#markdownRenderers.delete(key);
-        this.#thinkingRenderers.get(key)?.destroy();
-        this.#thinkingRenderers.delete(key);
-        this.#compactionRenderers.get(key)?.destroy();
-        this.#compactionRenderers.delete(key);
+        this.#messageRows.get(key)?.li.remove();
+        this.#messageRows.delete(key);
       }
     }
 
     const today = new Date();
     this.#tailKeys = tail.map((item) => item.key);
-    let previousNode: HTMLLIElement | null =
-      tailOnly && history.length ? (this.#messageNodes.get(history.at(-1)!.key) ?? null) : null;
+    let before =
+      tailOnly && history.length
+        ? this.#messageRows.get(history.at(-1)!.key)!.li.nextElementSibling
+        : list.firstElementChild;
     for (const item of items) {
-      let li = this.#messageNodes.get(item.key);
-      if (!li) {
-        const fragment = template.content.cloneNode(true) as DocumentFragment;
-        const created = fragment.querySelector<HTMLLIElement>("li");
-        if (!created) continue;
-        li = created;
-        this.#messageNodes.set(item.key, li);
-        list.insertBefore(li, previousNode === null ? list.firstChild : previousNode.nextSibling);
-      } else if (previousNode === null && list.firstElementChild !== li) {
-        list.insertBefore(li, list.firstChild);
-      } else if (previousNode !== null && previousNode.nextElementSibling !== li) {
-        list.insertBefore(li, previousNode.nextSibling);
+      const row = this.#messageRows.get(item.key);
+      const li = row?.li ?? document.importNode(template.content, true).querySelector("li")!;
+      if (!row) li.dataset.messageKey = item.key;
+      if (li !== before) {
+        // Atomic moves keep artifact frames and focused controls alive.
+        if (row && typeof list.moveBefore === "function") list.moveBefore(li, before);
+        else list.insertBefore(li, before);
       }
+      before = li.nextElementSibling;
+      if (row?.item === item) continue;
+      this.#messageRows.set(item.key, { li, item });
 
       if (item.gap) {
-        const gap = item.gap;
+        if (row?.item.gap) continue;
         const button = document.createElement("button");
         button.type = "button";
         button.className = "history-gap";
+        button.dataset.action = "load-message-gap";
         button.textContent = "加载中间的消息";
-        button.onclick = () => {
-          button.disabled = true;
-          void this.#session?.loadOlderEntries(gap).finally(() => {
-            button.disabled = false;
-          });
-        };
         li.replaceChildren(button);
-        previousNode = li;
         continue;
       }
       li.dataset.role = item.role;
       if (item.entryId !== undefined) {
         li.dataset.entryId = String(item.entryId);
-        this.#messageTextByEntryId.set(item.entryId, item.text);
-        if (item.images && item.images.length > 0) {
-          this.#messageImagesByEntryId.set(item.entryId, item.images);
-        }
       } else {
         delete li.dataset.entryId;
       }
@@ -1948,7 +1882,7 @@ class ProjectChat extends HTMLElement {
       const thinkingEl = li.querySelector<HTMLDetailsElement>("[data-msg-thinking]");
       const compactionEl = li.querySelector<HTMLDetailsElement>("[data-msg-compaction]");
       const imagesEl = li.querySelector<HTMLElement>("[data-msg-images]");
-      const bodyEl = li.querySelector<HTMLElement>("[data-msg-body]");
+      const bodyEl = li.querySelector<ChatMarkdown>("[data-msg-body]");
       const toolsEl = li.querySelector<HTMLElement>("[data-msg-tools]");
       const detailsEl = li.querySelector<HTMLDetailsElement>("[data-msg-details]");
       const rawEl = li.querySelector<HTMLElement>("[data-msg-raw]");
@@ -1975,36 +1909,14 @@ class ProjectChat extends HTMLElement {
       );
       const copyBtn = li.querySelector<HTMLButtonElement>("[data-msg-copy]");
       const showCopy = item.role === "assistant" && item.text.length > 0;
-      if (copyBtn) {
-        copyBtn.hidden = !showCopy;
-        copyBtn.onclick = showCopy ? () => void copyTextFromButton(copyBtn, item.text) : null;
-      }
+      if (copyBtn) copyBtn.hidden = !showCopy;
       if (actionsEl) {
-        const queued = item.queuedInput;
-        const own = queued && queued.authorId === this.#projectDetail?.viewerId;
+        const own = item.queuedInput && item.queuedInput.authorId === this.#projectDetail?.viewerId;
         actionsEl.hidden = !(showCopy || showEditBranch || showForkAfter || own);
-        if (own && !actionsEl.querySelector("[data-withdraw]")) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.dataset.withdraw = "";
-          button.textContent = "撤回到草稿";
-          button.onclick = () => this.#session?.withdraw(queued.submissionId);
-          actionsEl.appendChild(button);
-        }
+        actionsEl.querySelector<HTMLButtonElement>("[data-withdraw]")!.hidden = !own;
       }
-      if (editBranchBtn) {
-        editBranchBtn.hidden = !showEditBranch;
-        if (showEditBranch && item.entryId !== undefined) {
-          editBranchBtn.dataset.entryId = String(item.entryId);
-        }
-      }
-      if (forkAfterBtn) {
-        forkAfterBtn.hidden = !showForkAfter;
-        const forkTarget = item.turnEndEntryId ?? item.entryId;
-        if (showForkAfter && forkTarget !== undefined) {
-          forkAfterBtn.dataset.entryId = String(forkTarget);
-        }
-      }
+      if (editBranchBtn) editBranchBtn.hidden = !showEditBranch;
+      if (forkAfterBtn) forkAfterBtn.hidden = !showForkAfter;
 
       if (headEl) {
         headEl.hidden = Boolean(item.compaction);
@@ -2041,51 +1953,24 @@ class ProjectChat extends HTMLElement {
         tagEl.textContent = tagText;
         tagEl.hidden = tagText.length === 0;
       }
-      if (thinkingEl) {
-        this.#renderThinking(item.key, thinkingEl, item.thinking, Boolean(item.streaming));
+      if (thinkingEl && (item.thinking || row?.item.thinking)) {
+        this.#renderThinking(thinkingEl, item.thinking, Boolean(item.streaming));
       }
-      if (compactionEl) {
-        this.#renderCompaction(item.key, compactionEl, item.compaction);
+      if (compactionEl && item.compaction !== row?.item.compaction) {
+        this.#renderCompaction(compactionEl, item.compaction);
       }
       if (imagesEl) {
         this.#renderMessageImages(imagesEl, item.images, "用户上传的图片");
       }
-      if (bodyEl) {
-        bodyEl.hidden = item.text.length === 0;
-        const useMarkdown =
-          item.scheduleReport !== undefined ||
-          ((item.role === "assistant" || item.role === "user") && !item.isError);
-        if (useMarkdown) {
-          bodyEl.classList.add("md-prose");
-          let renderer = this.#markdownRenderers.get(item.key);
-          if (!renderer) {
-            renderer = new MarkdownStreamRenderer(
-              bodyEl,
-              () => {
-                if (this.#stickToBottom) {
-                  const vp = this.#viewport;
-                  if (vp) vp.scrollTop = vp.scrollHeight;
-                }
-              },
-              item.role === "assistant" && item.scheduleReport === undefined,
-            );
-            this.#markdownRenderers.set(item.key, renderer);
-          }
-          const allowHtml = item.role !== "user" || item.scheduleReport !== undefined;
-          renderer.update(item.text, { streaming: Boolean(item.streaming), allowHtml });
-        } else {
-          const oldRenderer = this.#markdownRenderers.get(item.key);
-          if (oldRenderer) {
-            oldRenderer.destroy();
-            this.#markdownRenderers.delete(item.key);
-          }
-          bodyEl.classList.remove("md-prose");
-          if (bodyEl.textContent !== item.text) {
-            bodyEl.textContent = item.text;
-          }
-        }
-      }
-      if (toolsEl) {
+      bodyEl?.update(item.text, {
+        mode: item.scheduleReport
+          ? "markdown"
+          : item.isError || item.role === "system"
+            ? "plain"
+            : item.role,
+        streaming: item.streaming,
+      });
+      if (toolsEl && item.toolCalls !== row?.item.toolCalls) {
         const template = this.#toolCallTemplate;
         if (template) renderToolCalls(toolsEl, item.toolCalls ?? [], template);
       }
@@ -2103,7 +1988,6 @@ class ProjectChat extends HTMLElement {
       if (branchSwitcherEl && branchPrevBtn && branchIndexBtn && branchNextBtn) {
         const group = item.branchGroup;
         if (group !== undefined && group.branches.length > 1) {
-          this.#branchGroupsByEntryId.set(group.forkAtEntryId, group);
           branchSwitcherEl.hidden = false;
           const total = group.branches.length;
           const currentPos = group.activeIndex + 1;
@@ -2111,17 +1995,12 @@ class ProjectChat extends HTMLElement {
           if (branchIndexBtn.textContent !== indexLabel) {
             branchIndexBtn.textContent = indexLabel;
           }
-          branchIndexBtn.dataset.forkAtEntryId = String(group.forkAtEntryId);
-          branchPrevBtn.dataset.forkAtEntryId = String(group.forkAtEntryId);
-          branchNextBtn.dataset.forkAtEntryId = String(group.forkAtEntryId);
           branchPrevBtn.disabled = group.activeIndex <= 0;
           branchNextBtn.disabled = group.activeIndex >= total - 1;
         } else {
           branchSwitcherEl.hidden = true;
         }
       }
-
-      previousNode = li;
     }
 
     let scrolledToTarget = false;
@@ -2397,7 +2276,6 @@ class ProjectChat extends HTMLElement {
   }
 
   #renderThinking(
-    key: string,
     detailsEl: HTMLDetailsElement,
     thinking: ThinkingView | undefined,
     streaming: boolean,
@@ -2405,7 +2283,7 @@ class ProjectChat extends HTMLElement {
     const labelEl = detailsEl.querySelector<HTMLElement>("[data-thinking-summary-label]");
     const previewEl = detailsEl.querySelector<HTMLElement>("[data-thinking-preview]");
     const metaEl = detailsEl.querySelector<HTMLElement>("[data-thinking-meta]");
-    const contentEl = detailsEl.querySelector<HTMLElement>("[data-thinking-content]");
+    const contentEl = detailsEl.querySelector<ChatMarkdown>("[data-thinking-content]");
     const noteEl = detailsEl.querySelector<HTMLElement>("[data-thinking-note]");
 
     if (!thinking) {
@@ -2413,14 +2291,7 @@ class ProjectChat extends HTMLElement {
       detailsEl.open = false;
       delete detailsEl.dataset.active;
       delete detailsEl.dataset.userToggled;
-      const oldRenderer = this.#thinkingRenderers.get(key);
-      if (oldRenderer) {
-        oldRenderer.destroy();
-        this.#thinkingRenderers.delete(key);
-      }
-      if (contentEl && contentEl.childElementCount > 0) {
-        contentEl.replaceChildren();
-      }
+      contentEl?.update("");
       return;
     }
 
@@ -2462,35 +2333,10 @@ class ProjectChat extends HTMLElement {
       }
     }
 
-    if (contentEl) {
-      if (thinking.text.length > 0) {
-        contentEl.hidden = false;
-        let renderer = this.#thinkingRenderers.get(key);
-        if (!renderer) {
-          renderer = new MarkdownStreamRenderer(contentEl, () => {
-            if (this.#stickToBottom) {
-              const vp = this.#viewport;
-              if (vp) vp.scrollTop = vp.scrollHeight;
-            }
-          });
-          this.#thinkingRenderers.set(key, renderer);
-        }
-        renderer.update(thinking.text, {
-          streaming: streaming && isActive,
-          scrollContainer: detailsEl.open ? contentEl.closest(".thinking-body") : null,
-        });
-      } else {
-        contentEl.hidden = true;
-        const oldRenderer = this.#thinkingRenderers.get(key);
-        if (oldRenderer) {
-          oldRenderer.destroy();
-          this.#thinkingRenderers.delete(key);
-        }
-        if (contentEl.childElementCount > 0) {
-          contentEl.replaceChildren();
-        }
-      }
-    }
+    contentEl?.update(thinking.text, {
+      streaming: streaming && isActive,
+      scrollContainer: detailsEl.open ? contentEl.closest(".thinking-body") : null,
+    });
 
     if (noteEl) {
       const noteText =
@@ -3754,11 +3600,10 @@ class ProjectChat extends HTMLElement {
     (menu.showPopover as (options?: { source?: HTMLElement }) => void)({ source: trigger });
   }
 
-  #openBranchPopover(trigger: HTMLButtonElement, forkAtEntryId: number) {
+  #openBranchPopover(trigger: HTMLButtonElement, group: InlineBranchGroup) {
     const popover = this.#branchPopover;
     const list = this.#branchPopoverList;
-    const group = this.#branchGroupsByEntryId.get(forkAtEntryId);
-    if (!popover || !list || !group) return;
+    if (!popover || !list) return;
 
     const isSameOpen = popover.matches(":popover-open") && this.#branchPopoverTrigger === trigger;
     if (isSameOpen) {
@@ -3777,7 +3622,7 @@ class ProjectChat extends HTMLElement {
       if (idx === group.activeIndex) btn.classList.add("is-active");
       btn.dataset.action = "pick-inline-branch";
       btn.dataset.conversationId = String(branch.id);
-      btn.dataset.forkAtEntryId = String(forkAtEntryId);
+      btn.dataset.forkAtEntryId = String(group.forkAtEntryId);
 
       const idxEl = document.createElement("span");
       idxEl.className = "branch-popover-num";
@@ -3838,10 +3683,14 @@ class ProjectChat extends HTMLElement {
 
   #onClick(event: MouseEvent) {
     if (!(event.target instanceof Element)) return;
-    const summary = event.target.closest(".thinking-summary");
+    const summary = event.target.closest(".message summary");
     if (summary?.parentElement instanceof HTMLDetailsElement) {
-      summary.parentElement.dataset.userToggled = "true";
-      return;
+      // Leave a manually expanded section in view rather than following its bottom.
+      if (!summary.parentElement.open) this.#stickToBottom = false;
+      if (summary.matches(".thinking-summary")) {
+        summary.parentElement.dataset.userToggled = "true";
+        return;
+      }
     }
     const mediaAnchor = event.target.closest<HTMLAnchorElement>(".md-prose a[href]");
     if (
@@ -3874,7 +3723,24 @@ class ProjectChat extends HTMLElement {
 
     if (!this.#session) return;
 
+    const key = actionEl.closest<HTMLElement>("li[data-message-key]")?.dataset.messageKey;
+    const message = key === undefined ? undefined : this.#messageRows.get(key)?.item;
     switch (actionEl.dataset.action) {
+      case "copy-message":
+        if (message && actionEl instanceof HTMLButtonElement)
+          void copyTextFromButton(actionEl, message.text);
+        break;
+      case "withdraw-message":
+        if (message?.queuedInput) this.#session.withdraw(message.queuedInput.submissionId);
+        break;
+      case "load-message-gap":
+        if (message?.gap && actionEl instanceof HTMLButtonElement) {
+          actionEl.disabled = true;
+          void this.#session.loadOlderEntries(message.gap).finally(() => {
+            actionEl.disabled = false;
+          });
+        }
+        break;
       case "new-conversation":
         this.#startDraft();
         this.#setSidebarOpen(false);
@@ -4018,18 +3884,16 @@ class ProjectChat extends HTMLElement {
         break;
       }
       case "edit-branch-message": {
-        const entryId = Number(actionEl.dataset.entryId);
         const convId = this.#session.state.activeConversationId;
-        if (!Number.isSafeInteger(entryId) || entryId <= 0 || convId === null) return;
-        const originalText = this.#messageTextByEntryId.get(entryId) ?? "";
-        const originalImages = this.#messageImagesByEntryId.get(entryId) ?? [];
+        if (!message?.canEditBranch || message.entryId === undefined || convId === null) return;
+        const entryId = message.entryId;
         this.#setPendingForkEdit({ conversationId: convId, beforeEntryId: entryId });
         if (this.#chatInput?.value || this.#pendingImages.length) break;
         this.#clearPendingImages();
-        this.#queueImages(originalImages);
+        this.#queueImages(message.images ?? []);
         const input = this.#chatInput;
         if (input) {
-          input.value = originalText;
+          input.value = message.text;
           input.focus();
           input.setSelectionRange(input.value.length, input.value.length);
         }
@@ -4041,9 +3905,9 @@ class ProjectChat extends HTMLElement {
         break;
       }
       case "fork-after-message": {
-        const entryId = Number(actionEl.dataset.entryId);
+        const entryId = message?.turnEndEntryId ?? message?.entryId;
         const convId = this.#session.state.activeConversationId;
-        if (!Number.isSafeInteger(entryId) || entryId <= 0 || convId === null) return;
+        if (!message?.canForkAfter || entryId === undefined || convId === null) return;
         this.#setPendingForkEdit(null);
         this.#session.forkConversation({
           conversationId: convId,
@@ -4055,23 +3919,19 @@ class ProjectChat extends HTMLElement {
       }
       case "switch-branch-prev":
       case "switch-branch-next": {
-        const forkAt = Number(actionEl.dataset.forkAtEntryId);
-        const group = this.#branchGroupsByEntryId.get(forkAt);
+        const group = message?.branchGroup;
         if (!group) return;
         const delta = actionEl.dataset.action === "switch-branch-prev" ? -1 : 1;
         const nextBranch = group.branches[group.activeIndex + delta];
         if (nextBranch) {
-          this.#switchInlineBranch(forkAt, nextBranch.id);
+          this.#switchInlineBranch(group.forkAtEntryId, nextBranch.id);
         }
         break;
       }
-      case "open-branch-popover": {
-        const forkAt = Number(actionEl.dataset.forkAtEntryId);
-        if (actionEl instanceof HTMLButtonElement && Number.isSafeInteger(forkAt) && forkAt > 0) {
-          this.#openBranchPopover(actionEl, forkAt);
-        }
+      case "open-branch-popover":
+        if (actionEl instanceof HTMLButtonElement && message?.branchGroup)
+          this.#openBranchPopover(actionEl, message.branchGroup);
         break;
-      }
       case "pick-inline-branch": {
         const targetId = Number(actionEl.dataset.conversationId);
         const forkAt = Number(actionEl.dataset.forkAtEntryId);
@@ -4543,44 +4403,16 @@ class ProjectChat extends HTMLElement {
     return cred?.authType === "oauth";
   }
 
-  #renderCompaction(
-    key: string,
-    detailsEl: HTMLDetailsElement,
-    compaction: CompactionView | undefined,
-  ) {
-    const previewEl = detailsEl.querySelector<HTMLElement>("[data-compaction-preview]");
-    const contentEl = detailsEl.querySelector<HTMLElement>("[data-compaction-content]");
-
-    if (!compaction) {
-      detailsEl.hidden = true;
-      detailsEl.open = false;
-      const oldRenderer = this.#compactionRenderers.get(key);
-      if (oldRenderer) {
-        oldRenderer.destroy();
-        this.#compactionRenderers.delete(key);
-      }
-      if (contentEl && contentEl.childElementCount > 0) {
-        contentEl.replaceChildren();
-      }
-      return;
-    }
-
-    detailsEl.hidden = false;
-    if (previewEl) {
-      const preview = compaction.preview ?? "";
-      if (previewEl.textContent !== preview) {
-        previewEl.textContent = preview;
-      }
-      previewEl.hidden = preview.length === 0;
-    }
-    if (contentEl) {
-      let renderer = this.#compactionRenderers.get(key);
-      if (!renderer) {
-        renderer = new MarkdownStreamRenderer(contentEl);
-        this.#compactionRenderers.set(key, renderer);
-      }
-      renderer.update(compaction.summary, { streaming: false });
-    }
+  #renderCompaction(detailsEl: HTMLDetailsElement, compaction: CompactionView | undefined) {
+    detailsEl.hidden = !compaction;
+    if (!compaction) detailsEl.open = false;
+    const preview = compaction?.preview ?? "";
+    const previewEl = detailsEl.querySelector<HTMLElement>("[data-compaction-preview]")!;
+    if (previewEl.textContent !== preview) previewEl.textContent = preview;
+    previewEl.hidden = !preview;
+    detailsEl
+      .querySelector<ChatMarkdown>("[data-compaction-content]")
+      ?.update(compaction?.summary ?? "");
   }
 
   #syncUsageControl(
@@ -4897,6 +4729,7 @@ class ProjectChat extends HTMLElement {
   }
 }
 
+if (!customElements.get("chat-markdown")) customElements.define("chat-markdown", ChatMarkdown);
 if (!customElements.get("project-chat")) {
   customElements.define("project-chat", ProjectChat);
 }

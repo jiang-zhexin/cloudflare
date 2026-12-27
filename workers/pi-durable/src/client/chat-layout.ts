@@ -1,6 +1,10 @@
-export function isAtBottom(viewport: HTMLElement): boolean {
-  // scrollTop can be fractional, unlike scrollHeight and clientHeight.
-  return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
+export function isAtBottom(viewport: HTMLElement, previousBottom = 0): boolean {
+  // scrollTop can be fractional. An expanding <details> can move the bottom between
+  // the user's scroll and its event, before ResizeObserver reports the new layout.
+  return (
+    viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1 ||
+    (previousBottom > 0 && Math.abs(previousBottom - viewport.scrollTop) <= 1)
+  );
 }
 
 export function updateWithBottomFollow(
