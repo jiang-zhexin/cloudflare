@@ -25,8 +25,6 @@ export const worker = defineWorker({
     htmlHandling: "drop-trailing-slash",
   },
   exports: {
-    // Deleting Session permanently removes all projects' old conversation data and settings.
-    Session: exports.durableObject({ state: "deleted" }),
     ProjectSession: exports.durableObject({ storage: "sqlite" }),
     EnvRelay: exports.durableObject({ storage: "sqlite" }),
   },
