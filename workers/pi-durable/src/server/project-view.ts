@@ -31,6 +31,9 @@ function wire<T>(value: T): T {
 export class ProjectView {
   #snapshot?: Snapshot;
   readonly #index = new Map<number, number>();
+  get envGrants() {
+    return this.#snapshot?.envGrants;
+  }
   reset() {
     this.#snapshot = undefined;
     this.#index.clear();

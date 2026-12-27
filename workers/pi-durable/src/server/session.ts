@@ -67,7 +67,6 @@ import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./agent/chat.ts";
 import { startCompaction } from "./agent/compaction.ts";
-import { EnvPromptDoc } from "./agent/remote-context.ts";
 import {
   collectCascadeDeleteIds,
   createConversationTreeBuilder,
@@ -76,7 +75,6 @@ import {
 } from "./agent/tree.ts";
 import { ConversationFeed } from "./conversation-feed.ts";
 import {
-  ConversationEnvDoc,
   createBuiltinSandboxSummary,
   isBuiltinSandboxEnvId,
   POWERSHELL_TOOL_EXTENSION_NAME,
@@ -84,7 +82,12 @@ import {
   type createProjectPowerShellToolExtension,
 } from "./env/client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env/crypto.ts";
-import { recordMove, assertMovable, assertRevision } from "./env/location.ts";
+import {
+  ConversationEnvDoc,
+  moveConversation,
+  recordMove,
+  assertRevision,
+} from "./env/location.ts";
 import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env/relay.ts";
 import { attributedInput, requestKey, saveReturns, takeReturn, withdraw } from "./inputs.ts";
 import { ProjectMcpManager } from "./mcp.ts";
@@ -1596,6 +1599,7 @@ export class ProjectSession extends DurableObject<Env> {
       ? await this.#resolveLocation(input.envGrantId, input.envCwd)
       : undefined;
 
+    const names = target ? await this.#environmentNames() : [];
     const forkResult = await this.#harness.commit(async (tx) => {
       const receiptDoc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
       if (receiptDoc.receipt !== undefined) {
@@ -1703,7 +1707,7 @@ export class ProjectSession extends DurableObject<Env> {
         cwd: location.cwd ?? null,
       });
       if (targetAt !== undefined && target)
-        await recordMove(tx, forkedRecord.id, author, previous, target);
+        await recordMove(tx, forkedRecord.id, author, previous, target, names);
 
       receiptDoc.receipt = {
         command: "conversation.fork",
@@ -2069,22 +2073,19 @@ export class ProjectSession extends DurableObject<Env> {
         await this.#restoreViews(id);
 
         const target = await this.#resolveLocation(command.envGrantId, command.envCwd);
-        const revision = await this.#harness.commit(async (tx) => {
-          const env = await tx.doc(ConversationEnvDoc, id);
-          const agent = await tx.doc(AgentDoc, id);
-          const from = { id: env.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agent.cwd };
-          await assertMovable(tx, id, this.#activeUserBash.has(id));
-          env.grantId = target.id;
-          env.revision = (env.revision ?? 0) + 1;
-          const prompt = await tx.doc(EnvPromptDoc, id);
-          delete prompt.snapshot;
-          await configure(tx, id, {
-            cwd: target.cwd,
-            extensions: target.hasPowerShell ? { add: [this.#powershellToolExtension] } : null,
-          });
-          await recordMove(tx, id, author, from, target);
-          return env.revision;
-        }, BACKGROUND_CONTEXT);
+        const names = await this.#environmentNames();
+        const revision = await this.#harness.commit(
+          (tx) =>
+            moveConversation(tx, id, {
+              target,
+              revision: command.envRevision,
+              bash: this.#activeUserBash.has(id),
+              powerShell: target.hasPowerShell ? this.#powershellToolExtension : undefined,
+              author,
+              names,
+            }),
+          BACKGROUND_CONTEXT,
+        );
         this.#envMcp.forget(id);
         await this.#publishProject({
           id,
@@ -2637,6 +2638,16 @@ export class ProjectSession extends DurableObject<Env> {
     });
   }
 
+  async #environmentNames() {
+    // A hibernated socket can resume without a project snapshot. Names need no host status probes.
+    return (
+      this.#projectView.envGrants ??
+      (this.#projectId
+        ? await listProjectEnvGrants.run(this.env.DB, { project_id: this.#projectId })
+        : [])
+    );
+  }
+
   async #listProjectEnvGrantsWithStatus(): Promise<readonly ProjectEnvGrantSummary[]> {
     const builtinSandbox = createBuiltinSandboxSummary();
     const projectId = this.#projectId;
@@ -2713,7 +2724,8 @@ export class ProjectSession extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
-  #buildConversationTree(targetId: ConversationId): Promise<ConversationTreeSnapshot> {
+  async #buildConversationTree(targetId: ConversationId): Promise<ConversationTreeSnapshot> {
+    const names = await this.#environmentNames();
     const viewersByConversation = new Map<number, Set<string>>();
     for (const conn of this.#connections()) {
       const state = connectionState(conn);
@@ -2757,7 +2769,11 @@ export class ProjectSession extends DurableObject<Env> {
             : ((rawRecord.parent.at + 1) as EntryId);
 
         // Batch as in #scanAllConversations, but retain only the turn summaries between pages.
-        const builder = createConversationTreeBuilder(summary.id, forkAtByParent.get(summary.id));
+        const builder = createConversationTreeBuilder(
+          summary.id,
+          forkAtByParent.get(summary.id),
+          names,
+        );
         let cursor: Cursor | undefined;
         do {
           const page = await tx.scanEntries(

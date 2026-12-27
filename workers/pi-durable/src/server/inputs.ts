@@ -22,7 +22,7 @@ export function attributedInput(
   author: Author,
   text: string,
   attachments: AttachmentRef[],
-  expansion?: { context: string; images: ImageContent[] },
+  expansion?: { context: string; images: ImageContent[]; imageAttachmentIndices?: number[] },
 ) {
   const content: UserInput = [
     { type: "text", text: `[${author.name}]\n${expansion?.context ?? ""}` },
@@ -32,7 +32,13 @@ export function attributedInput(
   return {
     entry: {
       kind: AppUserEntry.kind,
-      data: { author, ...(attachments.length ? { attachments } : {}) },
+      data: {
+        author,
+        ...(attachments.length ? { attachments } : {}),
+        ...(expansion?.imageAttachmentIndices?.length
+          ? { imageAttachmentIndices: expansion.imageAttachmentIndices }
+          : {}),
+      },
     },
     content,
   };

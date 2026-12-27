@@ -22,13 +22,13 @@ import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit"
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 
 import {
-  ConversationEnvDoc,
   createProjectCodingToolsExtension,
   createProjectPowerShellToolExtension,
   isBuiltinSandboxEnvId,
   POWERSHELL_TOOL_EXTENSION_NAME,
   type ResolvedConversationEnv,
 } from "@/server/env/client.ts";
+import { ConversationEnvDoc } from "@/server/env/location.ts";
 import { MCP_EXTENSION_PREFIX } from "@/server/mcp.ts";
 import { ENV_MCP_PREFIX, selectEnvMcp, type EnvMcpManager } from "@/server/mcp/env.ts";
 import type { BuiltinToolSettingsMap } from "@/server/tools/index.ts";

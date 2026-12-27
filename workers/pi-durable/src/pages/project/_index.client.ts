@@ -66,6 +66,7 @@ import {
   shareImageFromButton,
   shareMediaLink,
 } from "@/client/web-share.ts";
+import { environmentName } from "@/shared/entries.ts";
 import {
   BUILTIN_SANDBOX_ALIAS,
   BUILTIN_SANDBOX_DEFAULT_CWD,
@@ -309,7 +310,7 @@ class ProjectChat extends HTMLElement {
 
   readonly #activeUploads = new Map<string, ActiveEnvUpload>();
   #uploadSeq = 0;
-  #envChoice?: { id: number | null; revision: number; grantId: string; cwd: string };
+  #envMenu?: { id: number | null; revision: number; grantId: string };
   #localRuntimeError: string | null = null;
   #dragDepth = 0;
   #scrollTargetEntryId: number | null = null;
@@ -532,17 +533,14 @@ class ProjectChat extends HTMLElement {
   get #usageModelList() {
     return this.querySelector<HTMLElement>("[data-usage-model-list]");
   }
-  get #optionsEnvTitle() {
-    return this.querySelector<HTMLElement>("[data-options-env-title]");
-  }
   get #optionsEnvHint() {
     return this.querySelector<HTMLElement>("[data-options-env-hint]");
   }
   get #optionsEnvList() {
     return this.querySelector<HTMLElement>("[data-options-env-list]");
   }
-  get #optionsEnvCwdWrap() {
-    return this.querySelector<HTMLElement>("[data-options-env-cwd-wrap]");
+  get #optionsEnvCwdForm() {
+    return this.querySelector<HTMLFormElement>("[data-options-env-cwd-form]");
   }
   get #optionsEnvCwdInput() {
     return this.querySelector<HTMLInputElement>("[data-options-env-cwd-input]");
@@ -767,10 +765,8 @@ class ProjectChat extends HTMLElement {
     this.#envPopover?.addEventListener(
       "beforetoggle",
       (event) => {
-        if ((event as ToggleEvent).newState === "open") {
-          this.#envChoice = undefined;
-          this.#renderEnvPopover();
-        }
+        if ((event as ToggleEvent).newState === "open") this.#renderEnvPopover();
+        else this.#envMenu = undefined;
       },
       { signal },
     );
@@ -783,10 +779,12 @@ class ProjectChat extends HTMLElement {
       },
       { signal },
     );
-    this.#optionsEnvCwdInput?.addEventListener(
-      "input",
-      () => {
-        if (this.#envChoice) this.#envChoice.cwd = this.#optionsEnvCwdInput?.value ?? "";
+    this.#optionsEnvCwdForm?.addEventListener(
+      "submit",
+      (event) => {
+        event.preventDefault();
+        const input = this.#optionsEnvCwdInput;
+        if (input && !input.disabled) this.#switchEnv({ cwd: input.value.trim() });
       },
       { signal },
     );
@@ -1935,16 +1933,19 @@ class ProjectChat extends HTMLElement {
         renderMessageImages(imagesEl, item.images, this.#projectId, "用户上传的图片");
       }
       const filesEl = li.querySelector<HTMLElement>("[data-msg-files]");
-      if (filesEl && item.attachments !== row?.item.attachments) {
-        filesEl.hidden = !item.attachments?.length;
+      if (filesEl && item.files !== row?.item.files) {
+        filesEl.hidden = !item.files?.length;
         filesEl.replaceChildren(
-          ...(item.attachments ?? []).map((ref) => {
+          ...(item.files ?? []).map((ref) => {
             const el = document.createElement("span");
             el.textContent =
               ref.kind === "upload"
                 ? ref.filename + " · " + formatBytes(ref.size)
                 : `@${ref.filename}`;
-            el.title = ref.grantId + " · " + ref.path;
+            el.title =
+              environmentName(ref.grantId, state.envGrants) +
+              " · " +
+              (ref.kind === "file" ? ref.path : ref.filename);
             return el;
           }),
         );
@@ -2387,8 +2388,10 @@ class ProjectChat extends HTMLElement {
         const item = document.createElement("div");
         item.className = "attachment-chip";
         item.title = file.ref
-          ? file.ref.grantId + " · " + file.ref.path
-          : file.name + " · 发送时上传";
+          ? environmentName(file.ref.grantId, this.#session?.state.envGrants ?? []) +
+            " · " +
+            (file.ref.kind === "file" ? file.ref.path : file.name)
+          : file.name;
         if (file.previewUrl) {
           const preview = document.createElement("button");
           preview.type = "button";
@@ -2499,15 +2502,7 @@ class ProjectChat extends HTMLElement {
     if (this.#attachFileBtn)
       this.#attachFileBtn.disabled = isLoadingConversation || this.#activeEnvRevoked;
     const notice = this.#attachmentNotice;
-    if (notice) {
-      notice.hidden = !hasFiles;
-      notice.dataset.tone = bash ? "warning" : "info";
-      notice.textContent = bash
-        ? "运行命令前请移除附件。"
-        : this.#attachments.some((a) => a.file)
-          ? "发送时上传至执行环境的独立附件目录"
-          : "引用文件将在发送时从原环境读取";
-    }
+    if (notice) notice.hidden = !hasFiles || bash === null;
     const disabled =
       this.#drafts?.busy(this.#scope) ||
       isLoadingConversation ||
@@ -3625,16 +3620,7 @@ class ProjectChat extends HTMLElement {
         break;
       case "select-env-grant": {
         const grantId = actionEl.dataset.grantId;
-        if (grantId && this.#envChoice && grantId !== this.#envChoice.grantId) {
-          this.#envChoice.grantId = grantId;
-          this.#envChoice.cwd = "";
-          this.#renderEnvPopover();
-        }
-        break;
-      }
-      case "apply-env":
-      case "fork-env": {
-        this.#applyEnvSelection(actionEl.dataset.action === "fork-env");
+        if (grantId) this.#switchEnv({ grantId });
         break;
       }
       case "fork-sandbox": {
@@ -3732,7 +3718,7 @@ class ProjectChat extends HTMLElement {
         ? undefined
         : state.conversations.find((item) => item.id === effectiveConversationId);
 
-    const locked =
+    const busy =
       effectiveConversationId !== null &&
       (isConversationBusy(state.view) ||
         isCompacting(state) ||
@@ -3756,7 +3742,7 @@ class ProjectChat extends HTMLElement {
 
     return {
       grants,
-      locked,
+      busy,
       grantId,
       grant,
       revoked,
@@ -3803,7 +3789,7 @@ class ProjectChat extends HTMLElement {
       );
       if (info.cwd) parts.push(info.cwd);
     }
-    if (info.locked) parts.push("仅可分叉");
+    if (info.busy) parts.push("对话空闲后可切换");
     btn.title = parts.join(" · ");
     btn.ariaLabel = btn.title;
 
@@ -3820,41 +3806,33 @@ class ProjectChat extends HTMLElement {
     const effectiveConversationId = state.pendingConversationId ?? state.activeConversationId;
     const info = this.#getConversationEnvStatus(state, effectiveConversationId);
 
-    const titleEl = this.#optionsEnvTitle;
     const hintEl = this.#optionsEnvHint;
     const optionsEl = this.#optionsEnvList;
-    const cwdWrap = this.#optionsEnvCwdWrap;
+    const cwdForm = this.#optionsEnvCwdForm;
     const cwdInput = this.#optionsEnvCwdInput;
-    if (!optionsEl) return;
+    if (!optionsEl || !cwdForm || !cwdInput) return;
     const revision = this.#session.envRevision(effectiveConversationId);
-    if (
-      this.#envChoice &&
-      (this.#envChoice.id !== effectiveConversationId || this.#envChoice.revision !== revision)
+    const menu = this.#envMenu;
+    if (!menu) {
+      this.#envMenu = { id: effectiveConversationId, revision, grantId: info.grantId };
+      cwdInput.value = info.rawCwd;
+    } else if (
+      menu.id !== effectiveConversationId ||
+      menu.revision !== revision ||
+      menu.grantId !== info.grantId
     ) {
       this.#envPopover?.hidePopover();
       return;
     }
-    const choice = (this.#envChoice ??= {
-      id: effectiveConversationId,
-      revision,
-      grantId: info.grantId,
-      cwd: info.rawCwd,
-    });
-    const selected = info.grants.find((g) => g.id === choice.grantId);
-    if (titleEl) titleEl.textContent = "选择执行环境";
     if (hintEl)
-      hintEl.textContent = info.locked
-        ? "当前仅可分叉"
+      hintEl.textContent = info.busy
+        ? "对话空闲后可切换"
         : effectiveConversationId === null
           ? "新对话"
           : "切换对本对话所有成员生效";
-    const apply = this.#envPopover?.querySelector<HTMLButtonElement>('[data-action="apply-env"]');
-    const fork = this.#envPopover?.querySelector<HTMLButtonElement>('[data-action="fork-env"]');
-    if (apply) apply.disabled = info.locked || !selected;
-    if (fork) {
-      fork.hidden = effectiveConversationId === null;
-      fork.disabled = !selected;
-    }
+    cwdForm.hidden = !info.grant;
+    cwdInput.disabled = info.busy || !info.grant;
+    cwdInput.placeholder = info.grant?.defaultCwd || "留空使用默认目录";
 
     const fragment = document.createDocumentFragment();
     const makeOption = (
@@ -3869,6 +3847,7 @@ class ProjectChat extends HTMLElement {
       btn.className = "env-option-btn";
       btn.dataset.action = "select-env-grant";
       btn.dataset.grantId = grantId;
+      btn.disabled = info.busy;
       btn.setAttribute("aria-pressed", String(selected));
 
       const main = document.createElement("span");
@@ -3907,46 +3886,36 @@ class ProjectChat extends HTMLElement {
           grant.alias,
           metaParts.join(" · "),
           grant.online ? "online" : "offline",
-          choice.grantId === grant.id,
+          info.grantId === grant.id,
         ),
       );
     }
 
     optionsEl.replaceChildren(fragment);
-
-    if (cwdWrap && cwdInput) {
-      cwdWrap.hidden = !selected;
-      cwdInput.placeholder = selected?.defaultCwd || "留空使用默认目录";
-      if (cwdInput.value !== choice.cwd) cwdInput.value = choice.cwd;
-    }
   }
 
-  #applyEnvSelection(fork: boolean) {
-    const choice = this.#envChoice;
+  #switchEnv(change: { grantId: string } | { cwd: string }) {
+    const menu = this.#envMenu;
     const session = this.#session;
     if (
-      !choice ||
+      !menu ||
       !session ||
-      choice.id !== session.state.activeConversationId ||
-      session.envRevision(choice.id) !== choice.revision
+      session.state.pendingConversationId !== null ||
+      menu.id !== session.state.activeConversationId ||
+      session.envRevision(menu.id) !== menu.revision
     )
       return;
-    this.#closeFileAutocomplete();
-    const { id, grantId } = choice;
-    const cwd = choice.cwd.trim() || undefined;
+    const info = this.#getConversationEnvStatus(session.state, menu.id);
+    if (info.busy || info.grantId !== menu.grantId) return;
     this.#envPopover?.hidePopover();
-    if (id === null) {
+    if ("grantId" in change ? change.grantId === info.grantId : change.cwd === info.rawCwd) return;
+    const grantId = "grantId" in change ? change.grantId : info.grantId;
+    const cwd = "cwd" in change ? change.cwd || undefined : undefined;
+    this.#closeFileAutocomplete();
+    if (menu.id === null) {
       this.#draftEnvGrantId = grantId;
       this.#draftEnvCwd = cwd;
       this.#renderSession();
-    } else if (fork) {
-      this.#setPendingForkEdit(null);
-      session.forkConversation({
-        conversationId: id,
-        mode: "fork",
-        envGrantId: grantId,
-        envCwd: cwd,
-      });
     } else session.setConversationEnv(grantId, cwd);
   }
 

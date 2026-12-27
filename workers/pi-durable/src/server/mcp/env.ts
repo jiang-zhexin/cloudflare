@@ -20,12 +20,12 @@ import {
 import { McpConnectionClosedError, mcpNamespace } from "@earendil-works/pi-mcp";
 
 import {
-  ConversationEnvDoc,
   isBuiltinSandboxEnvId,
   type EnvConnectionLease,
   type ProjectEnvManager,
   type ResolvedConversationEnv,
 } from "@/server/env/client.ts";
+import { ConversationEnvDoc } from "@/server/env/location.ts";
 
 import { readEnvMcp, type EnvServer } from "./env-config.ts";
 import { createEnvConnection } from "./env-transport.ts";

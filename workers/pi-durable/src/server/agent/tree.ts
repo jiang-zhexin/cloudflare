@@ -12,6 +12,8 @@ import {
 import {
   isPromptEntry,
   EnvironmentEntry,
+  environmentChange,
+  type EnvironmentNames,
   ScheduleReportEntry,
   scheduleReport,
   ScheduleTriggerEntry,
@@ -231,6 +233,7 @@ interface MutableTurnNode {
 export function createConversationTreeBuilder(
   conversationId: number,
   forkAtEntryIds: ReadonlySet<number> = new Set(),
+  grants: EnvironmentNames = [],
 ) {
   const nodes: MutableTurnNode[] = [];
   // A reply or tool result may continue a turn started on the previous scan page.
@@ -331,8 +334,8 @@ export function createConversationTreeBuilder(
         forkAtEntryId: entry.id,
         conversationId,
         role: "system",
-        speaker: "执行环境变更",
-        preview: entry.data.to,
+        speaker: "环境切换",
+        preview: environmentChange(entry.data, grants),
         toolCount: 0,
         timestamp: first?.timestamp,
       });

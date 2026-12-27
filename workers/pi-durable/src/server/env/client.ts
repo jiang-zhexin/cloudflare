@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, defineExtension, type EnvTarget } from "@earendil-works/pi-durable";
+import { defineExtension, type EnvTarget } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createCodingTools, createPowerShellTool } from "@earendil-works/pi-durable/tools";
 import {
@@ -25,6 +25,7 @@ import getEnvSshHostForConnect from "../../sql/get_env_ssh_host_for_connect.sql"
 import getProjectEnvGrant from "../../sql/get_project_env_grant.sql";
 import updateEnvHostConnected from "../../sql/update_env_host_connected.sql";
 import updateEnvHostInfo from "../../sql/update_env_host_info.sql";
+import { ConversationEnvDoc } from "./location.ts";
 import {
   ENV_CHANNEL_SUBPROTOCOL,
   formatHostRejectMessage,
@@ -100,21 +101,6 @@ function safeCloseWebSocket(socket: WebSocket, code?: number, reason = ""): void
     }
   }
 }
-
-export type ConversationEnvState = {
-  revision?: number;
-  grantId?: string;
-};
-
-export const ConversationEnvDoc = defineDoc<ConversationEnvState>({
-  kind: "app.conversation-env",
-  version: 1,
-  scope: "conversation",
-  history: "latest",
-  fork: "current",
-  initial: () => ({}),
-  checkpointWhen: () => false,
-});
 
 export function createProjectCodingToolsExtension() {
   return createCodingTools();

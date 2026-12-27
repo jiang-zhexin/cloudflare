@@ -30,6 +30,7 @@ import {
   isPromptEntry,
   ScheduleReportEntry,
   EnvironmentEntry,
+  environmentChange,
   scheduleReport,
   ScheduleTriggerEntry,
   scheduleTrigger,
@@ -161,6 +162,7 @@ export interface ContextUsageInfo {
 
 export interface ChatMessageItem {
   readonly attachments?: readonly AttachmentRef[];
+  readonly files?: readonly AttachmentRef[];
   readonly key: string;
   readonly entryId?: number;
   readonly turnEndEntryId?: number;
@@ -305,6 +307,29 @@ function extractImageBlock({
   return isSupportedPromptImageMimeType(mimeType) && isValidMediaImageRef(mediaRef)
     ? { mimeType, mediaRef }
     : null;
+}
+
+function userMessageMedia({
+  attachments,
+  images: blocks,
+  imageAttachmentIndices,
+}: ReturnType<typeof userMessage>) {
+  const images: ChatMessageImage[] = [];
+  const previewed = new Set<number>();
+  for (const [i, block] of blocks.entries()) {
+    const image = extractImageBlock(block);
+    if (!image) continue;
+    images.push(image);
+    // Older entries have no mapping. Only infer it when every attachment has an image.
+    const index =
+      imageAttachmentIndices?.[i] ?? (blocks.length === attachments?.length ? i : undefined);
+    if (index !== undefined) previewed.add(index);
+  }
+  return {
+    attachments,
+    files: previewed.size ? attachments?.filter((_, i) => !previewed.has(i)) : attachments,
+    images: images.length ? images : undefined,
+  };
 }
 
 function extractToolResultContent(
@@ -573,28 +598,22 @@ function entryToChatMessage(
   entry: EntryRecord,
   toolResultsByCallId: ReadonlyMap<string, IndexedToolResult>,
   matchedToolResultIds: Set<string>,
+  grants: readonly ProjectEnvGrantSummary[],
 ): ChatMessageItem | null {
   const firstModelMessage = entry.model?.[0];
 
   if (isPromptEntry(entry) && firstModelMessage?.role === "user") {
-    const {
-      speaker,
-      text,
-      attachments,
-      images: blocks,
-    } = userMessage(entry, firstModelMessage.content);
-    const images = blocks.map(extractImageBlock).filter((image) => image !== null);
+    const message = userMessage(entry, firstModelMessage.content);
     return {
-      attachments,
+      ...userMessageMedia(message),
       key: `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId: entry.id,
       sourceConversationId: entry.conversationId,
       canEditBranch: true,
       role: "user",
-      speaker,
-      text,
-      images: images.length > 0 ? images : undefined,
+      speaker: message.speaker,
+      text: message.text,
       timestamp:
         typeof firstModelMessage.timestamp === "number" ? firstModelMessage.timestamp : undefined,
     };
@@ -667,16 +686,15 @@ function entryToChatMessage(
   }
 
   if (EnvironmentEntry.is(entry)) {
-    const { author, from, to } = entry.data;
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId: entry.id,
       sourceConversationId: entry.conversationId,
       role: "system",
-      speaker: "执行环境变更",
-      text: `${from} → ${to}`,
-      meta: author.name,
+      speaker: "环境切换",
+      text: environmentChange(entry.data, grants),
+      meta: entry.data.author.name,
       timestamp: firstModelMessage?.timestamp,
     };
   }
@@ -965,7 +983,12 @@ function committedMessages(state: SessionSnapshotState) {
       continue;
     }
     const entry = row.entry;
-    const item = entryToChatMessage(entry, toolResultsByCallId, matchedToolResultIds);
+    const item = entryToChatMessage(
+      entry,
+      toolResultsByCallId,
+      matchedToolResultIds,
+      state.envGrants,
+    );
     if (item !== null) {
       items.push(item);
       continue;
@@ -1135,6 +1158,7 @@ export function createMessageSelector() {
       !committed ||
       previous?.items !== state.items ||
       previous.conversations !== state.conversations ||
+      previous.envGrants !== state.envGrants ||
       previous.activeConversationId !== state.activeConversationId;
     if (!committed || changed) committed = committedMessages(state);
     previous = state;
@@ -1250,22 +1274,16 @@ function appendLive(
         });
         continue;
       }
-      const {
-        speaker,
-        text,
-        author,
-        attachments,
-        images: blocks,
-      } = userMessage(queued.entry, queued.content);
-      const images = blocks.map(extractImageBlock).filter((image) => image !== null);
+      const message = userMessage(queued.entry, queued.content);
       items.push({
-        attachments,
+        ...userMessageMedia(message),
         key: `inbox-${queued.id}`,
         role: "user",
-        speaker,
-        text,
-        images: images.length > 0 ? images : undefined,
-        queuedInput: author ? { authorId: author.id, submissionId: queued.id } : undefined,
+        speaker: message.speaker,
+        text: message.text,
+        queuedInput: message.author
+          ? { authorId: message.author.id, submissionId: queued.id }
+          : undefined,
         queueMode: queued.mode,
       });
     }

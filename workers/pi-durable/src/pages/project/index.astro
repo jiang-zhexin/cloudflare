@@ -15,6 +15,7 @@ import SendIcon from "@/assets/icons/send.svg";
 import SettingsIcon from "@/assets/icons/settings.svg";
 import ShareIcon from "@/assets/icons/share.svg";
 import SquareIcon from "@/assets/icons/square.svg";
+import UndoIcon from "@/assets/icons/undo.svg";
 import ThemeSwitch from "@/components/ThemeSwitch.astro";
 import Layout from "@/layouts/Layout.astro";
 import { BUILTIN_SANDBOX_ALIAS } from "@/shared/protocol";
@@ -172,15 +173,14 @@ export const prerender = true;
         aria-label="执行环境"
       >
         <div class="env-popover-head">
-          <span class="env-popover-title" data-options-env-title>
-            执行环境
-          </span>
+          <span class="env-popover-title">选择执行环境</span>
           <span class="env-popover-hint" data-options-env-hint></span>
         </div>
         <div class="env-popover-options" data-options-env-list></div>
-        <div class="env-popover-cwd" data-options-env-cwd-wrap hidden>
+        <form class="env-popover-cwd" data-options-env-cwd-form hidden>
           <label class="env-popover-cwd-label" for="options-env-cwd-input">
             工作目录
+            <span class="env-popover-hint">按回车保存</span>
           </label>
           <input
             id="options-env-cwd-input"
@@ -188,18 +188,11 @@ export const prerender = true;
             class="env-popover-cwd-input"
             data-options-env-cwd-input
             placeholder="留空使用默认目录"
+            enterkeyhint="done"
             autocomplete="off"
             spellcheck="false"
           />
-        </div>
-        <div class="env-actions">
-          <button type="button" class="btn" data-action="fork-env">
-            分叉到此环境
-          </button>
-          <button type="button" class="btn primary" data-action="apply-env">
-            应用
-          </button>
-        </div>
+        </form>
       </div>
 
       <div
@@ -423,8 +416,16 @@ export const prerender = true;
                       <GitBranchIcon width={13} height={13} aria-hidden="true" />
                       <span>从此处分支</span>
                     </button>
-                    <button type="button" data-action="withdraw-message" data-withdraw hidden>
-                      撤回到草稿
+                    <button
+                      type="button"
+                      class="msg-action-btn"
+                      data-action="withdraw-message"
+                      data-withdraw
+                      title="撤回到草稿"
+                      hidden
+                    >
+                      <UndoIcon width={13} height={13} aria-hidden="true" />
+                      <span>撤回到草稿</span>
                     </button>
                   </div>
                 </div>
@@ -585,7 +586,9 @@ export const prerender = true;
               aria-label="文件上传进度"
               hidden
             ></div>
-            <p class="attachment-notice" data-attachment-notice role="status" hidden></p>
+            <p class="attachment-notice" data-attachment-notice role="status" hidden>
+              运行命令前请移除附件。
+            </p>
 
             <input type="file" multiple data-file-input hidden />
             <label class="visually-hidden" for="chat-input">
@@ -609,7 +612,7 @@ export const prerender = true;
                 data-attach-file-btn
                 data-action="pick-files"
                 aria-label="添加附件"
-                title="添加附件，发送时上传到执行环境（支持粘贴或拖拽）"
+                title="添加附件（支持粘贴或拖拽）"
               >
                 <PaperclipIcon width={16} height={16} aria-hidden="true" />
               </button>
@@ -3263,9 +3266,6 @@ export const prerender = true;
   .attachment-notice {
     margin: 0;
     font-size: 0.78rem;
-    color: var(--fg-muted);
-  }
-  .attachment-notice[data-tone="warning"] {
     color: var(--warning-fg);
   }
   .attachment-notice[hidden] {
@@ -3662,8 +3662,14 @@ export const prerender = true;
     font: inherit;
     cursor: pointer;
   }
-  .env-popover-options :global(.env-option-btn:hover) {
+  .env-popover-options :global(.env-option-btn:enabled:hover) {
     background: var(--surface-subtle);
+  }
+  .env-popover-options :global(.env-option-btn:disabled) {
+    cursor: default;
+  }
+  .env-popover-options :global(.env-option-btn:disabled[aria-pressed="false"]) {
+    opacity: 0.6;
   }
   .env-popover-options :global(.env-option-btn[aria-pressed="true"]) {
     border-color: var(--ring);
@@ -3701,6 +3707,8 @@ export const prerender = true;
     display: none;
   }
   .env-popover-cwd-label {
+    display: flex;
+    justify-content: space-between;
     color: var(--fg-muted);
     font-size: 0.76rem;
     font-weight: 550;
@@ -3721,29 +3729,8 @@ export const prerender = true;
     outline: 1px solid var(--ring);
     outline-offset: 0;
   }
-  .env-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 0.5rem;
-    margin-block-start: 0.7rem;
-  }
-  .env-actions button {
-    cursor: pointer;
-    background: var(--surface-subtle);
-    color: var(--fg);
-    border: 0;
-    border-radius: 0.55rem;
-    font-size: 0.81rem;
-    padding: 0.5rem 0.85rem;
-  }
-  .env-actions button.primary {
-    background: var(--accent);
-    color: var(--surface);
-  }
-  .env-actions button:disabled {
-    opacity: 0.5;
-    cursor: default;
+  .env-popover-cwd:has(input:disabled) .env-popover-hint {
+    display: none;
   }
 
   /* Token & context usage trigger + popover */

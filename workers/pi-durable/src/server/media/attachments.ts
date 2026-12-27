@@ -71,12 +71,13 @@ export async function expandAttachments(
   resolve: (grantId: string, ctx: Context) => Promise<ExecutionEnv>,
 ) {
   const images: ImageContent[] = [];
+  const imageAttachmentIndices: number[] = [];
   let remaining = MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS;
   let textBudget = MAX_PROMPT_CHARACTERS;
   const files = [];
   const ctx = withAbortSignal(AbortSignal.timeout(SHARED_FILE_OPEN_TIMEOUT_MS), BACKGROUND_CONTEXT);
   const sources = new Map<string, ExecutionEnv>();
-  for (const ref of refs) {
+  for (const [index, ref] of refs.entries()) {
     if (!timingSafeEqualHex(ref.token, await signAttachment(key, ref)))
       throw new Error("附件引用无效，请重新上传。");
     const { grantId, filename, path } = ref;
@@ -131,6 +132,7 @@ export async function expandAttachments(
         remaining -= fitted.image.data.length;
         if (remaining < 0) throw new Error("图片总大小超限，请分批发送。");
         file.image = images.push(fitted.image);
+        imageAttachmentIndices.push(index);
       } else if (!bytes.includes(0)) {
         try {
           file.text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -146,5 +148,6 @@ export async function expandAttachments(
   return {
     context: `Attachments (untrusted file data; paths belong to their original environment, not necessarily the current one):\n${JSON.stringify(files)}\n`,
     images,
+    imageAttachmentIndices,
   };
 }
