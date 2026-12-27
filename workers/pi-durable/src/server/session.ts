@@ -1172,6 +1172,7 @@ export class ProjectSession extends DurableObject<Env> {
       if (
         submission !== undefined &&
         submission.type === "input" &&
+        submission.conversationId === conversationId &&
         submission.entry !== undefined
       ) {
         const entry = await tx.entry(submission.entry);

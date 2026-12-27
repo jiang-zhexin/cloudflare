@@ -154,8 +154,7 @@ const readMediaItemSchema = obj({
   index: int(),
   mimeType: str(),
   url: str(),
-  bytes: opt(int()),
-  filename: opt(str()),
+  bytes: int(),
   type: opt(lit("image")),
   data: opt(str()),
 });
@@ -252,7 +251,17 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
           Math.max(0, args.maxTextChars ?? defaultTextChars),
         );
 
-        const matched: { readonly entry: EntryRecord; readonly role: ReadEntryRole }[] = [];
+        const mediaFor = (entry: EntryRecord) =>
+          listEntryMediaBlocks(entry).filter(
+            (block) =>
+              (args.mediaIndex === undefined || block.index === args.mediaIndex) &&
+              (!mimePrefix || block.mimeType.toLowerCase().startsWith(mimePrefix)),
+          );
+        const matched: {
+          entry: EntryRecord;
+          role: ReadEntryRole;
+          rawMedia: ReturnType<typeof mediaFor>;
+        }[] = [];
         let hasMore = false;
 
         await api.commit(async (tx) => {
@@ -266,7 +275,7 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
             if (found !== undefined) {
               const role = classifyEntryRole(found);
               if (role !== null) {
-                matched.push({ entry: found, role });
+                matched.push({ entry: found, role, rawMedia: mediaFor(found) });
               }
             }
             return;
@@ -304,20 +313,14 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
               if (role === null) continue;
               if (roleFilter !== "all" && role !== roleFilter) continue;
 
-              const mediaBlocks = listEntryMediaBlocks(entry).filter((block) => {
-                if (args.mediaIndex !== undefined && block.index !== args.mediaIndex) return false;
-                if (mimePrefix && !block.mimeType.toLowerCase().startsWith(mimePrefix)) {
-                  return false;
-                }
-                return true;
-              });
-              if (requireMedia && mediaBlocks.length === 0) continue;
+              const rawMedia = mediaFor(entry);
+              if (requireMedia && rawMedia.length === 0) continue;
 
               if (matched.length === requestedLimit) {
                 hasMore = true;
                 return;
               }
-              matched.push({ entry, role });
+              matched.push({ entry, role, rawMedia });
             }
             cursor = page.next;
             if (cursor === undefined) break;
@@ -329,14 +332,8 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
 
         const resultEntries: JsonObject[] = [];
 
-        for (const { entry, role } of matched) {
+        for (const { entry, role, rawMedia } of matched) {
           const extracted = extractEntryText(entry);
-          const rawMedia = listEntryMediaBlocks(entry).filter((block) => {
-            if (args.mediaIndex !== undefined && block.index !== args.mediaIndex) return false;
-            if (mimePrefix && !block.mimeType.toLowerCase().startsWith(mimePrefix)) return false;
-            return true;
-          });
-
           const mediaItems: JsonObject[] = await Promise.all(
             rawMedia.map(async (block) => {
               const url = await buildEntryMediaUrl({
@@ -344,7 +341,6 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
                 entryId: entry.id,
                 index: block.index,
                 mimeType: block.mimeType,
-                filename: block.filename,
                 mediaKey: deps.mediaKey,
               });
               const isImage = block.mimeType.toLowerCase().startsWith("image/");
@@ -352,8 +348,7 @@ export function createReadConversationTool(deps: ReadConversationToolDeps) {
                 index: block.index,
                 mimeType: block.mimeType,
                 url,
-                ...(block.bytes === undefined ? {} : { bytes: block.bytes }),
-                ...(block.filename === undefined ? {} : { filename: block.filename }),
+                bytes: block.bytes,
                 ...(mediaFormat === "base64"
                   ? {
                       ...(isImage ? { type: "image" } : {}),

@@ -6,11 +6,17 @@ import {
   SystemEntry,
   type ConversationView,
   type EntryId,
+  type EntryRecord,
 } from "@earendil-works/pi-durable";
 import { test, assert, expect, vi } from "vitest";
 
 import {
   createViewProjector,
+  extractEntryImage,
+  extractUserInputImage,
+  listEntryMediaBlocks,
+  signEntryImageToken,
+  signInboxImageToken,
   projectEntryRecord,
   importMediaSecretKey,
 } from "@/server/media/core.ts";
@@ -59,6 +65,69 @@ test("initial view, updates and pages strip model-only instructions without chan
   expect(applyImmutable(first, ops)).toEqual(next);
   expect(first.entries[0]).toBe(next.entries[0]);
   await watch.stop();
+});
+
+test("entry, page and inbox indices skip empty images; nested tool metadata never carries raw bytes", async () => {
+  const a = { type: "image", mimeType: "image/png", data: "QUJD" } as const;
+  const b = { ...a, data: "REVG" };
+  const empty = { ...a, data: "" };
+  const tools = {
+    role: "toolResult",
+    toolName: "read",
+    toolCallId: "c",
+    timestamp: 2,
+    isError: false,
+    content: [b],
+    details: { nested: [a, { ...b, child: a }] },
+  } as const;
+  const entry: EntryRecord = {
+    id: 4 as EntryId,
+    conversationId: ROOT_CONVERSATION_ID,
+    kind: "pi.tool-result",
+    model: [
+      { role: "user", timestamp: 1, content: [empty, a] },
+      { ...tools, content: [b] },
+    ],
+  };
+  const view: ConversationView = {
+    conversation: { id: ROOT_CONVERSATION_ID },
+    entries: [entry],
+    docs: {
+      "pi.inbox": { items: [{ id: 6, mode: "steer", content: [empty, a, b] }] },
+      "pi.live": { nested: [a] },
+    },
+  };
+  const project = createViewProjector(1, key);
+  const first = await project({ ...view, entries: [], docs: {} });
+  const next = await project(view);
+  const page = await projectEntryRecord(entry, key);
+  const privateResult = await projectEntryRecord(
+    { ...entry, model: [{ ...tools, toolName: "codemode", content: [a] }] },
+    key,
+  );
+  expect(privateResult.model?.[0]?.content).toEqual([{ ...a, data: "" }]);
+  const ops = diffRevisions(first as unknown as JsonValue, next as unknown as JsonValue);
+  expect(JSON.stringify([next, page, ops])).not.toMatch(/QUJD|REVG/);
+  expect(next.entries[0]).toEqual(page);
+  expect(page).not.toHaveProperty("model.0.content.0.mediaRef");
+  expect(page).toHaveProperty("model.1.content.0.mediaRef", {
+    kind: "entry",
+    entryId: 4,
+    index: 1,
+    token: await signEntryImageToken(key, 4, 1),
+  });
+  expect(next.docs["pi.inbox"]).toHaveProperty(
+    "items.0.content.2.mediaRef.token",
+    await signInboxImageToken(key, 1, 6, 1),
+  );
+  expect(listEntryMediaBlocks(entry)).toMatchObject([
+    { index: 0, data: a.data },
+    { index: 1, data: b.data },
+  ]);
+  expect(extractEntryImage(entry, 1)?.bytes).toEqual(new Uint8Array([68, 69, 70]));
+  expect(extractUserInputImage([empty, a, b], 1)).toEqual(extractEntryImage(entry, 1));
+  expect(extractEntryImage(entry, 2)).toBeNull();
+  expect(entry).toHaveProperty("model.1.details.nested.1.child.data", a.data);
 });
 
 test("projection signs images once and does not expose internal docs or queued model writes", async () => {

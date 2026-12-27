@@ -1,4 +1,3 @@
-import type { JsonValue } from "@earendil-works/chord/json";
 import type {
   ConversationView,
   EntryRecord,
@@ -24,22 +23,19 @@ export const INLINE_SAFE_IMAGE_MIME_TYPES = new Set([
 export interface ExtractedImageBinary {
   readonly mimeType: string;
   readonly bytes: Uint8Array;
-  readonly filename?: string;
 }
 
 export interface EntryMediaBlock {
   readonly index: number;
   readonly mimeType: string;
   readonly data: string;
-  readonly filename?: string;
-  readonly bytes?: number;
+  readonly bytes: number;
 }
 
 interface RawImageBlock {
   readonly type: "image";
   readonly mimeType: string;
   readonly data: string;
-  readonly mediaRef?: MediaImageRef;
 }
 
 const HEX = "0123456789abcdef";
@@ -77,7 +73,6 @@ const MIME_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
   "video/webm": "webm",
 };
 
-const SAFE_EXTENSION_RE = /^[a-z0-9]{1,10}$/;
 const UUID_LOWERCASE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 /** Reserve room for `<16-char hash>-` prefix within the 255-byte NAME_MAX filesystem limit. */
@@ -150,17 +145,8 @@ function utf8ByteLength(value: string): number {
 }
 
 function clampUtf8(value: string, maxBytes: number): string {
-  if (maxBytes <= 0 || value.length === 0) return "";
-  if (utf8ByteLength(value) <= maxBytes) return value;
-  let out = "";
-  let bytes = 0;
-  for (const ch of value) {
-    const chBytes = utf8ByteLength(ch);
-    if (bytes + chBytes > maxBytes) break;
-    out += ch;
-    bytes += chBytes;
-  }
-  return out;
+  const { read } = TEXT_ENCODER.encodeInto(value, new Uint8Array(maxBytes));
+  return value.slice(0, read);
 }
 
 function getLowercaseExtension(filename: string): string {
@@ -281,22 +267,14 @@ export function sanitizeMediaFilename(raw: string | undefined): string | undefin
       cleaned += ch;
     }
   }
-  const normalized = cleaned.replace(/^\.+/, "").trim().slice(0, 160);
+  // Clamp the final stored name in UTF-8 bytes, not UTF-16 code units (which can split a surrogate pair).
+  const normalized = cleaned.replace(/^\.+/, "").trim().toWellFormed();
   return normalized.length > 0 ? normalized : undefined;
 }
 
-export function extensionForMimeType(mimeType: string, filename?: string): string {
-  const normalizedMime = (mimeType.split(";")[0] ?? "").trim().toLowerCase();
-  const known = MIME_TYPE_EXTENSIONS[normalizedMime];
-  if (known !== undefined) return known;
-  if (filename !== undefined) {
-    const dot = filename.lastIndexOf(".");
-    if (dot > 0 && dot < filename.length - 1) {
-      const ext = filename.slice(dot + 1).toLowerCase();
-      if (SAFE_EXTENSION_RE.test(ext)) return ext;
-    }
-  }
-  return "bin";
+export function extensionForMimeType(mimeType: string): string {
+  const normalized = (mimeType.split(";")[0] ?? "").trim().toLowerCase();
+  return MIME_TYPE_EXTENSIONS[normalized] ?? "bin";
 }
 
 export async function buildEntryMediaUrl(options: {
@@ -304,11 +282,10 @@ export async function buildEntryMediaUrl(options: {
   readonly entryId: number;
   readonly index: number;
   readonly mimeType: string;
-  readonly filename?: string;
   readonly mediaKey: CryptoKey;
 }): Promise<string> {
   const token = await signEntryImageToken(options.mediaKey, options.entryId, options.index);
-  const ext = extensionForMimeType(options.mimeType, options.filename);
+  const ext = extensionForMimeType(options.mimeType);
   return `${env.PI_ORIGIN}/media/${encodeURIComponent(options.projectId)}/e/${options.entryId}/${options.index}/${token}.${ext}`;
 }
 
@@ -379,102 +356,72 @@ export function estimateBase64ByteLength(base64: string): number {
   return Math.max(0, Math.floor((len * 3) / 4) - padding);
 }
 
-async function stripContentBlocks(
-  content: unknown,
-  buildRef: (imageIndex: number) => Promise<MediaImageRef | undefined>,
-  counter: { value: number },
-): Promise<{ readonly changed: boolean; readonly value: unknown }> {
-  if (!Array.isArray(content)) {
-    return { changed: false, value: content };
-  }
-
-  let changed = false;
-  let next: unknown[] | null = null;
-
-  for (let i = 0; i < content.length; i++) {
-    const block: unknown = content[i];
-    if (isRawImageBlock(block)) {
-      const imageIndex = counter.value++;
-      const ref = await buildRef(imageIndex);
-      if (block.data.length > 0 || (ref !== undefined && block.mediaRef === undefined)) {
-        if (next === null) {
-          next = content.slice(0, i);
-        }
-        changed = true;
-        next.push({
-          ...block,
-          data: "",
-          ...(ref === undefined ? {} : { mediaRef: ref }),
-        });
-        continue;
-      }
-    }
-    if (next !== null) {
-      next.push(block);
-    }
-  }
-
-  return changed && next !== null
-    ? { changed: true, value: next }
-    : { changed: false, value: content };
+// Only nonempty, top-level content images are addressable. Keep the same ordering for
+// projection, read_conversation and the signed inbox/entry routes.
+function* contentImages(content: unknown): Generator<RawImageBlock> {
+  if (!Array.isArray(content)) return;
+  for (const block of content) if (isRawImageBlock(block) && block.data) yield block;
 }
 
-/**
- * Copy-on-write projection of a committed EntryRecord for WebSocket delivery.
- * Replaces inline base64 image payloads with signed MediaImageRef metadata.
- */
+function* entryImages(entry: EntryRecord): Generator<RawImageBlock> {
+  for (const message of entry.model ?? [])
+    if (message.role === "user" || message.role === "toolResult")
+      yield* contentImages(message.content);
+}
+
+async function projectContent<T>(
+  content: T,
+  buildRef: () => Promise<MediaImageRef | undefined>,
+): Promise<T> {
+  if (!Array.isArray(content) || !content.some(isRawImageBlock)) return content;
+  return (await Promise.all(
+    content.map((block: unknown) => {
+      if (!isRawImageBlock(block)) return block;
+      const image = { type: "image", mimeType: block.mimeType, data: "" };
+      return block.data
+        ? buildRef().then((mediaRef) => (mediaRef ? { ...image, mediaRef } : image))
+        : image;
+    }),
+  )) as T;
+}
+
+/** Copy only changed records. Tool details, arguments and diagnostics can contain
+ * nested image blocks too, but those are not addressable content. */
 export async function projectEntryRecord(
   entry: EntryRecord,
   mediaKey: CryptoKey,
 ): Promise<EntryRecord> {
-  // Context edits and system sections belong to the model, not the chat feed.
-  const { edits: _edits, ...shown } = entry;
-  if (entry.edits !== undefined) entry = shown;
-  const model = entry.model;
-  if (!model?.length) return entry;
-
-  const counter = { value: 0 };
-  let changed = false;
-  let nextModel: unknown[] | null = null;
-
-  for (let i = 0; i < model.length; i++) {
-    const message = model[i]!;
+  if (entry.edits !== undefined) {
+    const { edits: _edits, ...shown } = entry;
+    entry = shown;
+  }
+  let index = 0;
+  const ref = async (publish: boolean): Promise<MediaImageRef | undefined> => {
+    const i = index++;
+    if (!publish) return;
+    return {
+      kind: "entry",
+      entryId: entry.id,
+      index: i,
+      token: await signEntryImageToken(mediaKey, entry.id, i),
+    };
+  };
+  let model: NonNullable<EntryRecord["model"]>[number][] | undefined;
+  for (const [i, message] of (entry.model ?? []).entries()) {
     if (message.role === "system") {
-      nextModel ??= model.slice(0, i);
-      nextModel.push({ role: "system", content: "", timestamp: message.timestamp });
-      changed = true;
-      continue;
-    }
-    if (isRecord(message) && Array.isArray(message.content)) {
-      const stripped = await stripContentBlocks(
-        message.content,
-        async (imageIndex) => ({
-          kind: "entry",
-          entryId: entry.id,
-          index: imageIndex,
-          token: await signEntryImageToken(mediaKey, entry.id, imageIndex),
-        }),
-        counter,
-      );
-      if (stripped.changed) {
-        if (nextModel === null) {
-          nextModel = model.slice(0, i);
-        }
-        changed = true;
-        nextModel.push({ ...message, content: stripped.value });
-        continue;
+      model ??= entry.model!.slice();
+      model[i] = { role: "system", content: "", timestamp: message.timestamp };
+    } else if (message.role === "user" || message.role === "toolResult") {
+      // Codemode image() is model-only. Publishing it requires an explicit share_file.
+      const publish = message.role === "user" || message.toolName !== "codemode";
+      const content = await projectContent(message.content, () => ref(publish));
+      if (content !== message.content) {
+        model ??= entry.model!.slice();
+        model[i] = { ...message, content } as typeof message;
       }
     }
-    if (nextModel !== null) {
-      nextModel.push(message);
-    }
   }
-
-  if (!changed || nextModel === null) return entry;
-  return {
-    ...entry,
-    model: nextModel as NonNullable<EntryRecord["model"]>,
-  };
+  return stripStrayInlineImages(model ? { ...entry, model } : entry);
 }
 
 async function projectInboxItem(
@@ -492,23 +439,18 @@ async function projectInboxItem(
           ? { kind: item.entry.kind, data: item.entry.data ?? null }
           : {},
     };
-  const counter = { value: 0 };
-  const stripped = await stripContentBlocks(
-    item.content,
-    async (imageIndex) => ({
+  let index = 0;
+  const content = await projectContent(item.content, async () => {
+    const i = index++;
+    return {
       kind: "inbox",
       conversationId,
       submissionId: item.id,
-      index: imageIndex,
-      token: await signInboxImageToken(mediaKey, conversationId, item.id, imageIndex),
-    }),
-    counter,
-  );
-  if (!stripped.changed) return item;
-  return {
-    ...item,
-    content: stripped.value as Extract<InboxItem, { mode: "steer" | "followUp" }>["content"],
-  };
+      index: i,
+      token: await signInboxImageToken(mediaKey, conversationId, item.id, i),
+    };
+  });
+  return content === item.content ? item : { ...item, content };
 }
 
 async function projectInboxState(
@@ -516,74 +458,31 @@ async function projectInboxState(
   conversationId: number,
   mediaKey: CryptoKey,
 ): Promise<InboxState> {
-  if (!Array.isArray(inbox.items) || inbox.items.length === 0) return inbox;
-
-  let changed = false;
-  let nextItems: InboxItem[] | null = null;
-  for (let i = 0; i < inbox.items.length; i++) {
-    const item = inbox.items[i];
-    if (item === undefined) continue;
-    const projected = await projectInboxItem(item, conversationId, mediaKey);
-    if (projected !== item) {
-      if (nextItems === null) nextItems = inbox.items.slice(0, i);
-      changed = true;
-    }
-    if (nextItems !== null) nextItems.push(projected);
-  }
-
-  if (!changed || nextItems === null) return inbox;
-  return { ...inbox, items: nextItems };
+  const items = await Promise.all(
+    inbox.items.map((item) => projectInboxItem(item, conversationId, mediaKey)),
+  );
+  return stripStrayInlineImages(
+    items.some((item, i) => item !== inbox.items[i]) ? { ...inbox, items } : inbox,
+  );
 }
 
-function stripStrayInlineImages(value: JsonValue): JsonValue {
-  if (value === null || typeof value !== "object") return value;
-
+function stripStrayInlineImages<T>(value: T): T {
   if (Array.isArray(value)) {
-    let changed = false;
-    let next: JsonValue[] | null = null;
-    for (let i = 0; i < value.length; i++) {
-      const item = value[i];
-      if (item === undefined) continue;
-      const projected = stripStrayInlineImages(item);
-      if (projected !== item) {
-        if (next === null) next = value.slice(0, i);
-        changed = true;
-      }
-      if (next !== null) next.push(projected);
+    let next: unknown[] | undefined;
+    for (const [i, child] of value.entries()) {
+      const projected = stripStrayInlineImages(child);
+      if (child !== projected) (next ??= value.slice())[i] = projected;
     }
-    return changed && next !== null ? next : value;
+    return (next ?? value) as T;
   }
-
-  if (isRawImageBlock(value) && value.data.length > 0) {
-    return { ...value, data: "" } as JsonValue;
-  }
-
-  let changed = false;
-  let nextObj: Record<string, JsonValue> | null = null;
-  const entries = Object.entries(value);
-  for (let i = 0; i < entries.length; i++) {
-    const pair = entries[i];
-    if (pair === undefined) continue;
-    const [key, child] = pair;
-    if (child === undefined) continue;
+  if (!isRecord(value)) return value;
+  let next: Record<string, unknown> | undefined;
+  if (isRawImageBlock(value) && value.data) next = { ...value, data: "" };
+  for (const [key, child] of Object.entries(value)) {
     const projected = stripStrayInlineImages(child);
-    if (projected !== child) {
-      if (nextObj === null) {
-        nextObj = {};
-        for (let j = 0; j < i; j++) {
-          const prev = entries[j];
-          if (prev !== undefined && prev[1] !== undefined) {
-            nextObj[prev[0]] = prev[1];
-          }
-        }
-      }
-      changed = true;
-    }
-    if (nextObj !== null) {
-      nextObj[key] = projected;
-    }
+    if (child !== projected) (next ??= { ...value })[key] = projected;
   }
-  return changed && nextObj !== null ? nextObj : value;
+  return (next ?? value) as T;
 }
 
 /** One mapper per watch. Revisions from Durable share unchanged records and docs.
@@ -619,7 +518,7 @@ export function createViewProjector(conversationId: number, mediaKey: CryptoKey)
           ...(model === undefined ? {} : { model }),
           ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         };
-      } else docs[key] = stripStrayInlineImages(value) as typeof value;
+      } else docs[key] = stripStrayInlineImages(value);
     }
     raw = view;
     previous = { ...view, entries, docs };
@@ -631,77 +530,28 @@ export function createViewProjector(conversationId: number, mediaKey: CryptoKey)
  * Lists all inline image blocks inside an EntryRecord.
  */
 export function listEntryMediaBlocks(entry: EntryRecord): readonly EntryMediaBlock[] {
-  const model = entry.model;
-  if (!Array.isArray(model)) return [];
-
-  const blocks: EntryMediaBlock[] = [];
-  let currentIndex = 0;
-  for (const message of model) {
-    if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (!isRawImageBlock(block)) continue;
-      const idx = currentIndex++;
-      if (block.data.length === 0) continue;
-      blocks.push({
-        index: idx,
-        mimeType: block.mimeType,
-        data: block.data,
-        bytes: estimateBase64ByteLength(block.data),
-      });
-    }
-  }
-  return blocks;
+  return Array.from(entryImages(entry), ({ mimeType, data }, index) => ({
+    index,
+    mimeType,
+    data,
+    bytes: estimateBase64ByteLength(data),
+  }));
 }
 
-/**
- * Extracts raw binary bytes for the Nth inline image block inside an EntryRecord.
- */
-export function extractEntryImage(
-  entry: EntryRecord,
-  targetIndex: number,
-): ExtractedImageBinary | null {
-  if (!Number.isSafeInteger(targetIndex) || targetIndex < 0) return null;
-
-  const model = entry.model;
-  if (!Array.isArray(model)) return null;
-
-  let currentIndex = 0;
-  for (const message of model) {
-    if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (!isRawImageBlock(block)) continue;
-      if (currentIndex === targetIndex) {
-        if (block.data.length === 0) return null;
-        const bytes = decodeBase64ToBytes(block.data);
-        if (bytes === null) return null;
-        return { mimeType: block.mimeType, bytes };
-      }
-      currentIndex++;
-    }
+function extractImage(images: Iterable<RawImageBlock>, index: number): ExtractedImageBinary | null {
+  if (!Number.isSafeInteger(index) || index < 0) return null;
+  for (const { data, mimeType } of images) {
+    if (index-- !== 0) continue;
+    const bytes = decodeBase64ToBytes(data);
+    return bytes ? { mimeType, bytes } : null;
   }
   return null;
 }
 
-/**
- * Extracts raw binary image bytes for the Nth image block inside a queued UserInput content array.
- */
-export function extractUserInputImage(
-  content: unknown,
-  targetIndex: number,
-): ExtractedImageBinary | null {
-  if (!Number.isSafeInteger(targetIndex) || targetIndex < 0) return null;
-  if (!Array.isArray(content)) return null;
+export function extractEntryImage(entry: EntryRecord, index: number) {
+  return extractImage(entryImages(entry), index);
+}
 
-  let currentIndex = 0;
-  for (const block of content) {
-    if (!isRawImageBlock(block)) continue;
-    if (currentIndex === targetIndex) {
-      if (block.data.length === 0) return null;
-      const bytes = decodeBase64ToBytes(block.data);
-      if (bytes === null) return null;
-      return { mimeType: block.mimeType, bytes };
-    }
-    currentIndex++;
-  }
-  return null;
+export function extractUserInputImage(content: unknown, index: number) {
+  return extractImage(contentImages(content), index);
 }
