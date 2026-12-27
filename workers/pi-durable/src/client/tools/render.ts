@@ -1,3 +1,4 @@
+import { renderMessageImages } from "@/client/chat-images.ts";
 import { updateWithBottomFollow } from "@/client/chat-layout.ts";
 import { highlightCodeElement } from "@/client/markdown/highlight.ts";
 import {
@@ -60,6 +61,7 @@ function updateCall(
   details: HTMLDetailsElement,
   call: ToolCallView,
   template: HTMLTemplateElement,
+  projectId: string,
 ) {
   const view = presentTool(call);
   const summary = details.querySelector("summary")!;
@@ -100,7 +102,18 @@ function updateCall(
     );
     const group = body.querySelector<HTMLElement>(":scope > [data-tool-nested]")!;
     group.hidden = nested.length === 0;
-    renderToolCalls(group.querySelector<HTMLElement>("[data-tool-list]")!, nested, template);
+    renderToolCalls(
+      group.querySelector<HTMLElement>("[data-tool-list]")!,
+      nested,
+      template,
+      projectId,
+    );
+    renderMessageImages(
+      body.querySelector<HTMLElement>(":scope > [data-tool-images]")!,
+      call.images,
+      projectId,
+      "工具返回的图片",
+    );
     renderSections(
       body.querySelector(":scope > [data-tool-outputs]")!,
       outputSections(call, view),
@@ -117,6 +130,7 @@ export function renderToolCalls(
   container: HTMLElement,
   calls: readonly ToolCallView[],
   template: HTMLTemplateElement,
+  projectId: string,
 ) {
   container.hidden = calls.length === 0;
   const existing = new Map<string, HTMLDetailsElement>();
@@ -133,7 +147,7 @@ export function renderToolCalls(
     existing.delete(call.callId);
     const current = container.children.item(index);
     if (details !== current) container.insertBefore(details, current);
-    updateCall(details, call, template);
+    updateCall(details, call, template, projectId);
   });
   for (const stale of existing.values()) stale.remove();
 }

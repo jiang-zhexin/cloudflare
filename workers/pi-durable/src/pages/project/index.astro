@@ -505,6 +505,7 @@ export const prerender = true;
                     <div data-tool-list></div>
                   </div>
                   <div data-tool-outputs></div>
+                  <div class="message-images" data-tool-images hidden></div>
                 </div>
               </details>
               <div class="tool-section" data-tool-section>
@@ -3421,7 +3422,7 @@ export const prerender = true;
     cursor: not-allowed;
   }
 
-  /* Images inside user messages */
+  /* Message and tool result thumbnails */
   .message-images {
     display: flex;
     flex-wrap: wrap;

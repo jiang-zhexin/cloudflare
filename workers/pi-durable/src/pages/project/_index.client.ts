@@ -6,6 +6,7 @@ import {
   type ProjectDetail,
   type ProviderCatalogItem,
 } from "@/client/api.ts";
+import { renderMessageImages, resolveMediaImageUrl } from "@/client/chat-images.ts";
 import { isAtBottom, syncLiveDetails } from "@/client/chat-layout.ts";
 import {
   buildProjectSettingsUrl,
@@ -17,10 +18,8 @@ import { formatBannerError, formatRunFailureBanner } from "@/client/error-format
 import { formatBytes } from "@/client/format-bytes.ts";
 import {
   compressPromptImage,
-  createImageDataUrl,
   createPendingImageFromStored,
   loadPendingImageFromUrl,
-  resolveMediaImageUrl,
   type PendingPromptImage,
 } from "@/client/image-compress.ts";
 import { copyCodeFromButton, copyTextFromButton } from "@/client/markdown/index.ts";
@@ -1960,7 +1959,7 @@ class ProjectChat extends HTMLElement {
         this.#renderCompaction(compactionEl, item.compaction);
       }
       if (imagesEl) {
-        this.#renderMessageImages(imagesEl, item.images, "用户上传的图片");
+        renderMessageImages(imagesEl, item.images, this.#projectId, "用户上传的图片");
       }
       bodyEl?.update(item.text, {
         mode: item.scheduleReport
@@ -1972,7 +1971,7 @@ class ProjectChat extends HTMLElement {
       });
       if (toolsEl && item.toolCalls !== row?.item.toolCalls) {
         const template = this.#toolCallTemplate;
-        if (template) renderToolCalls(toolsEl, item.toolCalls ?? [], template);
+        if (template) renderToolCalls(toolsEl, item.toolCalls ?? [], template, this.#projectId);
       }
       if (detailsEl && rawEl) {
         const hasDetail = Boolean(item.errorDetail);
@@ -2354,75 +2353,6 @@ class ProjectChat extends HTMLElement {
         noteEl.textContent = noteText;
       }
     }
-  }
-
-  #resolveChatImageSrc(img: ChatMessageImage): string | null {
-    if (img.mediaRef !== undefined) {
-      return resolveMediaImageUrl(this.#projectId, img.mediaRef, img.mimeType);
-    }
-    if (img.data !== undefined && img.data.length > 0) {
-      return createImageDataUrl(img.mimeType, img.data);
-    }
-    return null;
-  }
-
-  #renderMessageImages(
-    container: HTMLElement,
-    images: readonly ChatMessageImage[] | undefined,
-    altPrefix = "图片",
-  ) {
-    if (!images || images.length === 0) {
-      if (!container.hidden) {
-        container.hidden = true;
-        container.replaceChildren();
-        delete container.dataset.imageSig;
-      }
-      return;
-    }
-
-    const sig =
-      altPrefix +
-      "::" +
-      images
-        .map((img) => {
-          if (img.mediaRef?.kind === "entry") {
-            return `entry:${img.mediaRef.entryId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
-          }
-          if (img.mediaRef?.kind === "inbox") {
-            return `inbox:${img.mediaRef.conversationId}:${img.mediaRef.submissionId}:${img.mediaRef.index}:${img.mediaRef.token}:${img.mimeType}`;
-          }
-          const data = img.data ?? "";
-          return `inline:${img.mimeType}:${data.length}:${data.slice(0, 24)}`;
-        })
-        .join("|");
-    container.hidden = false;
-    if (container.dataset.imageSig === sig) return;
-    container.dataset.imageSig = sig;
-
-    const fragment = document.createDocumentFragment();
-    for (const [index, img] of images.entries()) {
-      const src = this.#resolveChatImageSrc(img);
-      if (src === null) continue;
-      const alt = `${altPrefix} ${index + 1}`;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "msg-image-btn";
-      btn.dataset.action = "preview-image";
-      btn.dataset.imageSrc = src;
-      btn.dataset.imageAlt = alt;
-      btn.setAttribute("aria-label", `查看大图 ${index + 1}`);
-
-      const el = document.createElement("img");
-      el.className = "msg-image-thumb";
-      el.src = src;
-      el.alt = alt;
-      el.loading = "lazy";
-      el.decoding = "async";
-
-      btn.appendChild(el);
-      fragment.appendChild(btn);
-    }
-    container.replaceChildren(fragment);
   }
 
   #openImageLightbox(src: string, alt = "图片预览") {
@@ -3183,11 +3113,7 @@ class ProjectChat extends HTMLElement {
 
   async #prepareComposerImage(source: File | ChatMessageImage, index: number, signal: AbortSignal) {
     if (source instanceof File) return compressPromptImage(source);
-    if (source.data) {
-      return createPendingImageFromStored({ mimeType: source.mimeType, data: source.data }, index);
-    }
-    const url = this.#resolveChatImageSrc(source);
-    if (!url) throw new Error(`无法加载历史图片${index + 1}。`);
+    const url = resolveMediaImageUrl(this.#projectId, source);
     return loadPendingImageFromUrl(url, source.mimeType, index, signal);
   }
 

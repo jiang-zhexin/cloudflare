@@ -114,8 +114,7 @@ export interface SidebarTreeItem {
 
 export interface ChatMessageImage {
   readonly mimeType: PromptImageMimeType;
-  readonly data?: string;
-  readonly mediaRef?: MediaImageRef;
+  readonly mediaRef: MediaImageRef;
 }
 
 export interface UsageTotals {
@@ -278,53 +277,31 @@ export function deriveSidebarTrees(
 
 function isValidMediaImageRef(value: unknown): value is MediaImageRef {
   if (typeof value !== "object" || value === null) return false;
-  const record = value as Record<string, unknown>;
-  if (typeof record.token !== "string" || record.token.length !== 32) return false;
-  if (record.kind === "entry") {
-    return (
-      typeof record.entryId === "number" &&
-      Number.isSafeInteger(record.entryId) &&
-      record.entryId > 0 &&
-      typeof record.index === "number" &&
-      Number.isSafeInteger(record.index) &&
-      record.index >= 0
-    );
-  }
-  if (record.kind === "inbox") {
-    return (
-      typeof record.conversationId === "number" &&
-      Number.isSafeInteger(record.conversationId) &&
-      record.conversationId > 0 &&
-      typeof record.submissionId === "number" &&
-      Number.isSafeInteger(record.submissionId) &&
-      record.submissionId > 0 &&
-      typeof record.index === "number" &&
-      Number.isSafeInteger(record.index) &&
-      record.index >= 0
-    );
-  }
-  return false;
+  const ref = value as Record<string, unknown>;
+  // The server signs with a 16-byte token encoded as lowercase hex.
+  if (typeof ref.token !== "string" || !/^[0-9a-f]{32}$/.test(ref.token)) return false;
+  if (typeof ref.index !== "number" || !Number.isSafeInteger(ref.index) || ref.index < 0)
+    return false;
+  const validId = (id: unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+  return ref.kind === "entry"
+    ? validId(ref.entryId)
+    : ref.kind === "inbox" && validId(ref.conversationId) && validId(ref.submissionId);
 }
 
 const CODEMODE_OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\nOutput:\n$/;
 const CODEMODE_NO_ENV_IMAGE_SAVE_RE =
   /^\[Image \([^)\n]+\) could not be saved: no execution environment\]$/;
 
-function extractImageBlock(block: {
-  readonly type: "image";
+function extractImageBlock({
+  mimeType,
+  mediaRef,
+}: {
   readonly mimeType: string;
-  readonly data: string;
+  readonly mediaRef?: unknown;
 }): ChatMessageImage | null {
-  if (!isSupportedPromptImageMimeType(block.mimeType)) return null;
-  const rawRef = (block as { readonly mediaRef?: unknown }).mediaRef;
-  const mediaRef = isValidMediaImageRef(rawRef) ? rawRef : undefined;
-  const data = typeof block.data === "string" && block.data.length > 0 ? block.data : undefined;
-  if (mediaRef === undefined && data === undefined) return null;
-  return {
-    mimeType: block.mimeType,
-    data,
-    mediaRef,
-  };
+  return isSupportedPromptImageMimeType(mimeType) && isValidMediaImageRef(mediaRef)
+    ? { mimeType, mediaRef }
+    : null;
 }
 
 function extractToolResultContent(
@@ -351,7 +328,7 @@ function extractToolResultContent(
       if (cleaned.length > 0) {
         textParts.push(cleaned);
       }
-    } else {
+    } else if (!isCodemode) {
       const extracted = extractImageBlock(block);
       if (extracted !== null) {
         images.push(extracted);

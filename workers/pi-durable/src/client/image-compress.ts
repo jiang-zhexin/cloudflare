@@ -8,7 +8,6 @@ import piImagesWasmUrl from "@earendil-works/pi-images/pi-images.wasm?url";
 
 import {
   isSupportedPromptImageMimeType,
-  type MediaImageRef,
   type PromptImageInput,
   type PromptImageMimeType,
 } from "@/shared/protocol.ts";
@@ -23,28 +22,8 @@ export interface PendingPromptImage {
   readonly height?: number;
 }
 
-export function createImageDataUrl(mimeType: PromptImageMimeType, data: string): string {
+function createImageDataUrl(mimeType: PromptImageMimeType, data: string): string {
   return `data:${mimeType};base64,${data}`;
-}
-
-const MIME_TYPE_EXTENSION: Readonly<Record<PromptImageMimeType, string>> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/gif": "gif",
-  "image/webp": "webp",
-};
-
-export function resolveMediaImageUrl(
-  projectId: string,
-  ref: MediaImageRef,
-  mimeType: PromptImageMimeType,
-): string {
-  const encodedProjectId = encodeURIComponent(projectId);
-  const ext = MIME_TYPE_EXTENSION[mimeType];
-  if (ref.kind === "entry") {
-    return `/media/${encodedProjectId}/e/${ref.entryId}/${ref.index}/${ref.token}.${ext}`;
-  }
-  return `/media/${encodedProjectId}/i/${ref.conversationId}/${ref.submissionId}/${ref.index}/${ref.token}.${ext}`;
 }
 
 export function createPendingImageFromStored(
