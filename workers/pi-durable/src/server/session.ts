@@ -5,19 +5,16 @@ import { copyJson } from "@earendil-works/chord/json";
 import { OutputBuffer } from "@earendil-works/chord/output";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type MutableModels } from "@earendil-works/pi-ai/models";
-import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import {
   AgentDoc,
   type AgentState,
   configure,
-  type ContextView,
   createRegistry,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
   type Cursor,
-  DEFAULT_COMPACTION_POLICY,
   defineDocFamily,
   type EntryId,
   Harness,
@@ -69,6 +66,7 @@ import {
 import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./agent/chat.ts";
+import { startCompaction } from "./agent/compaction.ts";
 import type { LockedEnvPromptContext } from "./agent/remote-context.ts";
 import type { ConversationEnvContextStore } from "./agent/system-prompt.ts";
 import {
@@ -426,66 +424,6 @@ function sanitizeUploadFilename(raw: string, isWindows: boolean): string | null 
   return formatUploadFilename(stem, ext);
 }
 
-function isCompactionCutCandidate(
-  contributions: ContextView["contributions"],
-  index: number,
-): boolean {
-  const first = contributions[index]?.[0];
-  if (first?.role === "assistant") return true;
-  if (first?.role !== "user") return false;
-
-  let calls = new Set<string>();
-  for (let before = index - 1; before >= 0; before -= 1) {
-    const assistant = contributions[before]?.findLast((message) => message.role === "assistant");
-    if (assistant === undefined || assistant.role !== "assistant") continue;
-    calls = new Set(
-      assistant.content.flatMap((content) => (content.type === "toolCall" ? [content.id] : [])),
-    );
-    break;
-  }
-  if (calls.size === 0) return true;
-
-  for (let after = index; after < contributions.length; after += 1) {
-    const group = contributions[after];
-    if (group === undefined) continue;
-    for (const [position, message] of group.entries()) {
-      if (message.role === "assistant" && (after > index || position > 0)) return true;
-      if (message.role === "toolResult" && calls.has(message.toolCallId)) return false;
-    }
-  }
-  return true;
-}
-
-function hasCompactableRange(view: ContextView, keepRecentTokens: number): boolean {
-  const { contributions } = view;
-  const start = view.head === undefined ? 0 : 1;
-  const candidates: number[] = [];
-  for (let index = start; index < contributions.length; index += 1) {
-    if (isCompactionCutCandidate(contributions, index)) {
-      candidates.push(index);
-    }
-  }
-
-  let kept = 0;
-  let cut: number | undefined;
-  for (let index = contributions.length - 1; index >= start; index -= 1) {
-    const group = contributions[index];
-    if (group !== undefined) {
-      for (const message of group) {
-        kept += estimateMessageTokens(message);
-      }
-    }
-    if (kept < keepRecentTokens) continue;
-    cut = candidates.find((candidate) => candidate >= index) ?? candidates.at(-1);
-    break;
-  }
-  if (cut === undefined) return false;
-  for (let index = start; index < cut; index += 1) {
-    if ((contributions[index]?.length ?? 0) > 0) return true;
-  }
-  return false;
-}
-
 export class Session extends DurableObject<Env> {
   #harness!: Harness;
   #credentials!: D1ProjectCredentialStore;
@@ -514,6 +452,7 @@ export class Session extends DurableObject<Env> {
   readonly #projectQueue = new KeyedSerialQueue<"project">();
   readonly #projectView = new ProjectView();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
+  readonly #compactionAdmissions = new KeyedSerialQueue<ConversationId>();
   readonly #envUploadNameQueue = new KeyedSerialQueue<string>();
   readonly #fileSearches = new Map<string, CachedFileSearch>();
   readonly #activeUserBash = new Map<ConversationId, ActiveUserBash>();
@@ -2194,17 +2133,21 @@ export class Session extends DurableObject<Env> {
       await this.#handleCommand(socket, command);
     } catch (error) {
       reportError("Session command failed", error, { command: command.type });
-      this.#send(socket, {
-        type: "command.result",
-        command: command.type,
-        requestId: command.requestId,
-        ok: false,
-        error: {
-          code: "command_failed",
-          message: error instanceof Error ? error.message : "Command failed",
-        },
-      });
+      this.#sendCommandError(socket, command, error);
     }
+  }
+
+  #sendCommandError(socket: WebSocket, command: ClientCommand, error: unknown) {
+    this.#send(socket, {
+      type: "command.result",
+      command: command.type,
+      requestId: command.requestId,
+      ok: false,
+      error: {
+        code: "command_failed",
+        message: error instanceof Error ? error.message : "Command failed",
+      },
+    });
   }
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
@@ -2523,52 +2466,22 @@ export class Session extends DurableObject<Env> {
         );
         await this.#restoreViews(conversation.id);
 
-        const preflight = await this.#harness.commit(async (tx) => {
-          const live = await tx.doc(LiveDoc, conversation.id);
-          const agent = await tx.doc(AgentDoc, conversation.id);
-          const model =
-            agent.model === undefined
-              ? undefined
-              : { provider: agent.model.provider, modelId: agent.model.modelId };
-          const modelKey = model === undefined ? undefined : `${model.provider}/${model.modelId}`;
-          const keepRecentTokens =
-            (modelKey === undefined
-              ? undefined
-              : agent.compaction?.modelOverrides?.[modelKey]?.keepRecentTokens) ??
-            agent.compaction?.keepRecentTokens ??
-            DEFAULT_COMPACTION_POLICY.keepRecentTokens;
-          return {
-            compacting: (live.compactions?.length ?? 0) > 0,
-            model,
-            keepRecentTokens,
-          };
-        }, BACKGROUND_CONTEXT);
-
-        if (preflight.compacting) {
-          throw new Error("正在压缩上下文，请稍候。");
-        }
-
-        const modelRef = preflight.model;
-        if (
-          modelRef === undefined ||
-          this.#models.getModel(modelRef.provider, modelRef.modelId) === undefined
-        ) {
-          throw new Error("当前对话尚未配置可用模型，无法压缩上下文。");
-        }
-
-        const contextView = await conversation.context(BACKGROUND_CONTEXT);
-        if (!hasCompactableRange(contextView, preflight.keepRecentTokens)) {
-          throw new Error("当前上下文较短，暂无可压缩的历史消息。");
-        }
-
-        await conversation.compact(undefined, BACKGROUND_CONTEXT);
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId: conversation.id,
-        });
+        const { completion } = await this.#compactionAdmissions.run(conversation.id, () =>
+          startCompaction(this.#harness, conversation),
+        );
+        this.ctx.waitUntil(
+          completion.then(
+            () =>
+              this.#send(socket, {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: true,
+                conversationId: conversation.id,
+              }),
+            (error: unknown) => this.#sendCommandError(socket, command, error),
+          ),
+        );
         return;
       }
 

@@ -44,7 +44,6 @@ import {
 import { Disconnected } from "@/client/session-client.ts";
 import { PiSessionClient } from "@/client/session-client.ts";
 import {
-  COMPACTION_KEEP_RECENT_TOKENS,
   createMessageSelector,
   deriveContextUsage,
   deriveConversationUsage,
@@ -53,6 +52,7 @@ import {
   getConversationModel,
   getConversationThinkingLevel,
   getLiveState,
+  isCompacting,
   getUsageState,
   isConversationBusy,
   type ChatMessageImage,
@@ -343,14 +343,12 @@ class ProjectChat extends HTMLElement {
     readonly usageDoc: unknown;
     readonly compacting: boolean;
     readonly compactionFailure: string | undefined;
-    readonly compactPending: boolean;
     readonly canCompactModel: boolean;
     readonly contextWindow: number | undefined;
   } | null = null;
   #cachedContextUsage: ContextUsageInfo | null = null;
   #cachedConversationUsage: ConversationUsageSummary | null = null;
   #cachedCanCompactModel = false;
-  #compactRequestPending = false;
   #wideTreeQuery: MediaQueryList | null = null;
   readonly #coarsePointerQuery = window.matchMedia("(pointer: coarse)");
   #fileMention: AtMentionToken | null = null;
@@ -1614,9 +1612,6 @@ class ProjectChat extends HTMLElement {
       !missingKeyForActiveModel &&
       !activeModelDisabled &&
       state.connection === "connected";
-    if (switched || state.error !== null) {
-      this.#compactRequestPending = false;
-    }
     this.#syncUsageControl(
       state,
       effectiveConversationId,
@@ -4005,17 +4000,9 @@ class ProjectChat extends HTMLElement {
         }
         break;
       }
-      case "compact-context": {
-        const btn = this.#usageCompactBtn;
-        if (btn?.disabled || this.#compactRequestPending) return;
-        const contextUsage = this.#cachedContextUsage;
-        if (contextUsage?.compacting) return;
-        if (this.#session.compactConversation()) {
-          this.#compactRequestPending = true;
-          this.#renderSession();
-        }
+      case "compact-context":
+        if (this.#usageCompactBtn?.disabled === false) void this.#session.compactConversation();
         break;
-      }
       case "remove-pending-image": {
         const imageId = actionEl.dataset.imageId;
         if (imageId) {
@@ -4612,7 +4599,6 @@ class ProjectChat extends HTMLElement {
       this.#cachedContextUsage = null;
       this.#cachedConversationUsage = null;
       this.#cachedCanCompactModel = false;
-      this.#compactRequestPending = false;
       if (this.#usagePopover?.matches(":popover-open")) {
         this.#usagePopover.hidePopover();
       }
@@ -4625,14 +4611,8 @@ class ProjectChat extends HTMLElement {
         : findCatalogModel(this.#providers, activeModel.provider, activeModel.modelId)?.model
             .contextWindow;
     const usageDoc = getUsageState(state.view);
-    const live = getLiveState(state.view);
-    const compacting = (live?.compactions?.length ?? 0) > 0;
-    const compactionFailure = live?.compactionFailure?.error;
-
-    if (compacting || compactionFailure !== undefined) {
-      this.#compactRequestPending = false;
-    }
-    const compactPending = this.#compactRequestPending;
+    const compacting = isCompacting(state);
+    const compactionFailure = getLiveState(state.view)?.compactionFailure?.error;
 
     const unchanged =
       this.#lastUsageKey !== null &&
@@ -4641,7 +4621,6 @@ class ProjectChat extends HTMLElement {
       this.#lastUsageKey.usageDoc === usageDoc &&
       this.#lastUsageKey.compacting === compacting &&
       this.#lastUsageKey.compactionFailure === compactionFailure &&
-      this.#lastUsageKey.compactPending === compactPending &&
       this.#lastUsageKey.canCompactModel === canCompactModel &&
       this.#lastUsageKey.contextWindow === contextWindow;
 
@@ -4655,7 +4634,6 @@ class ProjectChat extends HTMLElement {
       usageDoc,
       compacting,
       compactionFailure,
-      compactPending,
       canCompactModel,
       contextWindow,
     };
@@ -4774,7 +4752,7 @@ class ProjectChat extends HTMLElement {
     }
 
     if (contextNoteEl) {
-      if (contextUsage.compacting || this.#compactRequestPending) {
+      if (contextUsage.compacting) {
         contextNoteEl.textContent = "正在压缩上下文…";
         delete contextNoteEl.dataset.error;
         contextNoteEl.hidden = false;
@@ -4794,18 +4772,13 @@ class ProjectChat extends HTMLElement {
 
     const compactBtn = this.#usageCompactBtn;
     if (compactBtn) {
-      const isCompacting = contextUsage.compacting || this.#compactRequestPending;
-      const enoughTokens = contextUsage.tokens > COMPACTION_KEEP_RECENT_TOKENS;
-      const canCompact = !isCompacting && this.#cachedCanCompactModel && enoughTokens;
-      compactBtn.disabled = !canCompact;
-      compactBtn.textContent = isCompacting ? "压缩中…" : "压缩上下文";
-      compactBtn.title = isCompacting
+      compactBtn.disabled = contextUsage.compacting || !this.#cachedCanCompactModel;
+      compactBtn.textContent = contextUsage.compacting ? "压缩中…" : "压缩上下文";
+      compactBtn.title = contextUsage.compacting
         ? "正在压缩上下文"
-        : !this.#cachedCanCompactModel
-          ? "请先选择可用模型"
-          : !enoughTokens
-            ? "当前上下文不足 20K tokens，暂无需压缩"
-            : "压缩早期上下文";
+        : this.#cachedCanCompactModel
+          ? "压缩早期上下文"
+          : "请先选择可用模型";
     }
 
     const totalsSection = this.#usageTotalsSection;

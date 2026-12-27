@@ -5,7 +5,7 @@ import {
   type EntryId,
   type EntryLoader,
 } from "@earendil-works/pi-durable";
-import { test, expect, vi, assert } from "vitest";
+import { test, expect, vi, assert, onTestFinished } from "vitest";
 
 import { ConversationModel } from "@/client/conversation-model.ts";
 import { DraftStore } from "@/client/draft.ts";
@@ -15,7 +15,7 @@ import {
   createMessageSelector,
   deriveContextUsage,
 } from "@/client/session-state.ts";
-import type { ServerEvent } from "@/shared/protocol.ts";
+import { parseClientCommand, type ServerEvent } from "@/shared/protocol.ts";
 
 function entry(id: number): EntryRecord {
   return {
@@ -150,7 +150,7 @@ test("draft isolation, recovery before newer typing, and retry identity", () => 
   expect(store.get("fork:1:2").text).toBe("");
 });
 
-test("out-of-order results, stale watches and connection loss", async (t) => {
+function connectedClient() {
   class Socket extends EventTarget {
     static OPEN = 1;
     static current: Socket;
@@ -159,13 +159,13 @@ test("out-of-order results, stale watches and connection loss", async (t) => {
       super();
       Socket.current = this;
     }
-    send() {}
+    send = vi.fn<(message: string) => void>();
     close() {}
     receive(event: ServerEvent) {
       this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
     }
   }
-  t.onTestFinished(() => {
+  onTestFinished(() => {
     vi.unstubAllGlobals();
   });
   vi.stubGlobal("WebSocket", Socket);
@@ -176,6 +176,47 @@ test("out-of-order results, stale watches and connection loss", async (t) => {
   const socket = Socket.current;
   socket.dispatchEvent(new Event("open"));
   socket.receive({ type: "conversation.view", conversationId: 1, watchId: 3, view: view([4]) });
+  socket.send.mockClear();
+  return { client, socket };
+}
+
+test("manual compaction settles without a live update and ignores results after navigation", async () => {
+  const { client, socket } = connectedClient();
+  function start() {
+    const done = client.compactConversation();
+    const sent = socket.send.mock.lastCall;
+    assert(sent);
+    const { requestId, type } = parseClientCommand(sent[0]);
+    expect(type).toBe("conversation.compact");
+    const reject = () =>
+      socket.receive({
+        type: "command.result",
+        command: type,
+        requestId,
+        ok: false,
+        error: { code: "command_failed", message: "暂无可压缩的历史消息。" },
+      });
+    return { done, reject };
+  }
+  const first = start();
+  expect(deriveContextUsage(client.state).compacting).toBe(true);
+  await client.compactConversation();
+  expect(socket.send).toHaveBeenCalledTimes(1);
+  first.reject();
+  await first.done;
+  expect(deriveContextUsage(client.state).compacting).toBe(false);
+  expect(client.state.error).toContain("暂无可压缩");
+  const second = start();
+  client.openConversation(2);
+  second.reject();
+  await second.done;
+  expect(client.state.error).toBeNull();
+  expect(client.state.compactPending).toBe(false);
+  client.disconnect();
+});
+
+test("out-of-order results, stale watches and connection loss", async () => {
+  const { client, socket } = connectedClient();
   socket.receive({ type: "conversation.view", conversationId: 1, watchId: 2, view: view([2]) });
   socket.receive({ type: "conversation.ops", conversationId: 1, watchId: 2, ops: [["r", {}]] });
   expect(client.state.view?.entries[0]?.id).toBe(4);

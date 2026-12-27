@@ -52,8 +52,6 @@ import {
 
 import { formatErrorMessage } from "./error-format.ts";
 
-export const COMPACTION_KEEP_RECENT_TOKENS = 20_000;
-
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "closed";
 
 export type ToolCallStatus =
@@ -202,6 +200,7 @@ export interface SessionSnapshotState {
   readonly loadingOlder: boolean;
   readonly tree: ConversationTreeSnapshot | null;
   readonly treeLoading: boolean;
+  readonly compactPending: boolean;
   readonly activeBash: ActiveUserBashState | null;
   readonly error: string | null;
 }
@@ -223,6 +222,7 @@ export function createInitialSessionState(
     loadingOlder: false,
     tree: null,
     treeLoading: false,
+    compactPending: false,
     activeBash: null,
     error: null,
   };
@@ -870,14 +870,17 @@ export function deriveConversationUsage(view: ConversationView | null): Conversa
   };
 }
 
+export function isCompacting(state: SessionSnapshotState) {
+  return state.compactPending || (getLiveState(state.view)?.compactions?.length ?? 0) > 0;
+}
+
 export function deriveContextUsage(
   state: SessionSnapshotState,
   contextWindow?: number,
 ): ContextUsageInfo {
   const view = state.view;
-  const live = getLiveState(view);
-  const compacting = (live?.compactions?.length ?? 0) > 0;
-  const rawFailure = live?.compactionFailure?.error;
+  const compacting = isCompacting(state);
+  const rawFailure = getLiveState(view)?.compactionFailure?.error;
   const compactionFailure =
     typeof rawFailure === "string" && rawFailure.trim().length > 0
       ? formatErrorMessage(rawFailure).summary

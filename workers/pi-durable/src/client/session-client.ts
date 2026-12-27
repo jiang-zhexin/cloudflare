@@ -11,7 +11,11 @@ import {
 } from "@/shared/protocol.ts";
 
 import { ConversationModel, type Gap } from "./conversation-model.ts";
-import { createInitialSessionState, type SessionSnapshotState } from "./session-state.ts";
+import {
+  createInitialSessionState,
+  isCompacting,
+  type SessionSnapshotState,
+} from "./session-state.ts";
 
 const PERMANENT_CLOSE_CODES = new Set([1002, 1008, 1009, 4003, 4004]);
 const MAX_BACKOFF_MS = 10_000;
@@ -179,7 +183,12 @@ export class PiSessionClient extends EventTarget {
   openConversation(conversationId: number) {
     if (this.#closed || this.#state.connection === "closed") return;
     const nav = ++this.#navigation;
-    this.#update({ pendingConversationId: conversationId, error: null, treeLoading: false });
+    this.#update({
+      pendingConversationId: conversationId,
+      error: null,
+      treeLoading: false,
+      compactPending: false,
+    });
     if (this.#socket?.readyState !== WebSocket.OPEN) return;
     void this.#request({ type: "conversation.open", conversationId }).catch((e: Error) => {
       if (nav !== this.#navigation || e instanceof Disconnected) return;
@@ -202,6 +211,7 @@ export class PiSessionClient extends EventTarget {
       loadingOlder: false,
       tree: null,
       treeLoading: false,
+      compactPending: false,
       activeBash: null,
       error: null,
     });
@@ -271,11 +281,21 @@ export class PiSessionClient extends EventTarget {
     const conversationId = this.#active();
     if (conversationId !== null) this.#command({ type: "bash.abort", conversationId });
   }
-  compactConversation() {
+  async compactConversation() {
     const conversationId = this.#active();
-    return (
-      conversationId !== null && this.#command({ type: "conversation.compact", conversationId })
-    );
+    if (conversationId === null || isCompacting(this.#state)) return;
+    const nav = this.#navigation;
+    this.#update({ compactPending: true, error: null });
+    try {
+      await this.#request({ type: "conversation.compact", conversationId });
+      if (nav === this.#navigation) this.#update({ compactPending: false });
+    } catch (e) {
+      if (nav === this.#navigation)
+        this.#update({
+          compactPending: false,
+          error: e instanceof Disconnected ? this.#state.error : (e as Error).message,
+        });
+    }
   }
 
   async requestTree(conversationId: number) {
