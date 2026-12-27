@@ -25,7 +25,6 @@ import {
   type Registry,
   ROOT_CONVERSATION_ID,
   type SubmissionId,
-  UserEntry,
   type Tx,
   type Wake,
 } from "@earendil-works/pi-durable";
@@ -39,7 +38,7 @@ import {
   type BuiltinToolConfig,
   type BuiltinToolId,
 } from "@/shared/builtin-tools.ts";
-import { AppUserEntry, type Author, UserBashEntry } from "@/shared/entries.ts";
+import { type Author, UserBashEntry } from "@/shared/entries.ts";
 import {
   BUILTIN_SANDBOX_DEFAULT_CWD,
   BUILTIN_SANDBOX_ENV_ID,
@@ -133,7 +132,6 @@ const PROJECT_ID_STORAGE_KEY = "app:project-id";
 const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
 const CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX = "app:env-ctx:";
-const CODEMODE_MIGRATED_STORAGE_KEY = "app:codemode-migrated-v1";
 const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
@@ -231,7 +229,6 @@ type SessionConnectionState = {
   readonly userId: string;
   readonly username: string;
   readonly conversationId?: number;
-  readonly v2?: boolean;
   readonly watchId?: number;
 };
 
@@ -424,7 +421,7 @@ function sanitizeUploadFilename(raw: string, isWindows: boolean): string | null 
   return formatUploadFilename(stem, ext);
 }
 
-export class Session extends DurableObject<Env> {
+export class ProjectSession extends DurableObject<Env> {
   #harness!: Harness;
   #credentials!: D1ProjectCredentialStore;
   #modelsStore!: D1ProjectModelsStore;
@@ -549,30 +546,12 @@ export class Session extends DurableObject<Env> {
       }
     }
 
-    if (
-      settings !== undefined &&
-      "systemPrompt" in (settings as Readonly<Record<string, unknown>>)
-    ) {
-      settingsChanged = true;
-    }
-
-    let cleanedDefaultEnvGrantId = settings?.defaultEnvGrantId;
-    if (
-      cleanedDefaultEnvGrantId !== undefined &&
-      (cleanedDefaultEnvGrantId === "none" ||
-        cleanedDefaultEnvGrantId.trim().length === 0 ||
-        isBuiltinSandboxEnvId(cleanedDefaultEnvGrantId))
-    ) {
-      cleanedDefaultEnvGrantId = undefined;
-      settingsChanged = true;
-    }
-
     const normalizedSettings: ProjectAgentSettings = {
       defaultModel: cleanedDefaultModel,
       defaultThinkingLevel: cleanedDefaultThinkingLevel,
       enabledModels: cleanedEnabledModels,
       builtinTools: cleanedBuiltinTools,
-      defaultEnvGrantId: cleanedDefaultEnvGrantId,
+      defaultEnvGrantId: settings?.defaultEnvGrantId,
     };
     if (settingsChanged) {
       await this.ctx.storage.put(SETTINGS_STORAGE_KEY, normalizedSettings);
@@ -642,7 +621,6 @@ export class Session extends DurableObject<Env> {
 
     try {
       this.#harness = harness;
-      await this.#enableCodemodeOnExistingConversations();
       const wake = harness.wake();
       // Defer harness resumption to alarm() so hibernated WebSocket views are restored
       // before resumed work emits updates, while idle wake-ups skip restoring views.
@@ -653,27 +631,6 @@ export class Session extends DurableObject<Env> {
       await sandbox.close().catch(() => undefined);
       throw error;
     }
-  }
-
-  async #enableCodemodeOnExistingConversations(): Promise<void> {
-    const migrated = await this.ctx.storage.get<boolean>(CODEMODE_MIGRATED_STORAGE_KEY);
-    if (migrated) return;
-
-    await this.#harness.commit(async (tx) => {
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        for (const item of page.items) {
-          const agent = await tx.doc(AgentDoc, item.id);
-          if (Array.isArray(agent.tools) && agent.tools.length === 0) {
-            await configure(tx, item.id, { tools: null });
-          }
-        }
-        cursor = page.next;
-      } while (cursor !== undefined);
-    }, BACKGROUND_CONTEXT);
-
-    await this.ctx.storage.put(CODEMODE_MIGRATED_STORAGE_KEY, true);
   }
 
   async #ensureProjectId(projectId: string): Promise<void> {
@@ -942,7 +899,7 @@ export class Session extends DurableObject<Env> {
 
   #resolveEffectiveDefaultEnvGrantId(availableGrantIds?: ReadonlySet<string>): string {
     const stored = this.#settings.defaultEnvGrantId;
-    if (stored === undefined || stored === "none" || isBuiltinSandboxEnvId(stored)) {
+    if (stored === undefined) {
       return BUILTIN_SANDBOX_ENV_ID;
     }
     if (availableGrantIds === undefined || availableGrantIds.has(stored)) {
@@ -1634,7 +1591,6 @@ export class Session extends DurableObject<Env> {
     setConnectionState(server, {
       userId,
       username,
-      v2: new URL(request.url).searchParams.get("v") === "2",
     });
 
     try {
@@ -2256,7 +2212,6 @@ export class Session extends DurableObject<Env> {
           command.conversationId as ConversationId,
           { ...command, requestId },
         );
-        if (!connection.v2) await this.#watchConversation(socket, forkResult.conversationId);
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2319,10 +2274,6 @@ export class Session extends DurableObject<Env> {
           await this.#restoreViews(command.conversationId as ConversationId);
         }
         const result = await this.#submitPromptInternal(author, { ...command, requestId });
-
-        if (!connection.v2 && command.conversationId === undefined) {
-          await this.#watchConversation(socket, result.conversationId);
-        }
 
         this.#send(socket, {
           type: "command.result",
@@ -2447,7 +2398,7 @@ export class Session extends DurableObject<Env> {
               );
         for (const peer of this.#connections()) {
           const state = connectionState(peer);
-          if (state?.v2 && state.conversationId === cid && owners.has(state.userId))
+          if (state?.conversationId === cid && owners.has(state.userId))
             this.#send(peer, { type: "returns.available", conversationId: cid });
         }
         this.#send(socket, {
@@ -2502,10 +2453,6 @@ export class Session extends DurableObject<Env> {
           await this.#restoreViews(command.conversationId as ConversationId);
         }
         const started = await this.#startUserBash(author.name, { ...command, requestId });
-
-        if (!connection.v2 && command.conversationId === undefined) {
-          await this.#watchConversation(socket, started.conversationId);
-        }
 
         this.#send(socket, {
           type: "command.result",
@@ -3000,25 +2947,20 @@ export class Session extends DurableObject<Env> {
         this.#projectView.reset();
         return;
       }
-      const { snapshot, delta } = await this.#projectView.update(
-        change,
-        {
-          conversations: () => this.#sessionSnapshot(),
-          environments: () => this.#listProjectEnvGrantsWithStatus(),
-          defaults: (grants) => ({
-            defaultEnvGrantId: this.#resolveEffectiveDefaultEnvGrantId(
-              new Set(grants.map((g) => g.id)),
-            ),
-            defaultThinkingLevel: this.#settings.defaultThinkingLevel ?? "off",
-          }),
-        },
-        sockets.every((socket) => connectionState(socket)?.v2),
-      );
-      for (const socket of sockets) {
-        if (socket !== joining && delta) {
-          if (delta.ops.length) this.#send(socket, connectionState(socket)?.v2 ? delta : snapshot!);
-        } else if (snapshot) this.#send(socket, snapshot);
-      }
+      const update = await this.#projectView.update(change, {
+        conversations: () => this.#sessionSnapshot(),
+        environments: () => this.#listProjectEnvGrantsWithStatus(),
+        defaults: (grants) => ({
+          defaultEnvGrantId: this.#resolveEffectiveDefaultEnvGrantId(
+            new Set(grants.map((g) => g.id)),
+          ),
+          defaultThinkingLevel: this.#settings.defaultThinkingLevel ?? "off",
+        }),
+      });
+      if (joining) return this.#send(joining, update);
+      if (update.type === "session.ops" && !update.ops.length) return;
+      const message = JSON.stringify(update);
+      for (const socket of sockets) this.#sendMessage(socket, message);
     });
   }
 
@@ -3260,17 +3202,7 @@ export class Session extends DurableObject<Env> {
   }
 
   #send(socket: WebSocket, event: ServerEvent): void {
-    // A pre-v2 page recognizes pi.user and reads attribution from the first text block.
-    const legacy = !connectionState(socket)?.v2;
-    this.#sendMessage(
-      socket,
-      JSON.stringify(
-        event,
-        legacy
-          ? (key, value) => (key === "kind" && value === AppUserEntry.kind ? UserEntry.kind : value)
-          : undefined,
-      ),
-    );
+    this.#sendMessage(socket, JSON.stringify(event));
   }
 
   #sendMessage(socket: WebSocket, message: string): void {

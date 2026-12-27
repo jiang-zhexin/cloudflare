@@ -53,41 +53,83 @@ test("a new window preserves sparse history, fills a gap once, and reveals a dis
   ).toEqual([3, 7, "gap", 23, 39, 40, 503]);
 });
 
-test.each(["pi.compaction", "pi.reset"])(
-  "chat and context usage recognize %s summaries without treating handoffs as prompts",
-  (kind) => {
-    const model = new ConversationModel(vi.fn<EntryLoader>());
-    const raw = view([1]);
-    raw.entries.push({
-      ...entry(2),
-      kind,
-      data: kind === "pi.compaction" ? { reason: "manual" } : undefined,
-      model: [{ role: "user", content: "<summary>  context  </summary>", timestamp: 2 }],
-    });
-    const initial = { ...createInitialSessionState(), activeConversationId: 1 };
-    const state = { ...initial, ...model.receive(raw) };
-    expect(createMessageSelector()(state).history).toMatchObject([
-      { role: "user", speaker: "name", text: "body" },
-      {
-        role: "system",
-        compaction: {
-          summary: "context",
-          sourceLabel: kind === "pi.compaction" ? "手动压缩" : "自动压缩",
-        },
+test.each([
+  ["manual", "手动压缩"],
+  ["overflow", "溢出压缩"],
+])("chat and context usage recognize %s compaction but not resets", (reason, sourceLabel) => {
+  const model = new ConversationModel(vi.fn<EntryLoader>());
+  const raw = view([1]);
+  raw.entries.push({
+    ...entry(2),
+    kind: "pi.compaction",
+    data: { reason },
+    model: [{ role: "user", content: "<summary>  context  </summary>", timestamp: 2 }],
+  });
+  const initial = { ...createInitialSessionState(), activeConversationId: 1 };
+  const state = { ...initial, ...model.receive(raw) };
+  expect(createMessageSelector()(state).history).toMatchObject([
+    { role: "user", speaker: "用户", text: "[name]\nbody" },
+    {
+      role: "system",
+      compaction: {
+        summary: "context",
+        sourceLabel,
       },
-    ]);
-    expect(deriveContextUsage(state).compacted).toBe(true);
+    },
+  ]);
+  expect(deriveContextUsage(state).compacted).toBe(true);
 
-    const handoff: EntryRecord = {
+  const handoff: EntryRecord = {
+    ...entry(3),
+    kind: "pi.reset",
+    model: [{ role: "user", content: "<summary>handoff</summary>", timestamp: 3 }],
+  };
+  const reset = { ...initial, ...model.receive({ ...raw, entries: [...raw.entries, handoff] }) };
+  expect(deriveContextUsage(reset).compacted).toBe(false);
+  expect(createMessageSelector()(reset).history).toHaveLength(2);
+});
+
+test("structured authors, schedule triggers and notifications use their own metadata", () => {
+  const model = new ConversationModel(vi.fn<EntryLoader>());
+  const raw = view([]);
+  const data = { scheduleId: "s", scheduleName: "review", runSeq: 2, at: 3 };
+  raw.entries.push(
+    {
+      ...entry(1),
+      kind: "app.user",
+      data: { author: { id: "a", name: "Alice" } },
+      model: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "[Alice]\n" },
+            { type: "text", text: "[Bob]\nhello" },
+          ],
+          timestamp: 1,
+        },
+      ],
+    },
+    {
+      ...entry(2),
+      kind: "app.schedule-trigger",
+      data,
+      model: [
+        { role: "user", content: "[Scheduled Trigger #2 · review (id: s)]\n\ncheck", timestamp: 2 },
+      ],
+    },
+    {
       ...entry(3),
-      kind: "pi.reset",
-      model: [{ role: "user", content: "Write a <summary> tag", timestamp: 3 }],
-    };
-    const reset = { ...initial, ...model.receive({ ...raw, entries: [...raw.entries, handoff] }) };
-    expect(deriveContextUsage(reset).compacted).toBe(false);
-    expect(createMessageSelector()(reset).history).toHaveLength(2);
-  },
-);
+      kind: "app.schedule-report",
+      data: { ...data, level: "error", message: "failed" },
+    },
+  );
+  const state = { ...createInitialSessionState(), activeConversationId: 1, ...model.receive(raw) };
+  expect(createMessageSelector()(state).history).toMatchObject([
+    { speaker: "Alice", text: "[Bob]\nhello" },
+    { speaker: "review", text: "check", meta: "定时唤醒 · 第 2 次" },
+    { speaker: "review", text: "failed", isError: true, timestamp: 3 },
+  ]);
+});
 
 test("streaming leaves the committed rows and transcript untouched", () => {
   const model = new ConversationModel(vi.fn<EntryLoader>());
@@ -101,7 +143,7 @@ test("streaming leaves the committed rows and transcript untouched", () => {
   const next = model.apply([["s", ["docs", "pi.live"], { generation: { startedAt: 1 } }]]);
   expect(next.items).toBe(state.items);
   expect(select({ ...state, ...next }).history).toBe(first.history);
-  expect(first.history[0]?.speaker).toBe("name");
+  expect(first.history[0]).toMatchObject({ speaker: "用户", text: "[name]\nbody" });
 });
 
 test("tool progress updates the owning assistant row without rebuilding preceding history", () => {
@@ -179,6 +221,28 @@ function connectedClient() {
   socket.send.mockClear();
   return { client, socket };
 }
+
+test("each newly opened view requests private returns without a protocol flag", async () => {
+  const { client, socket } = connectedClient();
+  const receive = vi.fn();
+  client.onReturn = receive;
+  socket.receive({ type: "conversation.view", conversationId: 1, watchId: 4, view: view([4]) });
+  const sent = socket.send.mock.lastCall;
+  assert(sent);
+  const command = parseClientCommand(sent[0]);
+  expect(command).toMatchObject({ type: "conversation.takeReturn", conversationId: 1 });
+  const returned = { text: "restored", images: [] };
+  socket.receive({
+    type: "command.result",
+    requestId: command.requestId,
+    command: command.type,
+    ok: true,
+    returned,
+  });
+  await Promise.resolve();
+  expect(receive).toHaveBeenCalledWith(1, returned);
+  client.disconnect();
+});
 
 test("manual compaction settles without a live update and ignores results after navigation", async () => {
   const { client, socket } = connectedClient();

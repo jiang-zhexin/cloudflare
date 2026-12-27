@@ -33,13 +33,9 @@ export class ProjectView {
     this.#index.clear();
   }
 
-  async update(
-    change: ProjectChange,
-    source: Source,
-    allV2: boolean,
-  ): Promise<{ snapshot?: Snapshot; delta?: Delta }> {
+  async update(change: ProjectChange, source: Source): Promise<Snapshot | Delta> {
     const prev = this.#snapshot;
-    if (typeof change === "object" && (prev || allV2)) {
+    if (typeof change === "object") {
       const { id, patch } = change;
       const index = this.#index.get(id);
       if (prev && index !== undefined) {
@@ -52,10 +48,9 @@ export class ProjectView {
       const ops: Op[] = Object.entries(patch).map(([key, value]) =>
         value === undefined ? ["d", [key]] : ["s", [key], value],
       );
-      return { snapshot: this.#snapshot, delta: { type: "session.ops", conversationId: id, ops } };
+      return { type: "session.ops", conversationId: id, ops };
     }
-    if (prev && change === "connect")
-      return { snapshot: prev, delta: { type: "session.ops", ops: [] } };
+    if (prev && change === "connect") return prev;
     const [conversations, envGrants] = await Promise.all([
       !prev || change === "topology" ? source.conversations().then(wire) : prev.conversations,
       !prev || change === "environments" ? source.environments().then(wire) : prev.envGrants,
@@ -66,14 +61,13 @@ export class ProjectView {
     }
     const snapshot: Snapshot = {
       type: "session.snapshot",
-      protocol: 2,
       conversations,
       envGrants,
       ...source.defaults(envGrants),
     };
     this.#snapshot = snapshot;
-    if (!prev) return { snapshot };
+    if (!prev) return snapshot;
     const ops = diffRevisions(prev as unknown as JsonValue, snapshot as unknown as JsonValue);
-    return { snapshot, delta: { type: "session.ops", ops } };
+    return { type: "session.ops", ops };
   }
 }

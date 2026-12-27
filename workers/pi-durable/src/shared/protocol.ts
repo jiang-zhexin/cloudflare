@@ -450,7 +450,6 @@ export type ServerEvent =
   | { readonly type: "session.ops"; readonly conversationId?: number; readonly ops: readonly Op[] }
   | {
       readonly type: "session.snapshot";
-      readonly protocol?: 2;
       readonly conversations: readonly ConversationSummary[];
       readonly envGrants: readonly ProjectEnvGrantSummary[];
       readonly defaultEnvGrantId: string;

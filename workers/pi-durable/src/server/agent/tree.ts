@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { contentText } from "@earendil-works/pi-ai/utils/text";
 import {
   AssistantEntry,
+  CompactionEntry,
   ResetEntry,
   ToolResultEntry,
   type ConversationRecord,
@@ -9,7 +10,6 @@ import {
 } from "@earendil-works/pi-durable";
 
 import {
-  isCompaction,
   isPromptEntry,
   ScheduleReportEntry,
   scheduleReport,
@@ -322,7 +322,7 @@ export function createConversationTreeBuilder(
 
     if (ScheduleReportEntry.is(entry)) {
       activeTurn = null;
-      const { speaker, text, isError, timestamp } = scheduleReport(entry.data, first);
+      const { speaker, text, isError, timestamp } = scheduleReport(entry.data);
       const preview = `${isError ? "[错误] " : ""}${extractSingleLinePreview(text) || "定时通知"}`;
       nodes.push({
         id: `turn-${entry.id}`,
@@ -362,7 +362,7 @@ export function createConversationTreeBuilder(
       return;
     }
 
-    const compacted = isCompaction(entry);
+    const compacted = CompactionEntry.is(entry);
     if (compacted || ResetEntry.is(entry)) {
       // Compaction changes model context, not the turn that owns the next tool call or reply.
       if (!compacted) activeTurn = null;

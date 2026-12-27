@@ -51,7 +51,6 @@ export class PiSessionClient extends EventTarget {
   #reconnectTimer: number | null = null;
   #reconnectAttempt = 0;
   #watchId: number | undefined;
-  #supportsReturns = false;
   #navigation = 0;
   #treeRequest = 0;
   #model: ConversationModel | undefined;
@@ -408,7 +407,6 @@ export class PiSessionClient extends EventTarget {
         return;
       }
       case "session.snapshot": {
-        this.#supportsReturns = event.protocol === 2;
         const { conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel } = event;
         this.#update({ conversations, envGrants, defaultEnvGrantId, defaultThinkingLevel });
         return;
@@ -447,7 +445,7 @@ export class PiSessionClient extends EventTarget {
           loadingOlder: false,
           error: null,
         });
-        if (this.#supportsReturns) void this.#takeReturns(id);
+        void this.#takeReturns(id);
         return;
       }
       case "conversation.ops":
@@ -490,13 +488,12 @@ export class PiSessionClient extends EventTarget {
   #openSocket() {
     if (this.#closed) return;
     this.#update({ connection: this.#reconnectAttempt === 0 ? "connecting" : "reconnecting" });
-    const socket = new WebSocket(`/api/projects/${encodeURIComponent(this.#projectId)}/ws?v=2`);
+    const socket = new WebSocket(`/api/projects/${encodeURIComponent(this.#projectId)}/ws`);
     this.#socket = socket;
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return;
       this.#reconnectAttempt = 0;
       this.#watchId = undefined;
-      this.#supportsReturns = false;
       const target = this.#state.pendingConversationId ?? this.#state.activeConversationId;
       this.#update({ connection: "connected", error: null });
       if (target !== null) this.openConversation(target);

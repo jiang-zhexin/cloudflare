@@ -27,7 +27,6 @@ import type { CodemodeNestedCall } from "@earendil-works/pi-durable/codemode";
 
 import {
   compactionSummary,
-  isCompaction,
   isPromptEntry,
   ScheduleReportEntry,
   scheduleReport,
@@ -666,8 +665,7 @@ function entryToChatMessage(
   }
 
   if (ScheduleTriggerEntry.is(entry) && firstModelMessage?.role === "user") {
-    const data = entry.data;
-    const { name, label, text } = scheduleTrigger(data, firstModelMessage.content);
+    const { name, label, text } = scheduleTrigger(entry.data, firstModelMessage.content);
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
@@ -677,24 +675,19 @@ function entryToChatMessage(
       speaker: name || "定时任务",
       meta: label,
       text,
-      timestamp:
-        typeof firstModelMessage.timestamp === "number"
-          ? firstModelMessage.timestamp
-          : typeof data?.at === "number"
-            ? data.at
-            : undefined,
+      timestamp: firstModelMessage.timestamp,
     };
   }
 
   if (ScheduleReportEntry.is(entry)) {
-    const runSeq = entry.data?.runSeq;
+    const { runSeq } = entry.data;
     return {
       key: `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId: entry.id,
       sourceConversationId: entry.conversationId,
       role: "system",
-      ...scheduleReport(entry.data, firstModelMessage),
+      ...scheduleReport(entry.data),
       meta: Number.isSafeInteger(runSeq) ? `定时通知 · 第 ${runSeq} 次` : "定时通知",
       scheduleReport: true,
     };
@@ -906,7 +899,7 @@ export function deriveContextUsage(
     const item = state.items[i];
     if (item?.kind !== "entry") continue;
     const entry = item.entry;
-    if (isCompaction(entry)) {
+    if (CompactionEntry.is(entry)) {
       compacted = true;
       break;
     }

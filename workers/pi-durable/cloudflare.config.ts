@@ -25,7 +25,9 @@ export const worker = defineWorker({
     htmlHandling: "drop-trailing-slash",
   },
   exports: {
-    Session: exports.durableObject({ storage: "sqlite" }),
+    // Deleting Session permanently removes all projects' old conversation data and settings.
+    Session: exports.durableObject({ state: "deleted" }),
+    ProjectSession: exports.durableObject({ storage: "sqlite" }),
     EnvRelay: exports.durableObject({ storage: "sqlite" }),
   },
 });
@@ -49,7 +51,7 @@ export default defineConfig(({ mode }) => {
           exportName: "UnkernelSandbox",
           worker: UnkernelSandboxWorker,
         }),
-        SESSIONS: bindings.durableObject({ exportName: "Session" as const, worker }),
+        SESSIONS: bindings.durableObject({ exportName: "ProjectSession" as const, worker }),
         ENV_RELAYS: bindings.durableObject({ exportName: "EnvRelay" as const, worker }),
         AI: bindings.ai({ dev: { remote: true } }),
         ASSETS: bindings.assets(),

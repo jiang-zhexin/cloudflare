@@ -25,29 +25,37 @@ test("rename is ID-relative even after hibernation; environment and topology inv
     environments,
     defaults: () => ({ defaultEnvGrantId: "local", defaultThinkingLevel: "off" as const }),
   };
-  const update = (change: ProjectChange) => model.update(change, source, true);
+  const update = (change: ProjectChange) => model.update(change, source);
   const change = { id: 42, patch: { title: "new title" } };
   const cold = await update(change);
-  expect(cold.delta?.conversationId).toBe(42);
+  expect(cold).toMatchObject({ type: "session.ops", conversationId: 42 });
   expect(conversations).not.toHaveBeenCalled();
   expect(environments).not.toHaveBeenCalled();
-  const { snapshot } = await update("connect");
-  await update("connect");
-  const renamed = await update(change);
-  assert(snapshot && renamed.snapshot && renamed.delta);
-  expect(renamed.snapshot.conversations[0]).toBe(snapshot.conversations[0]);
-  expect(applyImmutable(snapshot.conversations[1], renamed.delta.ops)).toEqual(
-    renamed.snapshot.conversations[1],
-  );
+
+  const connect = async () => {
+    const view = await update("connect");
+    assert(view.type === "session.snapshot");
+    return view;
+  };
+  const initial = await connect();
+  expect(await connect()).toBe(initial);
+  const rename = await update(change);
+  assert(rename.type === "session.ops");
+  const renamed = await connect();
+  expect(renamed.conversations[0]).toBe(initial.conversations[0]);
+  expect(applyImmutable(initial.conversations[1], rename.ops)).toEqual(renamed.conversations[1]);
   expect(conversations).toHaveBeenCalledTimes(1);
   expect(environments).toHaveBeenCalledTimes(1);
+
   environments.mockResolvedValueOnce([{ ...grant, online: false }]);
   const env = await update("environments");
+  assert(env.type === "session.ops");
+  const offline = await connect();
+  expect(applyImmutable(renamed, env.ops)).toEqual(offline);
   expect(conversations).toHaveBeenCalledTimes(1);
-  assert(env.snapshot && env.delta);
-  expect(applyImmutable(renamed.snapshot, env.delta.ops)).toEqual(env.snapshot);
   const topology = await update("topology");
-  assert(topology.snapshot && topology.delta);
-  expect(applyImmutable(env.snapshot, topology.delta.ops)).toEqual(topology.snapshot);
+  assert(topology.type === "session.ops");
+  expect(applyImmutable(offline, topology.ops)).toEqual(await connect());
+  expect(conversations).toHaveBeenCalledTimes(2);
   expect(environments).toHaveBeenCalledTimes(2);
 });

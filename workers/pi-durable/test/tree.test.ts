@@ -15,36 +15,35 @@ const tool = (id: number) =>
   ]);
 const answer = entry(9, "pi.assistant", [fauxAssistantMessage("done")]);
 
-test.each(["pi.compaction", "pi.reset"])(
-  "a %s summary preserves the turn across tool calls",
-  (kind) => {
-    const tree = createConversationTreeBuilder(ROOT_CONVERSATION_ID, new Set([7]));
-    tree.append(prompt);
-    tree.append(tool(2));
-    tree.append(entry(3, "pi.tool-result"));
-    tree.append(
-      entry(4, kind, [{ role: "user", content: "<summary>context</summary>", timestamp: 4 }]),
-    );
-    tree.append(tool(5));
-    tree.append(entry(6, "pi.tool-result"));
-    tree.append(tool(7));
-    tree.append(entry(8, "pi.tool-result"));
-    tree.append(answer);
+test("a compaction preserves the turn across tool calls", () => {
+  const tree = createConversationTreeBuilder(ROOT_CONVERSATION_ID, new Set([7]));
+  tree.append(prompt);
+  tree.append(tool(2));
+  tree.append(entry(3, "pi.tool-result"));
+  tree.append(
+    entry(4, "pi.compaction", [
+      { role: "user", content: "<summary>context</summary>", timestamp: 4 },
+    ]),
+  );
+  tree.append(tool(5));
+  tree.append(entry(6, "pi.tool-result"));
+  tree.append(tool(7));
+  tree.append(entry(8, "pi.tool-result"));
+  tree.append(answer);
 
-    expect(tree.finish().nodes).toMatchObject([
-      {
-        role: "user",
-        entryId: 1,
-        toolCount: 3,
-        replyEntryId: 9,
-        replyPreview: "done",
-        forkAtEntryId: 9,
-        isForkPoint: true,
-      },
-      { role: "system", entryId: 4, preview: "上下文已压缩摘要" },
-    ]);
-  },
-);
+  expect(tree.finish().nodes).toMatchObject([
+    {
+      role: "user",
+      entryId: 1,
+      toolCount: 3,
+      replyEntryId: 9,
+      replyPreview: "done",
+      forkAtEntryId: 9,
+      isForkPoint: true,
+    },
+    { role: "system", entryId: 4, preview: "上下文已压缩摘要" },
+  ]);
+});
 
 test("a fork on a compaction marker belongs only to the marker, not its enclosing turn", () => {
   const tree = createConversationTreeBuilder(ROOT_CONVERSATION_ID, new Set([3]));
@@ -56,14 +55,17 @@ test("a fork on a compaction marker belongs only to the marker, not its enclosin
   expect(nodes[1]?.isForkPoint).toBe(true);
 });
 
-test("a plain reset still ends the turn", () => {
-  const tree = createConversationTreeBuilder(ROOT_CONVERSATION_ID);
-  tree.append(prompt);
-  tree.append(entry(3, "pi.reset"));
-  tree.append(answer);
-  expect(tree.finish().nodes).toMatchObject([
-    { role: "user", forkAtEntryId: 1 },
-    { role: "system", preview: "上下文已重置" },
-    { role: "assistant", preview: "done" },
-  ]);
-});
+test.each(["handoff", "<summary>handoff</summary>"])(
+  "reset always ends the turn: %s",
+  (content) => {
+    const tree = createConversationTreeBuilder(ROOT_CONVERSATION_ID);
+    tree.append(prompt);
+    tree.append(entry(3, "pi.reset", [{ role: "user", content, timestamp: 3 }]));
+    tree.append(answer);
+    expect(tree.finish().nodes).toMatchObject([
+      { role: "user", forkAtEntryId: 1 },
+      { role: "system", preview: "上下文已重置" },
+      { role: "assistant", preview: "done" },
+    ]);
+  },
+);

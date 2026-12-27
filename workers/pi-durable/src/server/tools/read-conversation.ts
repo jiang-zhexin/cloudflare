@@ -1,4 +1,5 @@
 import {
+  CompactionEntry,
   defineTool,
   ResetEntry,
   type Cursor,
@@ -13,7 +14,6 @@ import { withToolPrompt } from "@/server/agent/system-prompt.ts";
 import { buildEntryMediaUrl, listEntryMediaBlocks } from "@/server/media/core.ts";
 import type { BuiltinToolExposure } from "@/shared/builtin-tools.ts";
 import {
-  isCompaction,
   isPromptEntry,
   ScheduleReportEntry,
   UserBashEntry,
@@ -40,7 +40,7 @@ const MAX_TEXT_CHARS_CAP = 100_000;
 type ReadEntryRole = "user" | "assistant" | "tool" | "system";
 
 function classifyEntryRole(entry: EntryRecord): ReadEntryRole | null {
-  if (isCompaction(entry)) return "system";
+  if (CompactionEntry.is(entry)) return "system";
   const role = entry.model?.[0]?.role;
   if (!role) return null;
   if (ResetEntry.is(entry) || ScheduleReportEntry.is(entry) || UserBashEntry.is(entry))

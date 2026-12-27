@@ -131,7 +131,7 @@ export class EnvRelay extends DurableObject<Env> {
     });
   }
 
-  /** Signal the connected host agent to open a reverse channel directly to the requesting Session. */
+  /** Signal the connected host agent to open a reverse channel directly to the requesting ProjectSession. */
   requestChannelOpen(principalId: string, projectId: string, connectionId: string): void {
     if (!principalId.trim() || !projectId.trim() || !connectionId.trim()) {
       throw new Error("Invalid pi-env channel");
@@ -166,7 +166,7 @@ export class EnvRelay extends DurableObject<Env> {
     }
   }
 
-  /** One-time consume-on-read route lookup used by env-gateway to hand off the channel to Session. */
+  /** One-time consume-on-read route lookup used by env-gateway to hand off the channel to ProjectSession. */
   claimChannel(connectionId: string): { readonly projectId: string } | null {
     const pending = this.#takePendingRoute(connectionId);
     return pending === null ? null : { projectId: pending.projectId };
