@@ -180,6 +180,32 @@ test("tool progress updates the owning assistant row without rebuilding precedin
   expect(next.tail[0]?.toolCalls?.[0]?.output).toBe("world");
 });
 
+test("late attachments merge with the current contents of the originating draft, not its sibling fork", () => {
+  const drafts = new DraftStore("user", "project");
+  const fork = "fork:1:5";
+  const image = {
+    id: "i",
+    mimeType: "image/png",
+    name: "i.png",
+    data: "YQ==",
+    previewUrl: "blob:test",
+  } as const;
+  drafts.set("1", { text: "parent", images: [] });
+  drafts.set(fork, { text: "editing", images: [] });
+  drafts.begin("1", "send");
+  drafts.set("1", { text: "later", images: [] });
+  drafts.finish("1", "rejected");
+  drafts.appendMention("1", '@"result 2.txt" ');
+  drafts.prepend("1", { text: "returned", images: [image] });
+  drafts.appendImage("1", { ...image, id: "new" });
+  drafts.appendImage(fork, { ...image, id: "edit" });
+  expect(drafts.get("1")).toMatchObject({
+    text: 'returned\nparent\nlater @"result 2.txt" ',
+    images: [{ id: "i" }, { id: "new" }],
+  });
+  expect(drafts.get(fork)).toMatchObject({ text: "editing", images: [{ id: "edit" }] });
+});
+
 test("draft isolation, recovery before newer typing, and retry identity", () => {
   const store = new DraftStore("a", "b");
   const image = {

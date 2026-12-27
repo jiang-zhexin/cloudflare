@@ -20,7 +20,6 @@ import {
   compressPromptImage,
   createPendingImageFromStored,
   loadPendingImageFromUrl,
-  type PendingPromptImage,
 } from "@/client/image-compress.ts";
 import { copyCodeFromButton, copyTextFromButton } from "@/client/markdown/index.ts";
 import { ChatMarkdown } from "@/client/markdown/renderer.ts";
@@ -102,7 +101,7 @@ interface ParsedBashInput {
 interface ActiveEnvUpload {
   readonly id: string;
   readonly filename: string;
-  readonly targetConversationId: number | null;
+  readonly scope: string;
   readonly controller: AbortController;
   total: number;
   loaded: number;
@@ -308,11 +307,12 @@ class ProjectChat extends HTMLElement {
   #lastVisitedBranchByRoot = new Map<number, number>();
   #pendingForkEdit: { readonly conversationId: number; readonly beforeEntryId: number } | null =
     null;
-  #pendingImages: PendingPromptImage[] = [];
+  get #pendingImages() {
+    return this.#drafts?.get(this.#scope).images ?? [];
+  }
   #drafts!: DraftStore;
   #scope = "";
-  #imageLoadController = new AbortController();
-  #imageQueue: Promise<void> | null = null;
+  readonly #imageQueues = new Map<string, Promise<void>>();
   readonly #activeUploads = new Map<string, ActiveEnvUpload>();
   #uploadSeq = 0;
   #attachMenuPointerDown = false;
@@ -1007,7 +1007,8 @@ class ProjectChat extends HTMLElement {
     const page = this.closest<HTMLElement>(".chat-page");
     page?.style.removeProperty("--vv-height");
     page?.style.removeProperty("--vv-offset-top");
-    this.#clearPendingImages();
+    this.#imageQueues.clear();
+    this.#scope = "";
   }
 
   #syncVisualViewport() {
@@ -1135,8 +1136,8 @@ class ProjectChat extends HTMLElement {
   #saveDraft() {
     if (this.#scope)
       this.#drafts.set(this.#scope, {
+        ...this.#drafts.get(this.#scope),
         text: this.#chatInput?.value ?? "",
-        images: this.#pendingImages,
       });
   }
 
@@ -1157,10 +1158,8 @@ class ProjectChat extends HTMLElement {
   }
 
   #restoreDraft() {
-    this.#clearPendingImages();
     const draft = this.#drafts.get(this.#scope);
     if (this.#chatInput) this.#chatInput.value = draft.text;
-    this.#pendingImages = draft.images;
     this.#renderComposerAttachments();
     this.#closeFileAutocomplete();
     this.#syncBashMode();
@@ -1631,8 +1630,9 @@ class ProjectChat extends HTMLElement {
       lastItem?.role === "assistant" &&
       Boolean(lastItem.isError);
 
-    const runtimeError = this.#localRuntimeError
-      ? formatBannerError(this.#localRuntimeError)
+    const localError = this.#localRuntimeError ?? this.#drafts.get(this.#scope).attachmentError;
+    const runtimeError = localError
+      ? formatBannerError(localError)
       : state.error
         ? formatBannerError(state.error)
         : failure &&
@@ -2383,17 +2383,10 @@ class ProjectChat extends HTMLElement {
     }
   }
 
-  #clearPendingImages() {
-    this.#imageLoadController.abort();
-    this.#imageLoadController = new AbortController();
-    this.#imageQueue = null;
-    this.#pendingImages = [];
-    this.#renderComposerAttachments();
-  }
-
   #removePendingImage(imageId: string) {
-    this.#pendingImages = this.#pendingImages.filter((item) => item.id !== imageId);
-    this.#saveDraft();
+    const draft = this.#drafts.get(this.#scope);
+    draft.images = draft.images.filter((item) => item.id !== imageId);
+    delete draft.attachmentError;
     this.#localRuntimeError = null;
     this.#renderComposerAttachments();
     this.#renderSession();
@@ -2509,11 +2502,10 @@ class ProjectChat extends HTMLElement {
       : `${action}（Enter发送，Shift+Enter换行）`;
   }
 
-  #imageCountError(count: number): string | null {
+  #imageCountError(count: number, model = this.#activeCatalogModel): string | null {
     if (!count) return null;
-    if (!this.#activeCatalogModel?.supportsImages)
-      return "当前模型不支持图片，请切换模型或移除图片。";
-    const limit = this.#activeCatalogModel.maxPromptImages;
+    if (!model?.supportsImages) return "当前模型不支持图片，请切换模型或移除图片。";
+    const limit = model.maxPromptImages;
     return limit !== undefined && count > limit
       ? `当前模型最多支持${limit}张图片，请减少图片数量或切换模型。`
       : null;
@@ -2524,7 +2516,14 @@ class ProjectChat extends HTMLElement {
     const imageError = this.#imageCountError(this.#pendingImages.length);
     const bashMode = this.#getActiveBashMode();
     const bashRunning = this.#session?.state.activeBash !== null;
-    const uploadingFiles = this.#activeUploads.size > 0;
+    let uploadingFiles = false;
+    for (const upload of this.#activeUploads.values()) {
+      const visible = upload.scope === this.#scope;
+      if (upload.rowEl) upload.rowEl.hidden = !visible;
+      uploadingFiles ||= visible;
+    }
+    if (this.#composerUploads) this.#composerUploads.hidden = !uploadingFiles;
+    const loadingImages = this.#imageQueues.has(this.#scope);
 
     if (this.#attachMenuBtn) {
       this.#attachMenuBtn.disabled = isLoadingConversation;
@@ -2544,7 +2543,7 @@ class ProjectChat extends HTMLElement {
     }
 
     if (this.#composerImageNotice) {
-      if (this.#imageQueue !== null) {
+      if (loadingImages) {
         this.#composerImageNotice.textContent = "正在处理图片…";
         this.#composerImageNotice.dataset.tone = "info";
         this.#composerImageNotice.hidden = false;
@@ -2566,7 +2565,7 @@ class ProjectChat extends HTMLElement {
     const disabled =
       this.#drafts?.busy(this.#scope) ||
       isLoadingConversation ||
-      this.#imageQueue !== null ||
+      loadingImages ||
       uploadingFiles ||
       imageError !== null ||
       this.#activeEnvRevoked ||
@@ -2964,38 +2963,14 @@ class ProjectChat extends HTMLElement {
     progress.value = pct;
   }
 
-  #unmountUploadRow(upload: ActiveEnvUpload) {
-    upload.rowEl?.remove();
-    this.#activeUploads.delete(upload.id);
-    const container = this.#composerUploads;
-    if (container && this.#activeUploads.size === 0) {
-      container.hidden = true;
-    }
-    this.#syncComposerImageState();
-  }
-
-  #appendUploadedFileMention(filename: string) {
-    const input = this.#chatInput;
+  #appendUploadedFileMention(scope: string, filename: string) {
+    const input = scope === this.#scope ? this.#chatInput : null;
+    if (input) this.#saveDraft();
+    const addition = this.#drafts.appendMention(scope, formatAtMentionInsert(filename, false));
     if (!input) return;
-    const mention = formatAtMentionInsert(filename, false);
-    const current = input.value;
-    const needsLeadingSpace = current.length > 0 && !/\s$/.test(current);
-    const addition = `${needsLeadingSpace ? " " : ""}${mention}`;
-    const prevStart = input.selectionStart;
-    const prevEnd = input.selectionEnd;
-    const wasAtEnd =
-      document.activeElement !== input ||
-      ((prevStart ?? current.length) === current.length &&
-        (prevEnd ?? current.length) === current.length);
-
-    input.value = `${current}${addition}`;
-    this.#saveDraft();
-    if (wasAtEnd) {
-      const end = input.value.length;
-      input.setSelectionRange(end, end);
-    } else if (prevStart !== null && prevEnd !== null) {
-      input.setSelectionRange(prevStart, prevEnd);
-    }
+    const end = input.value.length;
+    const atEnd = document.activeElement !== input || input.selectionStart === end;
+    input.setRangeText(addition, end, end, atEnd ? "end" : "preserve");
     this.#syncBashMode();
   }
 
@@ -3014,41 +2989,28 @@ class ProjectChat extends HTMLElement {
     const draftGrantId = targetConversationId === null ? envTarget.grantId : undefined;
     const draftCwd = targetConversationId === null ? envTarget.cwd : undefined;
 
-    const validFiles: File[] = [];
-    let firstError: string | null = null;
-    for (const file of files) {
-      if (file.size > MAX_ENV_UPLOAD_BYTES) {
-        firstError ??= `文件「${file.name}」超过 100 MiB 上限，无法上传。`;
-        continue;
-      }
-      validFiles.push(file);
-    }
-
-    if (firstError !== null) {
-      this.#localRuntimeError = firstError;
-      this.#renderSession();
-    }
-    if (validFiles.length === 0) return;
-
-    const entries: ActiveEnvUpload[] = validFiles.map((file) => {
-      const upload: ActiveEnvUpload = {
-        id: `upload-${++this.#uploadSeq}`,
-        filename: file.name,
-        total: file.size,
-        targetConversationId,
-        controller: new AbortController(),
-        loaded: 0,
-        phase: "uploading",
-      };
-      this.#activeUploads.set(upload.id, upload);
-      this.#mountUploadRow(upload);
-      return upload;
-    });
-    this.#syncComposerImageState();
-
-    const results = await Promise.allSettled(
-      entries.map(async (upload, idx) => {
-        const file = validFiles[idx]!;
+    const session = this.#session;
+    const scope = this.#scope;
+    const drafts = this.#drafts;
+    delete drafts.get(scope).attachmentError;
+    await Promise.all(
+      files.map(async (file) => {
+        if (file.size > MAX_ENV_UPLOAD_BYTES) {
+          drafts.get(scope).attachmentError ??= `文件「${file.name}」超过 100 MiB 上限，无法上传。`;
+          return;
+        }
+        const upload: ActiveEnvUpload = {
+          id: `upload-${++this.#uploadSeq}`,
+          filename: file.name,
+          total: file.size,
+          scope,
+          controller: new AbortController(),
+          loaded: 0,
+          phase: "uploading",
+        };
+        this.#activeUploads.set(upload.id, upload);
+        this.#mountUploadRow(upload);
+        this.#syncComposerImageState();
         try {
           const uploaded = await apiClient.uploadProjectEnvFile(projectId, {
             file,
@@ -3064,51 +3026,30 @@ class ProjectChat extends HTMLElement {
               this.#updateUploadRow(upload);
             },
           });
-          if (!this.isConnected) return null;
-          const activeId =
-            this.#session?.state.pendingConversationId ??
-            this.#session?.state.activeConversationId ??
-            null;
-          if (activeId === upload.targetConversationId) {
-            this.#appendUploadedFileMention(uploaded.filename);
+          if (session !== this.#session || upload.controller.signal.aborted) return;
+          const target = this.#getConversationEnvStatus(session.state, targetConversationId);
+          if (
+            target.revoked ||
+            target.grantId !== envTarget.grantId ||
+            target.cwd !== envTarget.cwd
+          ) {
+            drafts.get(scope).attachmentError ??=
+              `文件已上传至原环境的「${uploaded.path}」，当前环境或目录已改变，未插入引用。`;
+            return;
           }
-          return uploaded;
+          this.#appendUploadedFileMention(scope, uploaded.filename);
+        } catch (error) {
+          if (upload.controller.signal.aborted || error instanceof UnauthorizedError) return;
+          const message = error instanceof Error ? error.message : "上传失败，请重试。";
+          drafts.get(scope).attachmentError ??= `上传「${file.name}」失败：${message}`;
         } finally {
-          this.#unmountUploadRow(upload);
+          upload.rowEl?.remove();
+          this.#activeUploads.delete(upload.id);
+          if (session === this.#session && scope === this.#scope) this.#syncComposerImageState();
         }
       }),
     );
-
-    if (!this.isConnected) return;
-
-    let uploadError: string | null = firstError;
-    let uploadedCount = 0;
-
-    for (let i = 0; i < results.length; i += 1) {
-      const outcome = results[i]!;
-      if (outcome.status === "fulfilled") {
-        if (outcome.value !== null) {
-          uploadedCount += 1;
-        }
-      } else {
-        const reason = outcome.reason;
-        if (reason instanceof UnauthorizedError) return;
-        if (reason instanceof DOMException && reason.name === "AbortError") continue;
-        const message =
-          reason instanceof ApiError || reason instanceof Error
-            ? reason.message
-            : "上传文件失败，请重试。";
-        uploadError ??= `上传「${entries[i]!.filename}」失败：${message}`;
-      }
-    }
-
-    if (uploadError !== null) {
-      this.#localRuntimeError = uploadError;
-      this.#renderSession();
-    } else if (uploadedCount > 0 && this.#localRuntimeError !== null) {
-      this.#localRuntimeError = null;
-      this.#renderSession();
-    }
+    if (session === this.#session && scope === this.#scope) this.#renderSession();
   }
 
   async #prepareComposerImage(source: File | ChatMessageImage, index: number, signal: AbortSignal) {
@@ -3119,53 +3060,46 @@ class ProjectChat extends HTMLElement {
 
   #queueImages(sources: readonly File[] | readonly ChatMessageImage[]) {
     if (sources.length === 0) return;
-    const { signal } = this.#imageLoadController;
-    // Serialize picker, paste, drop and fork loads so batches share one size budget.
-    if (!this.#imageQueue) this.#localRuntimeError = null;
-    const task = (this.#imageQueue ?? Promise.resolve())
+    const signal = this.#controller?.signal;
+    if (!signal || signal.aborted || !this.#scope) return;
+    const scope = this.#scope;
+    const drafts = this.#drafts;
+    const model = this.#activeCatalogModel;
+    // Serialize batches within one draft, never across conversations or fork edits.
+    const previous = this.#imageQueues.get(scope);
+    if (!previous) delete drafts.get(scope).attachmentError;
+    const task = (previous ?? Promise.resolve())
       .then(async () => {
         if (signal.aborted) return;
-        // Restore edited messages even if the new model requires removing some images before sending.
+        // Fork edits restore all original images even if the current model cannot send them.
         if (sources[0] instanceof File) {
-          const error = this.#imageCountError(this.#pendingImages.length + sources.length);
+          const draft = drafts.get(scope);
+          const error = this.#imageCountError(draft.images.length + sources.length, model);
           if (error) {
-            this.#localRuntimeError ??= error;
+            draft.attachmentError ??= error;
             return;
           }
         }
-        let pending = this.#pendingImages;
-        let total = pending.reduce((sum, item) => sum + item.data.length, 0);
         for (const [index, source] of sources.entries()) {
           if (signal.aborted) return;
           try {
             const image = await this.#prepareComposerImage(source, index, signal);
-            if (signal.aborted) return;
-            // Removing a thumbnail replaces the list while compression is in progress.
-            if (pending !== this.#pendingImages) {
-              pending = this.#pendingImages;
-              total = pending.reduce((sum, item) => sum + item.data.length, 0);
-            }
-            if (total + image.data.length > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
-              this.#localRuntimeError ??= "部分图片未添加：图片总大小超限，请减少图片数量。";
-              continue;
-            }
-            total += image.data.length;
-            pending.push(image);
+            if (!signal.aborted) drafts.appendImage(scope, image);
           } catch (error) {
             if (signal.aborted) return;
-            this.#localRuntimeError ??=
+            drafts.get(scope).attachmentError ??=
               error instanceof Error ? error.message : "图片处理失败，请尝试其他图片。";
           }
         }
       })
       .finally(() => {
-        if (this.#imageQueue !== task) return;
-        this.#imageQueue = null;
-        this.#saveDraft();
+        if (this.#imageQueues.get(scope) !== task) return;
+        this.#imageQueues.delete(scope);
+        if (signal.aborted || scope !== this.#scope) return;
         this.#renderComposerAttachments();
         this.#renderSession();
       });
-    this.#imageQueue = task;
+    this.#imageQueues.set(scope, task);
     this.#syncComposerImageState();
   }
 
@@ -3339,7 +3273,8 @@ class ProjectChat extends HTMLElement {
     event.preventDefault();
     const input = this.#chatInput;
     if (!input || !this.#session) return;
-    if (this.#imageQueue !== null || this.#activeUploads.size > 0) return;
+    if (this.#imageQueues.has(this.#scope)) return;
+    for (const upload of this.#activeUploads.values()) if (upload.scope === this.#scope) return;
 
     const content = input.value.trim();
     const images = this.#pendingImages;
@@ -3814,12 +3749,17 @@ class ProjectChat extends HTMLElement {
         if (!message?.canEditBranch || message.entryId === undefined || convId === null) return;
         const entryId = message.entryId;
         this.#setPendingForkEdit({ conversationId: convId, beforeEntryId: entryId });
-        if (this.#chatInput?.value || this.#pendingImages.length) break;
-        this.#clearPendingImages();
-        this.#queueImages(message.images ?? []);
+        if (
+          this.#chatInput?.value ||
+          this.#pendingImages.length ||
+          this.#imageQueues.has(this.#scope)
+        )
+          break;
         const input = this.#chatInput;
         if (input) {
           input.value = message.text;
+          this.#saveDraft();
+          this.#queueImages(message.images ?? []);
           input.focus();
           input.setSelectionRange(input.value.length, input.value.length);
         }

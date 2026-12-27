@@ -3155,7 +3155,8 @@ export const prerender = true;
     gap: 0.4rem;
     padding-block-end: 0.15rem;
   }
-  .composer-uploads[hidden] {
+  .composer-uploads[hidden],
+  .composer-uploads :global(.upload-item[hidden]) {
     display: none;
   }
   .composer-uploads :global(.upload-item) {

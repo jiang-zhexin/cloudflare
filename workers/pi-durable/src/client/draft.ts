@@ -1,6 +1,8 @@
+import { MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS } from "@/shared/protocol.ts";
+
 import type { PendingPromptImage } from "./image-compress.ts";
 
-type Draft = { text: string; images: PendingPromptImage[] };
+type Draft = { text: string; images: PendingPromptImage[]; attachmentError?: string };
 type Pending = Draft & { id: string; command: string };
 export class DraftStore {
   readonly #drafts = new Map<string, Draft>();
@@ -19,7 +21,9 @@ export class DraftStore {
     } catch {
       /* Storage is optional. */
     }
-    return { text, images: [] };
+    const initial = { text, images: [] };
+    this.#drafts.set(scope, initial);
+    return initial;
   }
   set(scope: string, draft: Draft) {
     this.#drafts.set(scope, draft);
@@ -32,9 +36,26 @@ export class DraftStore {
       /* Retain the in-memory draft if storage is unavailable. */
     }
   }
+  // A return, rejected send, or another attachment can replace the draft while I/O is pending.
+  appendImage(scope: string, image: PendingPromptImage) {
+    const draft = this.get(scope);
+    const total = draft.images.reduce((sum, item) => sum + item.data.length, image.data.length);
+    if (total > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
+      draft.attachmentError ??= "部分图片未添加：图片总大小超限，请减少图片数量。";
+      return;
+    }
+    draft.images.push(image);
+  }
+  appendMention(scope: string, mention: string) {
+    const draft = this.get(scope);
+    const addition = draft.text && !/\s$/.test(draft.text) ? " " + mention : mention;
+    this.set(scope, { ...draft, text: draft.text + addition });
+    return addition;
+  }
   prepend(scope: string, content: Draft) {
     const draft = this.get(scope);
     this.set(scope, {
+      ...draft,
       text: [content.text, draft.text].filter(Boolean).join("\n"),
       images: [...content.images, ...draft.images],
     });
