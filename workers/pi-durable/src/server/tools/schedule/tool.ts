@@ -3,7 +3,6 @@ import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
   defineTool,
-  type ConversationId,
   type JsonObject,
   type ToolExecutionApi,
   type ToolExecutionResult,
@@ -22,7 +21,6 @@ import {
   MIN_SCHEDULE_INTERVAL_MS,
   normalizeStoreObject,
   parseTimestamp,
-  resolveDelivery,
   runWatchdogScript,
   SCHEDULE_TOOL_NAME,
   ScheduleControlSignal,
@@ -145,7 +143,7 @@ function formatScheduleSummary(record: ScheduleRecord): JsonObject {
       name: record.name,
       status: record.status,
       mode: record.mode,
-      delivery: resolveDelivery(record.delivery),
+      delivery: record.delivery,
       prompt: record.prompt,
       intervalMs: record.intervalMs,
       pauseOnTrigger: record.pauseOnTrigger,
@@ -205,28 +203,18 @@ async function runToolVerifyScript(
   });
 }
 
-async function ensureRunnerTask(
+export async function ensureRunnerTask(
   tx: Tx,
   runnerTask: ScheduleRunnerTaskType,
   record: ScheduleRecord,
-  signalAction: "refresh" | "run_now" | "stop",
-  now: number,
-  ownerConversationId?: ConversationId,
+  deleting = false,
 ): Promise<void> {
+  delete record.running;
   if (record.taskId !== undefined && record.wakeKey !== undefined) {
-    const delivered = await tx.signal(record.taskId, ScheduleControlSignal, record.wakeKey, {
-      action: signalAction,
-      at: now,
-    });
-    if (delivered === "delivered" || delivered === "duplicate") {
-      return;
-    }
+    const delivered = await tx.signal(record.taskId, ScheduleControlSignal, record.wakeKey, {});
+    if (delivered === "delivered" || delivered === "duplicate") return;
   }
-  if (signalAction === "stop") {
-    delete record.taskId;
-    delete record.wakeKey;
-    return;
-  }
+  if (deleting) return;
   const existingTask = record.taskId === undefined ? undefined : await tx.task(record.taskId);
   if (existingTask !== undefined && existingTask.state.status !== "terminal") {
     return;
@@ -236,7 +224,6 @@ async function ensureRunnerTask(
     { scheduleId: record.id },
     {
       ownership: { kind: "conversation" },
-      conversationId: ownerConversationId,
       background: true,
     },
   );
@@ -319,7 +306,7 @@ export function createScheduleTool(options: {
                   id: existing?.id ?? "test",
                   name: args.name?.trim() || existing?.name || "test",
                   mode: existing?.mode ?? args.mode ?? "interval",
-                  delivery: args.delivery ?? resolveDelivery(existing?.delivery),
+                  delivery: args.delivery ?? existing?.delivery ?? "wake",
                   intervalMs: existing?.intervalMs ?? args.intervalMs,
                   checkCount: existing?.checkCount ?? 0,
                   triggerCount: existing?.triggerCount ?? 0,
@@ -485,13 +472,14 @@ export function createScheduleTool(options: {
                   nextRunAt,
                   ...(parsedExpiresAt === undefined ? {} : { expiresAt: parsedExpiresAt }),
                   ...(args.maxTriggers === undefined ? {} : { maxTriggers: args.maxTriggers }),
+                  lastRunSeq: 0,
                   checkCount: 0,
                   triggerCount: 0,
                   consecutiveErrors: 0,
                   recentLogs: [],
                 };
                 doc.schedules[scheduleId] = record;
-                await ensureRunnerTask(tx, options.runnerTask, record, "refresh", now);
+                await ensureRunnerTask(tx, options.runnerTask, record);
                 return formatScheduleSummary(record);
               }, context);
 
@@ -521,8 +509,7 @@ export function createScheduleTool(options: {
               }
 
               const nextMode: ScheduleMode = args.mode ?? existing.mode;
-              const nextDelivery: ScheduleDelivery =
-                args.delivery ?? resolveDelivery(existing.delivery);
+              const nextDelivery: ScheduleDelivery = args.delivery ?? existing.delivery;
 
               let nextPrompt = existing.prompt;
               if (args.prompt !== undefined) {
@@ -686,7 +673,7 @@ export function createScheduleTool(options: {
                 rec.updatedAt = now;
 
                 if (rec.status === "active") {
-                  await ensureRunnerTask(tx, options.runnerTask, rec, "refresh", now);
+                  await ensureRunnerTask(tx, options.runnerTask, rec);
                 }
                 return formatScheduleSummary(rec);
               }, context);
@@ -718,7 +705,7 @@ export function createScheduleTool(options: {
                 rec.status = "paused";
                 rec.updatedAt = now;
                 delete rec.nextRunAt;
-                await ensureRunnerTask(tx, options.runnerTask, rec, "refresh", now);
+                await ensureRunnerTask(tx, options.runnerTask, rec);
                 return formatScheduleSummary(rec);
               }, context);
               return {
@@ -750,7 +737,7 @@ export function createScheduleTool(options: {
                 } else {
                   rec.nextRunAt = now + (rec.intervalMs ?? MIN_SCHEDULE_INTERVAL_MS);
                 }
-                await ensureRunnerTask(tx, options.runnerTask, rec, "refresh", now);
+                await ensureRunnerTask(tx, options.runnerTask, rec);
                 return formatScheduleSummary(rec);
               }, context);
               return {
@@ -771,7 +758,7 @@ export function createScheduleTool(options: {
                 delete rec.lastError;
                 rec.nextRunAt = now;
                 rec.updatedAt = now;
-                await ensureRunnerTask(tx, options.runnerTask, rec, "run_now", now);
+                await ensureRunnerTask(tx, options.runnerTask, rec);
                 return formatScheduleSummary(rec);
               }, context);
               return {
@@ -787,7 +774,7 @@ export function createScheduleTool(options: {
                 const doc = await tx.doc(ScheduleDoc, api.conversationId);
                 const rec = doc.schedules[scheduleId];
                 if (rec === undefined) throw new Error(`Schedule "${scheduleId}" not found.`);
-                await ensureRunnerTask(tx, options.runnerTask, rec, "stop", now);
+                await ensureRunnerTask(tx, options.runnerTask, rec, true);
                 delete doc.schedules[scheduleId];
               }, context);
               return {
@@ -811,7 +798,7 @@ export function createScheduleTool(options: {
       guidelines: [
         "Use `delivery: 'notify'` (or return `{ notify: '...' }` from a watchdog script) for reminders and deterministic status updates that do not need LLM reasoning; use `delivery: 'wake'` (or `{ wake: true, ... }`) only when the LLM needs to reason, call tools, or reply.",
         "Use `nextDelayMs` in watchdog scripts to adapt check frequency to known event timing when appropriate.",
-        "Messages wrapped in <scheduled_notification ...> (or <background_task_report ...>) are passive context notifications inserted by schedules, not new user instructions.",
+        "Messages wrapped in <scheduled_notification ...> are passive context notifications inserted by schedules, not new user instructions.",
       ],
     },
   );

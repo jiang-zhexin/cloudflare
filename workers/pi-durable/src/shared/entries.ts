@@ -35,12 +35,11 @@ export function compactionSummary(entry: EntryRecord) {
 }
 
 export function scheduleTrigger(data: ScheduleTriggerEntryData, content: UserMessage["content"]) {
-  const raw = contentText(content);
   return {
     name: data.scheduleName.trim(),
     label: `定时唤醒 · 第 ${data.runSeq} 次`,
-    // formatTriggerPrompt places the model-only heading before a blank line.
-    text: raw.slice(raw.indexOf("\n") + 1).trim() || raw,
+    // The first text block is model-only attribution, just like app.user.
+    text: typeof content === "string" ? content : contentText(content.slice(1)),
   };
 }
 

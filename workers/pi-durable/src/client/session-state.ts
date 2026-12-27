@@ -43,6 +43,7 @@ import {
   type ConversationTreeSnapshot,
   type MediaImageRef,
   type ProjectEnvGrantSummary,
+  type ScheduleTriggerEntryData,
   type PromptImageMimeType,
   type PromptWhenBusy,
   type ThinkingLevel,
@@ -688,7 +689,7 @@ function entryToChatMessage(
       sourceConversationId: entry.conversationId,
       role: "system",
       ...scheduleReport(entry.data),
-      meta: Number.isSafeInteger(runSeq) ? `定时通知 · 第 ${runSeq} 次` : "定时通知",
+      meta: `定时通知 · 第 ${runSeq} 次`,
       scheduleReport: true,
     };
   }
@@ -1232,6 +1233,21 @@ function appendLive(
             items.push(bashItem);
           }
         }
+        continue;
+      }
+      if (queued.entry?.kind === ScheduleTriggerEntry.kind) {
+        const { name, label, text } = scheduleTrigger(
+          queued.entry.data as ScheduleTriggerEntryData,
+          queued.content,
+        );
+        items.push({
+          key: `inbox-${queued.id}`,
+          role: "user",
+          speaker: name || "定时任务",
+          meta: label,
+          text,
+          queueMode: queued.mode,
+        });
         continue;
       }
       const { speaker, text, author, images: blocks } = userMessage(queued.entry, queued.content);

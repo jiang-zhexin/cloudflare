@@ -29,7 +29,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME } from "@earendil-works/pi-durable/codemode";
-import { int, obj, oneOf } from "@earendil-works/pi-schema";
+import { obj } from "@earendil-works/pi-schema";
 
 import type { EnvMcpManager } from "@/server/mcp/env.ts";
 import { ScheduleReportEntry, ScheduleTriggerEntry } from "@/shared/entries.ts";
@@ -64,14 +64,14 @@ export type ScheduleLogEntry = {
   durationMs: number;
   outcome: "wake" | "notify" | "sleep" | "stop" | "error";
   summary?: string;
-  runSeq?: number;
+  runSeq: number;
 };
 
 export type ScheduleRecord = {
   id: string;
   name: string;
   prompt?: string;
-  delivery?: ScheduleDelivery;
+  delivery: ScheduleDelivery;
   mode: ScheduleMode;
   intervalMs?: number;
   pauseOnTrigger: boolean;
@@ -80,12 +80,13 @@ export type ScheduleRecord = {
   status: ScheduleStatus;
   taskId?: TaskId;
   wakeKey?: string;
+  running?: true;
   createdAt: number;
   updatedAt: number;
   nextRunAt?: number;
   expiresAt?: number;
   maxTriggers?: number;
-  lastRunSeq?: number;
+  lastRunSeq: number;
   checkCount: number;
   triggerCount: number;
   consecutiveErrors: number;
@@ -116,10 +117,8 @@ export const ScheduleDoc = defineDoc<ScheduleDocState>({
 export const ScheduleControlSignal = defineSignal({
   name: "app.schedule.control",
   version: 1,
-  schema: obj({
-    action: oneOf(["refresh", "run_now", "stop"] as const),
-    at: int(),
-  }),
+  // A signal only wakes the runner. ScheduleDoc holds the latest action even if signals coalesce.
+  schema: obj({}),
 });
 
 type ScheduleRunnerInput = {
@@ -140,10 +139,6 @@ type ScheduleRunnerCheckpoint =
 type ScheduleRunnerResult = {
   reason: "completed" | "deleted" | "stopped" | "aborted";
 };
-
-export function resolveDelivery(value: ScheduleDelivery | undefined): ScheduleDelivery {
-  return value === "notify" ? "notify" : "wake";
-}
 
 export function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -309,12 +304,6 @@ export interface WatchdogExecutionOutcome {
   readonly durationMs: number;
 }
 
-function parseDeliveryHint(value: unknown): ScheduleDelivery | undefined {
-  if (value === "wake") return "wake";
-  if (value === "notify" || value === "context" || value === "report") return "notify";
-  return undefined;
-}
-
 function parseWatchdogDecision(value: unknown): WatchdogDecision {
   if (value === undefined || value === null || value === false) {
     return { kind: "sleep" };
@@ -344,7 +333,7 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
         : undefined;
 
     const fireOptions = { data, level, nextDelayMs, pause, stop };
-    const notifyRaw = objVal.notify !== undefined ? objVal.notify : objVal.report;
+    const notifyRaw = objVal.notify;
     const notifyText =
       typeof notifyRaw === "string" && notifyRaw.trim().length > 0 ? notifyRaw.trim() : undefined;
     if (notifyText !== undefined || notifyRaw === true) {
@@ -364,7 +353,9 @@ function parseWatchdogDecision(value: unknown): WatchdogDecision {
       return { kind: "fire", delivery: "wake", message: wakeText ?? baseMessage, ...fireOptions };
     }
 
-    const deliveryHint = parseDeliveryHint(objVal.delivery);
+    const deliveryHint = objVal.delivery;
+    if (deliveryHint !== undefined && deliveryHint !== "wake" && deliveryHint !== "notify")
+      throw new Error("Invalid watchdog delivery: expected 'wake' or 'notify'.");
     if (
       objVal.trigger === true ||
       (deliveryHint !== undefined && objVal.trigger !== false && objVal.wake !== false)
@@ -542,27 +533,6 @@ export async function runWatchdogScript(options: {
       setEntries[k] = toJsonValueSafe(v);
     }
 
-    // Allow returning `{ state: { ... } }` as a convenience shorthand for persisting keys.
-    if (
-      typeof result.value === "object" &&
-      result.value !== null &&
-      !Array.isArray(result.value) &&
-      Object.hasOwn(result.value, "state")
-    ) {
-      const returnedState = (result.value as Record<string, unknown>).state;
-      if (
-        typeof returnedState === "object" &&
-        returnedState !== null &&
-        !Array.isArray(returnedState)
-      ) {
-        for (const [k, v] of Object.entries(returnedState as Record<string, unknown>)) {
-          if (v !== undefined) {
-            setEntries[k] = toJsonValueSafe(v);
-          }
-        }
-      }
-    }
-
     return {
       ok: true,
       decision,
@@ -649,36 +619,19 @@ async function executeNestedToolInTask(
 
 function formatTriggerPrompt(options: {
   readonly record: ScheduleRecord;
-  readonly runSeq: number;
   readonly message?: string;
   readonly data?: JsonValue;
 }): string {
-  const lines: string[] = [
-    `[Scheduled Trigger #${options.runSeq} · ${options.record.name} (id: ${options.record.id})]`,
-  ];
+  const lines: string[] = [];
   const prompt = options.record.prompt?.trim();
-  const hasPrompt = prompt !== undefined && prompt.length > 0;
-  const hasMessage = options.message !== undefined && options.message.length > 0;
-
-  if (hasPrompt) {
-    lines.push("", prompt);
-  }
-  if (hasMessage) {
-    lines.push("", hasPrompt ? `Watchdog message:\n${options.message}` : options.message);
-  }
+  if (prompt) lines.push(prompt);
+  if (options.message)
+    lines.push(prompt ? `Watchdog message:\n${options.message}` : options.message);
   if (options.data !== undefined) {
-    const serialized = JSON.stringify(options.data, null, 2);
-    if (serialized !== undefined) {
-      lines.push(
-        "",
-        `Watchdog data:\n\`\`\`json\n${truncateText(serialized, MAX_WAKE_DATA_CHARS)}\n\`\`\``,
-      );
-    }
+    const text = truncateText(JSON.stringify(options.data, null, 2), MAX_WAKE_DATA_CHARS);
+    lines.push(`Watchdog data:\n\`\`\`json\n${text}\n\`\`\``);
   }
-  if (!hasPrompt && !hasMessage && options.data === undefined) {
-    lines.push("", "Scheduled watchdog triggered.");
-  }
-  return lines.join("\n");
+  return lines.join("\n\n") || "Scheduled watchdog triggered.";
 }
 
 function formatNotificationText(options: {
@@ -706,13 +659,7 @@ function formatNotificationText(options: {
   return parts.join("\n\n");
 }
 
-function formatNotificationModelText(options: {
-  readonly scheduleId: string;
-  readonly scheduleName: string;
-  readonly level: ScheduleReportLevel;
-  readonly message: string;
-  readonly at: number;
-}): string {
+function formatNotificationModelText(options: ScheduleReportEntryData): string {
   const statusAttr = options.level === "error" ? ' status="error"' : "";
   const iso = new Date(options.at).toISOString();
   return `<scheduled_notification task=${JSON.stringify(options.scheduleName)} id=${JSON.stringify(options.scheduleId)} time=${JSON.stringify(iso)}${statusAttr}>\n${options.message}\n</scheduled_notification>`;
@@ -721,43 +668,21 @@ function formatNotificationModelText(options: {
 async function admitScheduleNotification(
   conv: ConversationHandle,
   tx: Tx,
-  options: {
-    readonly scheduleId: string;
-    readonly scheduleName: string;
-    readonly level: ScheduleReportLevel;
-    readonly message: string;
-    readonly runSeq?: number;
-    readonly at: number;
-    readonly requestId: string;
-  },
+  options: ScheduleReportEntryData & { readonly requestId: string },
 ): Promise<SubmissionId> {
-  const trimmed = truncateText(options.message.trim(), MAX_REPORT_CHARS);
-  const data: ScheduleReportEntryData = {
-    scheduleId: options.scheduleId,
-    scheduleName: options.scheduleName,
-    level: options.level,
-    message: trimmed,
-    runSeq: options.runSeq,
-    at: options.at,
-  };
-  const modelText = formatNotificationModelText({
-    scheduleId: options.scheduleId,
-    scheduleName: options.scheduleName,
-    level: options.level,
-    message: trimmed,
-    at: options.at,
-  });
+  const { requestId, ...data } = options;
+  data.message = truncateText(data.message.trim(), MAX_REPORT_CHARS);
   return conv.admit(tx, {
     type: "write",
-    requestId: options.requestId,
+    requestId,
     entry: {
       kind: ScheduleReportEntry.kind,
-      data: copyJson(data as unknown as JsonObject, { omitUndefinedProperties: true }),
+      data,
       model: [
         {
           role: "user",
-          content: [{ type: "text", text: modelText }],
-          timestamp: options.at,
+          content: [{ type: "text", text: formatNotificationModelText(data) }],
+          timestamp: data.at,
         },
       ],
     },
@@ -776,12 +701,6 @@ async function admitScheduleWake(
     readonly requestId: string;
   },
 ): Promise<SubmissionId> {
-  const wakeText = formatTriggerPrompt({
-    record: options.record,
-    runSeq: options.runSeq,
-    message: options.message,
-    data: options.data,
-  });
   const triggerData: ScheduleTriggerEntryData = {
     scheduleId: options.record.id,
     scheduleName: options.record.name,
@@ -790,36 +709,32 @@ async function admitScheduleWake(
   };
   return conv.admit(tx, {
     type: "input",
-    content: [{ type: "text", text: wakeText }],
+    content: [
+      {
+        type: "text",
+        text: `[Scheduled Trigger #${triggerData.runSeq} · ${triggerData.scheduleName} (id: ${triggerData.scheduleId})]\n\n`,
+      },
+      { type: "text", text: formatTriggerPrompt(options) },
+    ],
     whenBusy: "followUp",
     // A scheduler has no composer that can reclaim a withdrawn input.
     onAbort: "keep",
     requestId: options.requestId,
     entry: {
       kind: ScheduleTriggerEntry.kind,
-      data: copyJson(triggerData as unknown as JsonObject, { omitUndefinedProperties: true }),
+      data: triggerData,
     },
   });
 }
 
-function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpManager) {
+function createScheduleRunnerTask(
+  sandbox: CodemodeSandboxBase,
+  envMcp: Pick<EnvMcpManager, "watchdog">,
+) {
   return defineTask<ScheduleRunnerInput, ScheduleRunnerCheckpoint, ScheduleRunnerResult, object>({
     name: SCHEDULE_TASK_NAME,
     version: 3,
     initial: () => ({ phase: "sleep", seq: 0 }),
-    migrate: (input, checkpoint) => {
-      const rawInput = (typeof input === "object" && input !== null ? input : {}) as {
-        scheduleId?: unknown;
-      };
-      const rawCp = (typeof checkpoint === "object" && checkpoint !== null ? checkpoint : {}) as {
-        seq?: unknown;
-      };
-      const seq = typeof rawCp.seq === "number" && Number.isFinite(rawCp.seq) ? rawCp.seq : 0;
-      return {
-        input: { scheduleId: typeof rawInput.scheduleId === "string" ? rawInput.scheduleId : "" },
-        checkpoint: { phase: "sleep", seq },
-      };
-    },
     phases: {
       sleep: async (
         task: RunningTask<
@@ -832,32 +747,6 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
       ) => {
         const { scheduleId } = task.input;
         const { seq } = task.state.checkpoint;
-        const wake = task.state.wake;
-
-        let signalAction: "refresh" | "run_now" | "stop" | undefined;
-        if (wake?.reason === "signal" && wake.signal === ScheduleControlSignal.name) {
-          const delivered = await runtime.readSignal(ScheduleControlSignal, wake.key, context);
-          if (delivered?.kind === "value") {
-            signalAction = delivered.value.action;
-          }
-        }
-
-        if (signalAction === "stop") {
-          await runtime.commit(async (tx) => {
-            const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
-            const rec = doc.schedules[scheduleId];
-            if (rec !== undefined && rec.taskId === runtime.taskId) {
-              delete rec.wakeKey;
-              delete rec.taskId;
-            }
-            return {
-              status: "terminal",
-              outcome: { status: "completed", result: { reason: "stopped" } },
-            };
-          }, context);
-          return;
-        }
-
         await runtime.commit(async (tx) => {
           const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
           const rec = doc.schedules[scheduleId];
@@ -867,13 +756,12 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
               outcome: { status: "completed", result: { reason: "deleted" } },
             };
           }
-          if (rec.taskId !== undefined && rec.taskId !== runtime.taskId) {
+          if (rec.taskId !== runtime.taskId) {
             return {
               status: "terminal",
               outcome: { status: "completed", result: { reason: "stopped" } },
             };
           }
-          rec.taskId = runtime.taskId;
 
           const now = runtime.now();
           if (rec.status === "completed") {
@@ -896,22 +784,11 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
             };
           }
 
-          if (rec.status === "paused" || rec.status === "tripped") {
-            const nextSeq = seq + 1;
-            const wakeKey = `w-${nextSeq}`;
-            rec.wakeKey = wakeKey;
-            return {
-              status: "sleeping",
-              checkpoint: { phase: "sleep", seq: nextSeq },
-              signals: [ScheduleControlSignal.key(wakeKey)],
-            };
-          }
-
-          const dueAt = rec.nextRunAt ?? now;
-          if (signalAction === "run_now" || dueAt <= now) {
+          const dueAt = rec.status === "active" ? (rec.nextRunAt ?? now) : undefined;
+          if (dueAt !== undefined && dueAt <= now) {
             delete rec.wakeKey;
-            const runSeq = (rec.lastRunSeq ?? rec.checkCount) + 1;
-            rec.lastRunSeq = runSeq;
+            rec.running = true;
+            const runSeq = ++rec.lastRunSeq;
             return {
               status: "running",
               checkpoint: { phase: "run", seq: seq + 1, runSeq },
@@ -924,7 +801,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
           return {
             status: "sleeping",
             checkpoint: { phase: "sleep", seq: nextSeq },
-            until: dueAt,
+            ...(dueAt === undefined ? {} : { until: dueAt }),
             signals: [ScheduleControlSignal.key(wakeKey)],
           };
         }, context);
@@ -955,7 +832,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
           return;
         }
 
-        if (recSnapshot.status !== "active") {
+        if (!recSnapshot.running || recSnapshot.taskId !== runtime.taskId) {
           await runtime.commit(
             () => ({
               status: "running",
@@ -984,7 +861,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
                 id: recSnapshot.id,
                 name: recSnapshot.name,
                 mode: recSnapshot.mode,
-                delivery: resolveDelivery(recSnapshot.delivery),
+                delivery: recSnapshot.delivery,
                 intervalMs: recSnapshot.intervalMs,
                 checkCount: recSnapshot.checkCount,
                 triggerCount: recSnapshot.triggerCount,
@@ -1033,14 +910,18 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
               outcome: { status: "completed", result: { reason: "deleted" } },
             };
           }
-          if (rec.status !== "active") {
+          // A control operation during watchdog execution invalidates both delivery and store writes.
+          if (!rec.running || rec.taskId !== runtime.taskId) {
             return {
               status: "running",
               checkpoint: { phase: "sleep", seq: seq + 1 },
             };
           }
 
+          delete rec.running;
           const finishedAt = runtime.now();
+          if (rec.expiresAt !== undefined && finishedAt >= rec.expiresAt)
+            return { status: "running", checkpoint: { phase: "sleep", seq: seq + 1 } };
           rec.checkCount += 1;
           rec.lastCheckAt = finishedAt;
           rec.updatedAt = finishedAt;
@@ -1160,8 +1041,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
           // Fire: either insert passive notification into context or wake the LLM in this conversation.
           const fireDecision =
             watchdogOutcome?.decision?.kind === "fire" ? watchdogOutcome.decision : undefined;
-          const delivery: ScheduleDelivery =
-            fireDecision?.delivery ?? resolveDelivery(rec.delivery);
+          const delivery: ScheduleDelivery = fireDecision?.delivery ?? rec.delivery;
 
           rec.triggerCount += 1;
           rec.lastTriggerAt = finishedAt;
@@ -1241,6 +1121,7 @@ function createScheduleRunnerTask(sandbox: CodemodeSandboxBase, envMcp: EnvMcpMa
         const doc = await tx.doc(ScheduleDoc, runtime.conversationId);
         const rec = doc.schedules[scheduleId];
         if (rec !== undefined && rec.taskId === runtime.taskId) {
+          delete rec.running;
           delete rec.wakeKey;
           delete rec.taskId;
         }
@@ -1257,7 +1138,7 @@ export type ScheduleRunnerTaskType = ReturnType<typeof createScheduleRunnerTask>
 
 export function createScheduleRuntimeExtension(
   sandbox: CodemodeSandboxBase,
-  envMcp: EnvMcpManager,
+  envMcp: Pick<EnvMcpManager, "watchdog">,
 ): {
   readonly extension: Extension;
   readonly runnerTask: ScheduleRunnerTaskType;

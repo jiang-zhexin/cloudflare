@@ -299,7 +299,7 @@ export type ScheduleReportEntryData = {
   readonly scheduleName: string;
   readonly level: ScheduleReportLevel;
   readonly message: string;
-  readonly runSeq?: number;
+  readonly runSeq: number;
   readonly at: number;
 };
 

@@ -114,7 +114,14 @@ test("structured authors, schedule triggers and notifications use their own meta
       kind: "app.schedule-trigger",
       data,
       model: [
-        { role: "user", content: "[Scheduled Trigger #2 · review (id: s)]\n\ncheck", timestamp: 2 },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "[Scheduled Trigger #2 · review (id: s)]\n\n" },
+            { type: "text", text: "check" },
+          ],
+          timestamp: 2,
+        },
       ],
     },
     {
