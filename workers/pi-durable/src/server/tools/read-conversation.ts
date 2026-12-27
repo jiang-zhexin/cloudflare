@@ -14,6 +14,7 @@ import { withToolPrompt } from "@/server/agent/system-prompt.ts";
 import { buildEntryMediaUrl, listEntryMediaBlocks } from "@/server/media/core.ts";
 import type { BuiltinToolExposure } from "@/shared/builtin-tools.ts";
 import {
+  EnvironmentEntry,
   isPromptEntry,
   ScheduleReportEntry,
   UserBashEntry,
@@ -40,7 +41,7 @@ const MAX_TEXT_CHARS_CAP = 100_000;
 type ReadEntryRole = "user" | "assistant" | "tool" | "system";
 
 function classifyEntryRole(entry: EntryRecord): ReadEntryRole | null {
-  if (CompactionEntry.is(entry)) return "system";
+  if (CompactionEntry.is(entry) || EnvironmentEntry.is(entry)) return "system";
   const role = entry.model?.[0]?.role;
   if (!role) return null;
   if (ResetEntry.is(entry) || ScheduleReportEntry.is(entry) || UserBashEntry.is(entry))
@@ -66,8 +67,18 @@ function extractEntryText(entry: EntryRecord): {
       timestamp = message.timestamp;
     }
     if (message.role === "user" && isPromptEntry(entry)) {
-      const { speaker, text } = userMessage(entry, message.content);
+      const { speaker, text, attachments } = userMessage(entry, message.content);
       parts.push(`[${speaker}]\n${text}`);
+      if (attachments?.length)
+        parts.push(
+          JSON.stringify(
+            attachments.map(({ grantId, path, filename }) => ({
+              grantId,
+              path,
+              filename,
+            })),
+          ),
+        );
       continue;
     }
     if (message.role === "toolResult") {

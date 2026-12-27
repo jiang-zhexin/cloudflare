@@ -1,6 +1,5 @@
 import type { Op } from "@earendil-works/chord/delta";
 import type { ConversationView, Cursor, EntryRecord } from "@earendil-works/pi-durable";
-import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
 import * as v from "valibot";
 
 export const ROOT_CONVERSATION_ID = 1;
@@ -28,8 +27,6 @@ export const SUPPORTED_PROMPT_IMAGE_MIME_TYPES = [
 
 export type PromptImageMimeType = (typeof SUPPORTED_PROMPT_IMAGE_MIME_TYPES)[number];
 
-/** Matches pi-durable's DEFAULT_IMAGE_LIMITS.maxBytes (4.5 MiB). */
-export const MAX_PROMPT_IMAGE_BASE64_CHARACTERS = DEFAULT_IMAGE_LIMITS.maxBytes;
 // Application budget for Base64 (ASCII), leaving room for text and metadata in an 8 MB SQLite row.
 // https://developers.cloudflare.com/durable-objects/platform/limits/
 export const MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS = 6_000_000;
@@ -79,28 +76,26 @@ export const thinkingLevelSchema = v.picklist(THINKING_LEVELS);
 const promptWhenBusySchema = v.picklist(["steer", "followUp"]);
 export type PromptWhenBusy = v.InferOutput<typeof promptWhenBusySchema>;
 
-export const promptImageSchema = v.object({
-  mimeType: v.picklist(SUPPORTED_PROMPT_IMAGE_MIME_TYPES),
-  data: v.pipe(
-    v.string(),
-    v.minLength(1),
-    v.maxLength(MAX_PROMPT_IMAGE_BASE64_CHARACTERS),
-    // Standard Base64 alphabet and padding (RFC 4648 §4).
-    v.regex(/^[A-Za-z0-9+/]+={0,2}$/, "Invalid base64 image data"),
-  ),
-});
-
-export type PromptImageInput = v.InferOutput<typeof promptImageSchema>;
-
-export const promptImagesSchema = v.pipe(
-  v.array(promptImageSchema),
-  v.check(
-    (images) =>
-      images.reduce((sum, img) => sum + img.data.length, 0) <=
-      MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS,
-    "图片总大小超过单条消息限制，请减少图片数量或降低图片分辨率。",
-  ),
-);
+const source = {
+  grantId: requiredText,
+  // Signed path components must round-trip byte-for-byte, including whitespace.
+  path: v.string(),
+  filename: v.string(),
+  token: requiredText,
+};
+const attachmentSchema = v.variant("kind", [
+  v.object({ ...source, kind: v.literal("file") }),
+  v.object({
+    ...source,
+    kind: v.literal("upload"),
+    size: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_ENV_UPLOAD_BYTES)),
+    digest: requiredText,
+  }),
+]);
+export type AttachmentRef = v.InferOutput<typeof attachmentSchema>;
+const attachments = v.optional(v.array(attachmentSchema));
+// Unmodified conversations start at revision zero.
+const envRevision = v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0)));
 
 export function isSupportedPromptImageMimeType(value: string): value is PromptImageMimeType {
   return (SUPPORTED_PROMPT_IMAGE_MIME_TYPES as readonly string[]).includes(value);
@@ -138,8 +133,10 @@ const clientCommandSchema = v.pipe(
       mode: v.picklist(["branch", "fork"]),
       title: v.optional(requiredText),
       initialPrompt: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
-      initialImages: v.optional(promptImagesSchema),
-      resetEnv: v.optional(v.boolean()),
+      attachments,
+      envRevision,
+      envGrantId: v.optional(requiredText),
+      envCwd: v.optional(v.nullable(envCwdSchema)),
     }),
     v.object({
       type: v.literal("conversation.tree"),
@@ -165,7 +162,8 @@ const clientCommandSchema = v.pipe(
       envGrantId: v.optional(requiredText),
       envCwd: v.optional(v.nullable(envCwdSchema)),
       content: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(MAX_PROMPT_CHARACTERS))),
-      images: v.optional(promptImagesSchema),
+      attachments,
+      envRevision,
     }),
     v.object({
       type: v.literal("conversation.env"),
@@ -173,6 +171,7 @@ const clientCommandSchema = v.pipe(
       conversationId: positiveInt,
       envGrantId: requiredText,
       envCwd: v.optional(v.nullable(envCwdSchema)),
+      envRevision,
     }),
     v.object({
       type: v.literal("conversation.model"),
@@ -223,6 +222,7 @@ const clientCommandSchema = v.pipe(
       requestId: requestIdSchema,
       conversationId: v.optional(positiveInt),
       model: v.optional(modelRefSchema),
+      envRevision,
       thinkingLevel: v.optional(thinkingLevelSchema),
       envGrantId: v.optional(requiredText),
       envCwd: v.optional(v.nullable(envCwdSchema)),
@@ -244,8 +244,8 @@ const clientCommandSchema = v.pipe(
     (command) =>
       command.type !== "prompt.submit" ||
       (command.content?.length ?? 0) > 0 ||
-      (command.images?.length ?? 0) > 0,
-    "请输入消息内容或添加至少一张图片。",
+      (command.attachments?.length ?? 0) > 0,
+    "请输入消息内容或添加附件。",
   ),
 );
 
@@ -327,6 +327,7 @@ export type UserBashEntryData = {
 };
 
 export interface FileSearchMatchItem {
+  readonly attachment?: AttachmentRef;
   readonly path: string;
   readonly dir: boolean;
   readonly marks?: readonly number[];
@@ -358,6 +359,7 @@ export interface ConversationSummary {
   readonly standalone?: boolean;
   readonly envGrantId: string;
   readonly envCwd?: string;
+  readonly envRevision?: number;
 }
 
 export interface ConversationTreeNode {
@@ -422,7 +424,7 @@ export interface EntryPageResult {
   readonly next?: Cursor;
 }
 
-export type ReturnedInput = { text: string; images: PromptImageInput[] };
+export type ReturnedInput = { text: string; attachments: AttachmentRef[] };
 
 export type CommandResult =
   | {

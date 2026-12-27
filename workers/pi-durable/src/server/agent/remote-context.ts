@@ -1,6 +1,7 @@
 import { posix, win32 } from "node:path";
 
 import type { Context } from "@earendil-works/chord/context";
+import { defineDoc } from "@earendil-works/pi-durable";
 import {
   getOrThrow,
   type ExecutionEnv,
@@ -11,23 +12,34 @@ import {
 import type { RemoteInfo } from "@earendil-works/pi-env";
 import { parse as parseYaml } from "yaml";
 
-export interface RemoteContextFile {
+export type RemoteContextFile = {
   readonly path: string;
   readonly content: string;
-}
+};
 
-export interface RemoteSkill {
+export type RemoteSkill = {
   readonly name: string;
   readonly description: string;
   readonly filePath: string;
-}
+};
 
-export interface LockedEnvPromptContext {
+export type EnvPromptContext = {
   readonly envId: string;
   readonly cwd: string;
-  readonly contextFiles: readonly RemoteContextFile[];
-  readonly skills: readonly RemoteSkill[];
-}
+  readonly contextFiles: RemoteContextFile[];
+  readonly skills: RemoteSkill[];
+};
+
+// Context belongs to one location; a fork discovers its own instructions and skills.
+export const EnvPromptDoc = defineDoc<{ snapshot?: EnvPromptContext }>({
+  kind: "app.env-prompt",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
 
 // Pi Roam: apps/roam/plugins/prompt/{project-context,skills-found}.ts.
 const INSTRUCTION_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD"];
@@ -236,7 +248,7 @@ export async function loadRemotePromptContext(
   env: ExecutionEnv,
   remoteInfo: RemoteInfo,
   context: Context,
-): Promise<LockedEnvPromptContext> {
+): Promise<EnvPromptContext> {
   const paths = remoteInfo.separator === "\\" ? win32 : posix;
   // Agent files use the machine's home even when XDG_CONFIG_HOME is set (pi-env/docs/paths.md).
   const config = getOrThrow(await env.absolutePath("~/.config/pi", context));

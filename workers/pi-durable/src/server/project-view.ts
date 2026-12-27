@@ -10,7 +10,10 @@ export type ProjectChange =
   | "defaults"
   | "topology"
   | "environments"
-  | { id: number; patch: Partial<Pick<ConversationSummary, "title" | "envGrantId" | "envCwd">> };
+  | {
+      id: number;
+      patch: Partial<Pick<ConversationSummary, "title" | "envGrantId" | "envCwd" | "envRevision">>;
+    };
 type Source = {
   conversations(): Promise<Snapshot["conversations"]>;
   environments(): Promise<Snapshot["envGrants"]>;

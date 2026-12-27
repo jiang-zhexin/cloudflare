@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import {
   defineDocFamily,
   InboxDoc,
@@ -11,23 +12,30 @@ import {
 } from "@earendil-works/pi-durable";
 
 import { AppUserEntry, authorOf, userMessage, type Author } from "@/shared/entries.ts";
-import {
-  isSupportedPromptImageMimeType,
-  type PromptImageInput,
-  type ReturnedInput,
-} from "@/shared/protocol.ts";
+import type { AttachmentRef, ReturnedInput } from "@/shared/protocol.ts";
 
 export function requestKey(userId: string, command: { type: string; requestId: string }) {
   return JSON.stringify([userId, command.type, command.requestId]);
 }
 
-export function attributedInput(author: Author, text: string, images: readonly PromptImageInput[]) {
+export function attributedInput(
+  author: Author,
+  text: string,
+  attachments: AttachmentRef[],
+  expansion?: { context: string; images: ImageContent[] },
+) {
   const content: UserInput = [
-    { type: "text", text: `[${author.name}]\n` },
+    { type: "text", text: `[${author.name}]\n${expansion?.context ?? ""}` },
     ...(text ? [{ type: "text" as const, text }] : []),
-    ...images.map((img) => ({ type: "image" as const, ...img })),
+    ...(expansion?.images ?? []),
   ];
-  return { entry: { kind: AppUserEntry.kind, data: { author } }, content };
+  return {
+    entry: {
+      kind: AppUserEntry.kind,
+      data: { author, ...(attachments.length ? { attachments } : {}) },
+    },
+    content,
+  };
 }
 
 const returns = {
@@ -43,7 +51,7 @@ const ReturnsDoc = defineDocFamily<{ ids: number[] }, null>({
   kind: "app.returns",
   initial: () => ({ ids: [] }),
 });
-// Each input already fits the submission budget. Never put a whole queue's image bytes in one document or frame.
+// Return references, not model-expanded bytes.
 const Body = defineDocFamily<{ value?: ReturnedInput }, null>({
   ...returns,
   kind: "app.return-body",
@@ -56,16 +64,11 @@ export async function saveReturns(h: Harness, cid: ConversationId, items: readon
   await h.commit(async (tx) => {
     for (const item of items) {
       if (item.mode === "write") continue;
-      const { author, text, images: blocks } = userMessage(item.entry, item.content);
+      const { author, text, attachments = [] } = userMessage(item.entry, item.content);
       if (!author) continue;
-      const images: PromptImageInput[] = [];
-      for (const block of blocks) {
-        if (isSupportedPromptImageMimeType(block.mimeType))
-          images.push({ data: block.data, mimeType: block.mimeType });
-      }
       const index = await tx.doc(ReturnsDoc, cid, author.id, null);
       const body = await tx.doc(Body, cid, String(item.id), null);
-      body.value = { text, images };
+      body.value = { text, attachments: attachments.map((ref) => ({ ...ref })) };
       index.ids.push(item.id);
       owners.add(author.id);
     }

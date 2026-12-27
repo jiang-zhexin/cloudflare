@@ -9,7 +9,7 @@ import {
   hook,
   section,
   wrapSection,
-  type ConversationId,
+  type Harness,
   type EnvTarget,
   type HarnessOptions,
   type ModelRef,
@@ -19,7 +19,7 @@ import {
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
-import { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
+import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 
 import {
   ConversationEnvDoc,
@@ -40,7 +40,7 @@ import {
   type ScopedModelRef,
 } from "@/shared/protocol.ts";
 
-import { loadRemotePromptContext, type LockedEnvPromptContext } from "./remote-context.ts";
+import { EnvPromptDoc, loadRemotePromptContext, type EnvPromptContext } from "./remote-context.ts";
 import {
   buildPreamble,
   buildRulesSection,
@@ -48,7 +48,6 @@ import {
   formatCwdSection,
   renderProjectContextSection,
   renderSkillsSection,
-  type ConversationEnvContextStore,
   type PromptEnvKind,
 } from "./system-prompt.ts";
 
@@ -65,21 +64,20 @@ export interface ProjectAgentSettings {
 
 /** Application-owned, platform-independent chat composition with durable codemode, coding tools, and dynamic MCP extensions. */
 export function createChatHarnessOptions(options: {
+  readonly images: ImageProcessor;
   readonly models: Models;
   readonly sandbox: CodemodeSandboxBase;
   readonly registry?: Registry;
   readonly getSettings: () => ProjectAgentSettings;
   readonly resolveEnv: (target: EnvTarget, context: Context) => Promise<ExecutionEnv | undefined>;
   readonly getEnvMeta: (env: ExecutionEnv) => ResolvedConversationEnv | undefined;
-  readonly envContextStore: ConversationEnvContextStore;
+  readonly harness: () => Harness;
   readonly envMcp: EnvMcpManager;
 }): {
   readonly harnessOptions: HarnessOptions;
   readonly powershellToolExtension: ReturnType<typeof createProjectPowerShellToolExtension>;
   readonly scheduleRunnerTask: ReturnType<typeof createScheduleRuntimeExtension>["runnerTask"];
 } {
-  const inFlightEnvContext = new Map<ConversationId, Promise<LockedEnvPromptContext | undefined>>();
-
   const getBoundEnvGrantId = async (input: PromptInput, context: Context): Promise<string> => {
     const envDoc = await input.read.snapshot(ConversationEnvDoc, input.conversationId, context);
     return envDoc?.grantId ?? BUILTIN_SANDBOX_ENV_ID;
@@ -90,13 +88,14 @@ export function createChatHarnessOptions(options: {
     return isBuiltinSandboxEnvId(grantId) ? "sandbox" : "remote";
   };
 
-  const resolveLockedEnvContext = async (
+  const resolveEnvContext = async (
     input: PromptInput,
     context: Context,
-  ): Promise<LockedEnvPromptContext | undefined> => {
-    const grantId = await getBoundEnvGrantId(input, context);
-
-    // Temporarily skip context discovery to avoid booting the built-in sandbox during prompt assembly.
+  ): Promise<EnvPromptContext | undefined> => {
+    const { conversationId, env } = input;
+    const binding = await input.read.snapshot(ConversationEnvDoc, conversationId, context);
+    const grantId = binding?.grantId ?? BUILTIN_SANDBOX_ENV_ID;
+    // Prompt assembly alone must not start a sandbox.
     // Built-in sandboxes may opt into context discovery in the future.
     if (isBuiltinSandboxEnvId(grantId)) {
       return {
@@ -107,16 +106,8 @@ export function createChatHarnessOptions(options: {
       };
     }
 
-    const existing = await options.envContextStore.get(input.conversationId);
-    const env = input.env;
-    // Snapshots without a file namespace predate machine-scoped discovery.
-    if (env === undefined) return existing?.envId ? existing : undefined;
-    if (existing?.envId === env.id && existing.cwd === env.cwd) return existing;
-
-    const inflight = inFlightEnvContext.get(input.conversationId);
-    if (inflight !== undefined) {
-      return inflight;
-    }
+    const existing = (await input.read.snapshot(EnvPromptDoc, conversationId, context))?.snapshot;
+    if (!env || (existing?.envId === env.id && existing.cwd === env.cwd)) return existing;
 
     const meta = options.getEnvMeta(env);
     if (meta === undefined) {
@@ -128,18 +119,15 @@ export function createChatHarnessOptions(options: {
       };
     }
 
-    const loadPromise = (async (): Promise<LockedEnvPromptContext> => {
-      const locked = await loadRemotePromptContext(env, meta.remoteInfo, context);
-      await options.envContextStore.set(input.conversationId, locked);
-      return locked;
-    })().finally(() => {
-      if (inFlightEnvContext.get(input.conversationId) === loadPromise) {
-        inFlightEnvContext.delete(input.conversationId);
-      }
-    });
-
-    inFlightEnvContext.set(input.conversationId, loadPromise);
-    return loadPromise;
+    const snapshot = await loadRemotePromptContext(env, meta.remoteInfo, context);
+    await options.harness().commit(async (tx) => {
+      const current = await tx.doc(ConversationEnvDoc, conversationId);
+      if (current.grantId !== grantId || current.revision !== binding?.revision)
+        throw new Error("执行环境已变更，请重试。");
+      const doc = await tx.doc(EnvPromptDoc, conversationId);
+      doc.snapshot = snapshot;
+    }, context);
+    return snapshot;
   };
 
   const chatExtension = defineExtension({
@@ -190,21 +178,29 @@ export function createChatHarnessOptions(options: {
         { tag: true },
       ),
       section(
+        "execution_environment",
+        async (input, context) => {
+          const grantId = await getBoundEnvGrantId(input, context);
+          return `Current grantId: ${JSON.stringify(grantId)}. File tools operate here. Never resolve a path from another grant against this machine.`;
+        },
+        { tag: true },
+      ),
+      section(
         "project_context",
         async (input, context) => {
-          const locked = await resolveLockedEnvContext(input, context);
-          return locked === undefined
+          const snapshot = await resolveEnvContext(input, context);
+          return snapshot === undefined
             ? undefined
-            : renderProjectContextSection(locked.contextFiles);
+            : renderProjectContextSection(snapshot.contextFiles);
         },
         { tag: true },
       ),
       section(
         "skills",
         async (input, context) => {
-          const locked = await resolveLockedEnvContext(input, context);
-          if (locked === undefined) return undefined;
-          return renderSkillsSection(locked.skills, {
+          const snapshot = await resolveEnvContext(input, context);
+          if (snapshot === undefined) return undefined;
+          return renderSkillsSection(snapshot.skills, {
             declaredTools: input.agent.tools,
             callableTools: input.agent.callable,
           });
@@ -214,8 +210,8 @@ export function createChatHarnessOptions(options: {
       section(
         "cwd",
         async (input, context) => {
-          const locked = await resolveLockedEnvContext(input, context);
-          return locked === undefined ? undefined : formatCwdSection(locked.cwd);
+          const snapshot = await resolveEnvContext(input, context);
+          return snapshot === undefined ? undefined : formatCwdSection(snapshot.cwd);
         },
         { tag: true },
       ),
@@ -225,7 +221,7 @@ export function createChatHarnessOptions(options: {
   const codemodeExtension = createCodemodeExtension({
     sandbox: options.sandbox,
   });
-  const fitImagesExtension = createFitImagesExtension(createCloudflarePiImages());
+  const fitImagesExtension = createFitImagesExtension(options.images);
 
   const codingToolsExtension = createProjectCodingToolsExtension();
   const powershellToolExtension = createProjectPowerShellToolExtension();

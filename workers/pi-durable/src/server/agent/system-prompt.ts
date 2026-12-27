@@ -1,11 +1,6 @@
-import type { ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 
-import type { LockedEnvPromptContext, RemoteContextFile, RemoteSkill } from "./remote-context.ts";
-
-export interface ConversationEnvContextStore {
-  get(conversationId: ConversationId): Promise<LockedEnvPromptContext | undefined>;
-  set(conversationId: ConversationId, snapshot: LockedEnvPromptContext): Promise<void>;
-}
+import type { RemoteContextFile, RemoteSkill } from "./remote-context.ts";
 
 export interface ToolPromptGuidelineContext {
   readonly exposure: "direct" | "codemode";

@@ -6,7 +6,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import { env } from "cloudflare:workers";
 
-import { UserBashEntry } from "@/shared/entries.ts";
+import { AppUserEntry, UserBashEntry } from "@/shared/entries.ts";
 import { BUILTIN_SANDBOX_ENV_ID, type MediaImageRef } from "@/shared/protocol.ts";
 
 export const SHARE_HASH_HEX_LENGTH = 16;
@@ -31,6 +31,10 @@ export interface EntryMediaBlock {
   readonly data: string;
   readonly bytes: number;
 }
+
+// Existing shared-file transport budgets, also used for remote attachment reads and writes.
+export const SHARED_FILE_STREAM_CHUNK_BYTES = 512 * 1024;
+export const SHARED_FILE_OPEN_TIMEOUT_MS = 30_000;
 
 interface RawImageBlock {
   readonly type: "image";
@@ -299,7 +303,7 @@ export async function importMediaSecretKey(hexSecret: string): Promise<CryptoKey
   );
 }
 
-async function signMediaToken(key: CryptoKey, payload: string): Promise<string> {
+export async function signMediaToken(key: CryptoKey, payload: string): Promise<string> {
   const signature = await crypto.subtle.sign("HMAC", key, TEXT_ENCODER.encode(payload));
   return bytesToHex(new Uint8Array(signature), MEDIA_TOKEN_BYTES);
 }
@@ -372,7 +376,11 @@ function* entryImages(entry: EntryRecord): Generator<RawImageBlock> {
 async function projectContent<T>(
   content: T,
   buildRef: () => Promise<MediaImageRef | undefined>,
+  appInput = false,
 ): Promise<T> {
+  // Attribution and inline file text are model-only; retain the block position for userMessage.
+  if (appInput && Array.isArray(content) && content[0]?.type === "text")
+    content = [{ type: "text", text: "" }, ...content.slice(1)] as T;
   if (!Array.isArray(content) || !content.some(isRawImageBlock)) return content;
   return (await Promise.all(
     content.map((block: unknown) => {
@@ -414,7 +422,11 @@ export async function projectEntryRecord(
     } else if (message.role === "user" || message.role === "toolResult") {
       // Codemode image() is model-only. Publishing it requires an explicit share_file.
       const publish = message.role === "user" || message.toolName !== "codemode";
-      const content = await projectContent(message.content, () => ref(publish));
+      const content = await projectContent(
+        message.content,
+        () => ref(publish),
+        entry.kind === AppUserEntry.kind,
+      );
       if (content !== message.content) {
         model ??= entry.model!.slice();
         model[i] = { ...message, content } as typeof message;
@@ -440,16 +452,20 @@ async function projectInboxItem(
           : {},
     };
   let index = 0;
-  const content = await projectContent(item.content, async () => {
-    const i = index++;
-    return {
-      kind: "inbox",
-      conversationId,
-      submissionId: item.id,
-      index: i,
-      token: await signInboxImageToken(mediaKey, conversationId, item.id, i),
-    };
-  });
+  const content = await projectContent(
+    item.content,
+    async () => {
+      const i = index++;
+      return {
+        kind: "inbox",
+        conversationId,
+        submissionId: item.id,
+        index: i,
+        token: await signInboxImageToken(mediaKey, conversationId, item.id, i),
+      };
+    },
+    item.entry?.kind === AppUserEntry.kind,
+  );
   return content === item.content ? item : { ...item, content };
 }
 

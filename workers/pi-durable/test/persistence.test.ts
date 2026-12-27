@@ -27,7 +27,15 @@ test("private returns survive SQLite reopen, do not fork, and stay consumed", as
   try {
     h = await open();
     const root = await h.root(ctx);
-    const image = { mimeType: "image/png", data: "YWJj" } as const;
+    const image = {
+      grantId: "a",
+      path: "/a/image.png",
+      filename: "image.png",
+      digest: "abc",
+      kind: "upload" as const,
+      size: 3,
+      token: "token",
+    };
     const input = attributedInput({ id: "a", name: "A" }, "recover", [image]);
     await saveReturns(h, root.id, [
       { ...input, mode: "followUp", id: 101 as SubmissionId },
@@ -52,8 +60,8 @@ test("private returns survive SQLite reopen, do not fork, and stay consumed", as
     h = await open();
     expect(await takeReturn(h, fork.id, "a")).toBeUndefined();
     expect(await takeReturn(h, root.id, "b")).toBeUndefined();
-    expect(await takeReturn(h, root.id, "a")).toEqual({ text: "later", images: [] });
-    expect(await takeReturn(h, root.id, "a")).toEqual({ text: "recover", images: [image] });
+    expect(await takeReturn(h, root.id, "a")).toEqual({ text: "later", attachments: [] });
+    expect(await takeReturn(h, root.id, "a")).toEqual({ text: "recover", attachments: [image] });
     await h.close(ctx);
     h = await open();
     expect(await takeReturn(h, root.id, "a")).toBeUndefined();

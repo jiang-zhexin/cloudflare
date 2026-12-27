@@ -1,8 +1,39 @@
-import { MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS } from "@/shared/protocol.ts";
+import type { AttachmentRef } from "@/shared/protocol.ts";
 
-import type { PendingPromptImage } from "./image-compress.ts";
+export type PendingAttachment = { id: string; name: string; previewUrl?: string } & (
+  | { file: File; ref?: AttachmentRef }
+  | { file?: undefined; ref: AttachmentRef }
+);
+export function referencedAttachment(ref: AttachmentRef): PendingAttachment {
+  return { id: crypto.randomUUID(), name: ref.filename, ref };
+}
+export function localAttachment(file: File): PendingAttachment {
+  return {
+    id: crypto.randomUUID(),
+    file,
+    name: file.name,
+    previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+  };
+}
+function release(item: PendingAttachment) {
+  if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+}
 
-type Draft = { text: string; images: PendingPromptImage[]; attachmentError?: string };
+// Only local drafts can be re-uploaded. Restored references always name the original file.
+export async function uploadPending(
+  items: PendingAttachment[],
+  grantId: string,
+  upload: (file: File) => Promise<AttachmentRef>,
+) {
+  const refs: AttachmentRef[] = [];
+  for (const item of items) {
+    if (item.file && item.ref?.grantId !== grantId) item.ref = await upload(item.file);
+    if (!item.ref) throw new Error("附件未上传。");
+    refs.push(item.ref);
+  }
+  return refs;
+}
+type Draft = { text: string; attachments: PendingAttachment[]; attachmentError?: string };
 type Pending = Draft & { id: string; command: string };
 export class DraftStore {
   readonly #drafts = new Map<string, Draft>();
@@ -21,7 +52,7 @@ export class DraftStore {
     } catch {
       /* Storage is optional. */
     }
-    const initial = { text, images: [] };
+    const initial: Draft = { text, attachments: [] };
     this.#drafts.set(scope, initial);
     return initial;
   }
@@ -36,28 +67,22 @@ export class DraftStore {
       /* Retain the in-memory draft if storage is unavailable. */
     }
   }
-  // A return, rejected send, or another attachment can replace the draft while I/O is pending.
-  appendImage(scope: string, image: PendingPromptImage) {
+  removeAttachment(scope: string, id: string) {
     const draft = this.get(scope);
-    const total = draft.images.reduce((sum, item) => sum + item.data.length, image.data.length);
-    if (total > MAX_PROMPT_IMAGES_TOTAL_BASE64_CHARACTERS) {
-      draft.attachmentError ??= "部分图片未添加：图片总大小超限，请减少图片数量。";
-      return;
-    }
-    draft.images.push(image);
+    const index = draft.attachments.findIndex((item) => item.id === id);
+    if (index >= 0) draft.attachments.splice(index, 1).forEach(release);
+    delete draft.attachmentError;
   }
-  appendMention(scope: string, mention: string) {
-    const draft = this.get(scope);
-    const addition = draft.text && !/\s$/.test(draft.text) ? " " + mention : mention;
-    this.set(scope, { ...draft, text: draft.text + addition });
-    return addition;
+  dispose() {
+    for (const draft of [...this.#sending.values(), ...this.#drafts.values()])
+      draft.attachments.forEach(release);
   }
   prepend(scope: string, content: Draft) {
     const draft = this.get(scope);
     this.set(scope, {
       ...draft,
       text: [content.text, draft.text].filter(Boolean).join("\n"),
-      images: [...content.images, ...draft.images],
+      attachments: [...content.attachments, ...draft.attachments],
     });
   }
   busy(scope: string) {
@@ -68,7 +93,7 @@ export class DraftStore {
     const id = retry?.command === command ? retry.id : crypto.randomUUID();
     this.#retry.delete(scope);
     this.#sending.set(scope, { ...this.get(scope), command, id });
-    this.set(scope, { text: "", images: [] });
+    this.set(scope, { text: "", attachments: [] });
     return id;
   }
   finish(scope: string, status: "accepted" | "unknown" | "rejected") {
@@ -77,6 +102,9 @@ export class DraftStore {
     this.#sending.delete(scope);
     if (status === "unknown") this.#retry.set(scope, sent);
     if (status !== "accepted") this.prepend(scope, sent);
-    else this.set(scope, this.get(scope));
+    else {
+      sent.attachments.forEach(release);
+      this.set(scope, this.get(scope));
+    }
   }
 }

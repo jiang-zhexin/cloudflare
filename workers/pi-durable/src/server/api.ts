@@ -323,16 +323,7 @@ const projectProvidersQuery = v.object({
 
 const uploadEnvFileQuery = v.object({
   filename: requiredText,
-  conversationId: v.optional(
-    v.pipe(
-      v.string(),
-      v.regex(/^[1-9]\d*$/, "Invalid conversationId"),
-      v.transform(Number),
-      v.safeInteger(),
-    ),
-  ),
-  envGrantId: v.optional(requiredText),
-  envCwd: optionalText,
+  envGrantId: requiredText,
 });
 
 const addMemberBody = v.object({
@@ -1679,9 +1670,7 @@ const api = baseApp
       {
         projectId,
         filename: query.filename,
-        conversationId: query.conversationId,
         envGrantId: query.envGrantId,
-        envCwd: query.envCwd,
         contentLength,
       },
       body,
@@ -1691,15 +1680,7 @@ const api = baseApp
       return c.json({ error: outcome.error }, outcome.status);
     }
 
-    return c.json(
-      {
-        filename: outcome.filename,
-        path: outcome.path,
-        size: outcome.size,
-        renamed: outcome.renamed,
-      },
-      201,
-    );
+    return c.json(outcome.attachment, 201);
   })
   .put("/projects/:projectId/settings", sValidator("json", updateSettingsBody), async (c) => {
     const { user } = c.get("auth");

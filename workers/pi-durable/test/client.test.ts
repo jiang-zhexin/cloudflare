@@ -8,7 +8,7 @@ import {
 import { test, expect, vi, assert, onTestFinished } from "vitest";
 
 import { ConversationModel } from "@/client/conversation-model.ts";
-import { DraftStore } from "@/client/draft.ts";
+import { DraftStore, uploadPending, localAttachment } from "@/client/draft.ts";
 import { PiSessionClient, Disconnected } from "@/client/session-client.ts";
 import {
   createInitialSessionState,
@@ -180,49 +180,47 @@ test("tool progress updates the owning assistant row without rebuilding precedin
   expect(next.tail[0]?.toolCalls?.[0]?.output).toBe("world");
 });
 
-test("late attachments merge with the current contents of the originating draft, not its sibling fork", () => {
-  const drafts = new DraftStore("user", "project");
-  const fork = "fork:1:5";
-  const image = {
-    id: "i",
-    mimeType: "image/png",
-    name: "i.png",
-    data: "YQ==",
-    previewUrl: "blob:test",
-  } as const;
-  drafts.set("1", { text: "parent", images: [] });
-  drafts.set(fork, { text: "editing", images: [] });
-  drafts.begin("1", "send");
-  drafts.set("1", { text: "later", images: [] });
-  drafts.finish("1", "rejected");
-  drafts.appendMention("1", '@"result 2.txt" ');
-  drafts.prepend("1", { text: "returned", images: [image] });
-  drafts.appendImage("1", { ...image, id: "new" });
-  drafts.appendImage(fork, { ...image, id: "edit" });
-  expect(drafts.get("1")).toMatchObject({
-    text: 'returned\nparent\nlater @"result 2.txt" ',
-    images: [{ id: "i" }, { id: "new" }],
+test("attachment upload retries keep order, reuse successful files and never retarget restored refs", async () => {
+  const first = localAttachment(new File(["a"], "a.txt"));
+  const second = localAttachment(new File(["b"], "b.txt"));
+  const files = [first, second];
+  const ref = (filename: string, grantId: string) => ({
+    filename,
+    path: "/" + filename,
+    size: 1,
+    grantId,
+    digest: "abc",
+    kind: "upload" as const,
+    token: "token",
   });
-  expect(drafts.get(fork)).toMatchObject({ text: "editing", images: [{ id: "edit" }] });
+  const upload = vi.fn(async (file: File) => ref(file.name, "a"));
+  upload.mockResolvedValueOnce(ref("a.txt", "a")).mockRejectedValueOnce(new Error("offline"));
+  await expect(uploadPending(files, "a", upload)).rejects.toThrow("offline");
+  const done = await uploadPending(files, "a", upload);
+  expect(done).toEqual([ref("a.txt", "a"), ref("b.txt", "a")]);
+  expect(upload).toHaveBeenCalledTimes(3);
+  const restored = { id: "old", name: "b.txt", ref: done[1]! };
+  expect(await uploadPending([first, restored], "b", async (file) => ref(file.name, "b"))).toEqual([
+    ref("a.txt", "b"),
+    ref("b.txt", "a"),
+  ]);
 });
 
-test("draft isolation, recovery before newer typing, and retry identity", () => {
+test("draft isolation, attachment recovery before newer typing, and retry identity", () => {
   const store = new DraftStore("a", "b");
-  const image = {
-    id: "1",
-    name: "test.png",
-    mimeType: "image/png",
-    data: "eA==",
-    previewUrl: "data:image/png;base64,eA==",
-  } as const;
-  store.set("1", { text: "one", images: [image] });
+  const file = localAttachment(new File(["test"], "test.txt"));
+  store.set("1", { text: "one", attachments: [file] });
   const id = store.begin("1", "send");
   store.finish("1", "unknown");
   expect(store.begin("1", "send")).toBe(id);
-  store.set("1", { text: "two", images: [] });
+  store.set("1", { text: "two", attachments: [] });
   store.finish("1", "rejected");
-  expect(store.get("1")).toEqual({ text: "one\ntwo", images: [image] });
-  expect(store.get("fork:1:2").text).toBe("");
+  expect(store.get("1")).toEqual({ text: "one\ntwo", attachments: [file] });
+  const fork = "fork:1:2";
+  store.prepend(fork, { text: "edit", attachments: [file] });
+  store.removeAttachment(fork, file.id);
+  expect(store.get(fork)).toEqual({ text: "edit", attachments: [] });
+  expect(store.get("1").attachments).toEqual([file]);
 });
 
 function connectedClient() {
@@ -264,7 +262,7 @@ test("each newly opened view requests private returns without a protocol flag", 
   assert(sent);
   const command = parseClientCommand(sent[0]);
   expect(command).toMatchObject({ type: "conversation.takeReturn", conversationId: 1 });
-  const returned = { text: "restored", images: [] };
+  const returned = { text: "restored", attachments: [] };
   socket.receive({
     type: "command.result",
     requestId: command.requestId,

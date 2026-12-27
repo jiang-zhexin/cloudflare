@@ -4,6 +4,7 @@ import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/provid
 import { configure } from "@earendil-works/pi-durable";
 import { test, expect } from "vitest";
 
+import { assertMovable } from "@/server/env/location.ts";
 import { requestKey, attributedInput, saveReturns, takeReturn, withdraw } from "@/server/inputs.ts";
 import { userMessage } from "@/shared/entries.ts";
 
@@ -31,7 +32,27 @@ test("author-scoped deduplication, withdrawal and private single-claim recovery 
     }) as const;
   const first = draft("1", "start", "0");
   const a = await root.submit(first, ctx);
-  const b = await root.submit(draft("2", "second", "0"), ctx);
+  await expect(h.commit((tx) => assertMovable(tx, root.id, false), ctx)).rejects.toThrow(
+    "正在执行",
+  );
+  const ref = {
+    kind: "file" as const,
+    grantId: "source",
+    path: "/code.ts",
+    filename: "code.ts",
+    token: "signed",
+  };
+  const b = await root.submit(
+    {
+      ...draft("2", "second", "0"),
+      ...attributedInput({ id: "2", name: "B" }, "second", [ref], {
+        context: "expanded",
+        images: [],
+      }),
+    },
+    ctx,
+  );
+  await expect(h.commit((tx) => assertMovable(tx, root.id, false), ctx)).rejects.toThrow("排队");
   expect(a.id).not.toBe(b.id);
   expect((await root.submit(first, ctx)).id).toBe(a.id);
   const third = draft("1", "[forged]\nbody", "3");
@@ -47,5 +68,5 @@ test("author-scoped deduplication, withdrawal and private single-claim recovery 
   expect(await takeReturn(h, root.id, "other")).toBeUndefined();
   expect((await takeReturn(h, root.id, "1"))?.text).toBe("[forged]\nbody");
   const results = await Promise.all([takeReturn(h, root.id, "2"), takeReturn(h, root.id, "2")]);
-  expect(results.filter(Boolean)).toEqual([{ text: "second", images: [] }]);
+  expect(results.filter(Boolean)).toEqual([{ text: "second", attachments: [ref] }]);
 });

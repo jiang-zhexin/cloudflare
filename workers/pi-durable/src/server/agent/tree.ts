@@ -11,6 +11,7 @@ import {
 
 import {
   isPromptEntry,
+  EnvironmentEntry,
   ScheduleReportEntry,
   scheduleReport,
   ScheduleTriggerEntry,
@@ -241,9 +242,11 @@ export function createConversationTreeBuilder(
     const first = entry.model?.[0];
 
     if (isPromptEntry(entry) && first?.role === "user") {
-      const { speaker, text, images } = userMessage(entry, first.content);
+      const { speaker, text, images, attachments } = userMessage(entry, first.content);
       const imageCount = images.length;
-      const textPreview = extractSingleLinePreview(text);
+      const textPreview = extractSingleLinePreview(
+        text || attachments?.map((a) => a.filename).join(", ") || "",
+      );
       const imageLabel =
         imageCount === 0 ? "" : imageCount === 1 ? "[图片]" : `[${imageCount} 张图片]`;
       const preview =
@@ -317,6 +320,22 @@ export function createConversationTreeBuilder(
       };
       nodes.push(node);
       activeTurn = node;
+      return;
+    }
+
+    if (EnvironmentEntry.is(entry)) {
+      activeTurn = null;
+      nodes.push({
+        id: `turn-${entry.id}`,
+        entryId: entry.id,
+        forkAtEntryId: entry.id,
+        conversationId,
+        role: "system",
+        speaker: "执行环境变更",
+        preview: entry.data.to,
+        toolCount: 0,
+        timestamp: first?.timestamp,
+      });
       return;
     }
 

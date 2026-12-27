@@ -29,6 +29,7 @@ import {
   compactionSummary,
   isPromptEntry,
   ScheduleReportEntry,
+  EnvironmentEntry,
   scheduleReport,
   ScheduleTriggerEntry,
   scheduleTrigger,
@@ -38,6 +39,7 @@ import {
 import {
   BUILTIN_SANDBOX_ENV_ID,
   isSupportedPromptImageMimeType,
+  type AttachmentRef,
   type ActiveUserBashState,
   type ConversationSummary,
   type ConversationTreeSnapshot,
@@ -158,6 +160,7 @@ export interface ContextUsageInfo {
 }
 
 export interface ChatMessageItem {
+  readonly attachments?: readonly AttachmentRef[];
   readonly key: string;
   readonly entryId?: number;
   readonly turnEndEntryId?: number;
@@ -574,9 +577,15 @@ function entryToChatMessage(
   const firstModelMessage = entry.model?.[0];
 
   if (isPromptEntry(entry) && firstModelMessage?.role === "user") {
-    const { speaker, text, images: blocks } = userMessage(entry, firstModelMessage.content);
+    const {
+      speaker,
+      text,
+      attachments,
+      images: blocks,
+    } = userMessage(entry, firstModelMessage.content);
     const images = blocks.map(extractImageBlock).filter((image) => image !== null);
     return {
+      attachments,
       key: `entry-${entry.id}`,
       entryId: entry.id,
       turnEndEntryId: entry.id,
@@ -657,6 +666,20 @@ function entryToChatMessage(
     };
   }
 
+  if (EnvironmentEntry.is(entry)) {
+    const { author, from, to } = entry.data;
+    return {
+      key: `entry-${entry.id}`,
+      entryId: entry.id,
+      turnEndEntryId: entry.id,
+      sourceConversationId: entry.conversationId,
+      role: "system",
+      speaker: "执行环境变更",
+      text: `${from} → ${to}`,
+      meta: author.name,
+      timestamp: firstModelMessage?.timestamp,
+    };
+  }
   if (ScheduleReportEntry.is(entry)) {
     const { runSeq } = entry.data;
     return {
@@ -1227,9 +1250,16 @@ function appendLive(
         });
         continue;
       }
-      const { speaker, text, author, images: blocks } = userMessage(queued.entry, queued.content);
+      const {
+        speaker,
+        text,
+        author,
+        attachments,
+        images: blocks,
+      } = userMessage(queued.entry, queued.content);
       const images = blocks.map(extractImageBlock).filter((image) => image !== null);
       items.push({
+        attachments,
         key: `inbox-${queued.id}`,
         role: "user",
         speaker,

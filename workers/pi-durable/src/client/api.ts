@@ -135,9 +135,7 @@ export interface EnvFileUploadProgress {
 
 export interface UploadProjectEnvFileOptions {
   readonly file: File;
-  readonly conversationId?: number;
-  readonly envGrantId?: string;
-  readonly envCwd?: string;
+  readonly envGrantId: string;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: EnvFileUploadProgress) => void;
 }
@@ -515,19 +513,14 @@ export const apiClient = {
     projectId: string,
     options: UploadProjectEnvFileOptions,
   ): Promise<UploadedEnvFile> {
-    const { file, conversationId, envGrantId, envCwd, signal, onProgress } = options;
+    const { file, envGrantId, signal, onProgress } = options;
     if (signal?.aborted) {
       return Promise.reject(new DOMException("上传已取消。", "AbortError"));
     }
 
     const path = `/api${rpc.projects[":projectId"].env.upload.$path({
       param: { projectId },
-      query: {
-        filename: file.name,
-        ...(conversationId === undefined ? {} : { conversationId: String(conversationId) }),
-        ...(envGrantId === undefined ? {} : { envGrantId }),
-        ...(envCwd !== undefined && envCwd.length > 0 ? { envCwd } : {}),
-      },
+      query: { filename: file.name, envGrantId },
     })}`;
 
     return new Promise<UploadedEnvFile>((resolve, reject) => {

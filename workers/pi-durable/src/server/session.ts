@@ -29,6 +29,7 @@ import {
   type Wake,
 } from "@earendil-works/pi-durable";
 import type { FileSearch } from "@earendil-works/pi-durable/env";
+import { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
 
@@ -45,7 +46,7 @@ import {
   InvalidClientCommand,
   isScopedModelType,
   isThinkingLevel,
-  MAX_ENV_UPLOAD_BYTES,
+  type AttachmentRef,
   normalizeScopedModelType,
   parseClientCommand,
   type ActiveUserBashState,
@@ -66,8 +67,7 @@ import getProjectEnvGrant from "../sql/get_project_env_grant.sql";
 import listProjectEnvGrants from "../sql/list_project_env_grants.sql";
 import { createChatHarnessOptions, type ProjectAgentSettings } from "./agent/chat.ts";
 import { startCompaction } from "./agent/compaction.ts";
-import type { LockedEnvPromptContext } from "./agent/remote-context.ts";
-import type { ConversationEnvContextStore } from "./agent/system-prompt.ts";
+import { EnvPromptDoc } from "./agent/remote-context.ts";
 import {
   collectCascadeDeleteIds,
   createConversationTreeBuilder,
@@ -84,10 +84,13 @@ import {
   type createProjectPowerShellToolExtension,
 } from "./env/client.ts";
 import { generateOpaqueToken, timingSafeEqualHex } from "./env/crypto.ts";
+import { recordMove, assertMovable, assertRevision } from "./env/location.ts";
 import { INTERNAL_ENV_CHANNEL_ID_HEADER } from "./env/relay.ts";
 import { attributedInput, requestKey, saveReturns, takeReturn, withdraw } from "./inputs.ts";
 import { ProjectMcpManager } from "./mcp.ts";
 import { EnvMcpManager } from "./mcp/env.ts";
+import { expandAttachments, fileReference } from "./media/attachments.ts";
+import { SHARED_FILE_STREAM_CHUNK_BYTES, SHARED_FILE_OPEN_TIMEOUT_MS } from "./media/core.ts";
 import {
   buildSharedFileStoredName,
   extractEntryImage,
@@ -102,9 +105,9 @@ import {
   signEntryImageToken,
   signInboxImageToken,
   signSharedFileToken,
-  WINDOWS_RESERVED_FILENAME_RE,
   type ExtractedImageBinary,
 } from "./media/core.ts";
+import { uploadAttachment, type UploadEnvFileOptions } from "./media/upload.ts";
 import { ProjectView, type ProjectChange } from "./project-view.ts";
 import { D1ProjectCredentialStore, D1ProjectModelsStore } from "./providers/credentials.ts";
 import {
@@ -131,7 +134,6 @@ export const INTERNAL_USER_NAME_HEADER = "x-pi-user-name";
 const PROJECT_ID_STORAGE_KEY = "app:project-id";
 const SETTINGS_STORAGE_KEY = "app:settings";
 const CONVERSATION_META_STORAGE_KEY = "app:conversation-meta";
-const CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX = "app:env-ctx:";
 const MEDIA_SECRET_STORAGE_KEY = "app:media-secret";
 const HEARTBEAT_MS = 60_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
@@ -141,15 +143,9 @@ const FILE_SEARCH_IDLE_TTL_MS = 45_000;
 const FILE_SEARCH_TIMEOUT_MS = 4_000;
 const FILE_SEARCH_DEFAULT_LIMIT = 20;
 const FILE_SEARCH_DEFER_DIRS = ["node_modules", ".next", "dist", "target", ".venv", "__pycache__"];
-const ENV_UPLOAD_CHUNK_BYTES = 512 * 1024;
-const SHARED_FILE_STREAM_CHUNK_BYTES = 512 * 1024;
-const SHARED_FILE_OPEN_TIMEOUT_MS = 30_000;
+
 const SHARED_FILE_CHUNK_TIMEOUT_MS = 30_000;
-const ENV_UPLOAD_TIMEOUT_MS = 5 * 60_000;
-// Target ext4-compatible filenames (255 bytes per component, including any de-duplication suffix).
-const ENV_UPLOAD_MAX_FILENAME_BYTES = 255;
-const ENV_UPLOAD_MAX_DEDUP_ATTEMPTS = 1_000;
-const UTF8_ENCODER = new TextEncoder();
+
 const USER_BASH_MAX_LINES = 2_000;
 const USER_BASH_MAX_BYTES = 50 * 1024;
 const USER_BASH_STREAM_INTERVAL_MS = 100;
@@ -208,6 +204,7 @@ function formatUserBashModelText(data: UserBashEntryData): string {
 type ConversationCommandReceipt = {
   command: "prompt.submit" | "conversation.fork" | "bash.exec";
   started?: boolean;
+  sourceId?: ConversationId;
   conversationId: ConversationId;
 };
 
@@ -337,90 +334,6 @@ function hasAgentExtension(extensions: AgentState["extensions"], name: string): 
   return extensions.add?.includes(name) === true && extensions.remove?.includes(name) !== true;
 }
 
-export interface UploadEnvFileOptions {
-  readonly projectId: string;
-  readonly filename: string;
-  readonly conversationId?: number;
-  readonly envGrantId?: string;
-  readonly envCwd?: string | null;
-  readonly contentLength?: number;
-}
-
-export type UploadEnvFileOutcome =
-  | {
-      readonly ok: true;
-      readonly filename: string;
-      readonly path: string;
-      readonly size: number;
-      readonly renamed: boolean;
-    }
-  | {
-      readonly ok: false;
-      readonly status: 400 | 404 | 409 | 413 | 502 | 503;
-      readonly error: string;
-    };
-
-function utf8ByteLength(value: string): number {
-  return UTF8_ENCODER.encode(value).byteLength;
-}
-
-function truncateUtf8(value: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  if (utf8ByteLength(value) <= maxBytes) return value;
-  let result = "";
-  let bytes = 0;
-  for (const ch of value) {
-    const chBytes = utf8ByteLength(ch);
-    if (bytes + chBytes > maxBytes) break;
-    result += ch;
-    bytes += chBytes;
-  }
-  return result;
-}
-
-function splitFilenameParts(name: string): { readonly stem: string; readonly ext: string } {
-  const dot = name.lastIndexOf(".");
-  if (dot > 0 && dot < name.length - 1) {
-    return { stem: name.slice(0, dot), ext: name.slice(dot) };
-  }
-  return { stem: name, ext: "" };
-}
-
-function formatUploadFilename(stem: string, ext: string, suffix?: string): string {
-  const suffixText = suffix === undefined ? "" : ` (${suffix})`;
-  const tailBytes = utf8ByteLength(suffixText) + utf8ByteLength(ext);
-  const maxStemBytes = Math.max(1, ENV_UPLOAD_MAX_FILENAME_BYTES - tailBytes);
-  const clampedStem = truncateUtf8(stem, maxStemBytes) || "file";
-  if (utf8ByteLength(clampedStem) + tailBytes <= ENV_UPLOAD_MAX_FILENAME_BYTES) {
-    return `${clampedStem}${suffixText}${ext}`;
-  }
-  const maxExtBytes = Math.max(
-    0,
-    ENV_UPLOAD_MAX_FILENAME_BYTES - utf8ByteLength(clampedStem) - utf8ByteLength(suffixText),
-  );
-  return `${clampedStem}${suffixText}${truncateUtf8(ext, maxExtBytes)}`;
-}
-
-function sanitizeUploadFilename(raw: string, isWindows: boolean): string | null {
-  const stripped = raw.replace(/\p{Cc}/gu, "").trim();
-  if (!stripped || stripped === "." || stripped === ".." || /[\\/]/.test(stripped)) {
-    return null;
-  }
-  let name = stripped;
-  if (isWindows) {
-    name = name.replace(/[<>:"|?*]/g, "_").replace(/[. ]+$/, "");
-    if (!name || name === "." || name === "..") {
-      return null;
-    }
-    const { stem, ext } = splitFilenameParts(name);
-    if (WINDOWS_RESERVED_FILENAME_RE.test(stem)) {
-      name = `_${stem}${ext}`;
-    }
-  }
-  const { stem, ext } = splitFilenameParts(name);
-  return formatUploadFilename(stem, ext);
-}
-
 export class ProjectSession extends DurableObject<Env> {
   #harness!: Harness;
   #credentials!: D1ProjectCredentialStore;
@@ -440,7 +353,6 @@ export class ProjectSession extends DurableObject<Env> {
   #scheduleRunnerTask!: ScheduleRunnerTaskType;
   #mediaKey!: CryptoKey;
   readonly #installedBuiltinExtensions = new Set<string>();
-  readonly #envContextCache = new Map<number, LockedEnvPromptContext | null>();
   #projectId: string | undefined;
   #settings: ProjectAgentSettings = {};
   #conversationMeta: Record<string, ConversationMetaEntry> = {};
@@ -449,8 +361,8 @@ export class ProjectSession extends DurableObject<Env> {
   readonly #projectQueue = new KeyedSerialQueue<"project">();
   readonly #projectView = new ProjectView();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
-  readonly #compactionAdmissions = new KeyedSerialQueue<ConversationId>();
-  readonly #envUploadNameQueue = new KeyedSerialQueue<string>();
+  readonly #admissions = new KeyedSerialQueue<ConversationId>();
+  readonly #images = createCloudflarePiImages();
   readonly #fileSearches = new Map<string, CachedFileSearch>();
   readonly #activeUserBash = new Map<ConversationId, ActiveUserBash>();
   #alarmWrites: Promise<void> = Promise.resolve();
@@ -572,15 +484,12 @@ export class ProjectSession extends DurableObject<Env> {
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     let harness: Harness;
     try {
-      const envContextStore: ConversationEnvContextStore = {
-        get: (conversationId) => this.#getLockedEnvContext(conversationId),
-        set: (conversationId, snapshot) => this.#setLockedEnvContext(conversationId, snapshot),
-      };
       const scopedModels = createScopedProjectModels(this.#models, (type, provider, modelId) =>
         isModelIncluded({ provider, modelId, type }, this.#settings.enabledModels),
       );
       const { harnessOptions, powershellToolExtension, scheduleRunnerTask } =
         createChatHarnessOptions({
+          images: this.#images,
           models: scopedModels,
           sandbox,
           registry: this.#registry,
@@ -588,7 +497,7 @@ export class ProjectSession extends DurableObject<Env> {
           resolveEnv: (target, context) => this.#envManager.resolveEnvForTarget(target, context),
           getEnvMeta: (env) => this.#envManager.getResolvedEnvMeta(env),
           envMcp: this.#envMcp,
-          envContextStore,
+          harness: () => this.#harness,
         });
       this.#powershellToolExtension = powershellToolExtension;
       this.#scheduleRunnerTask = scheduleRunnerTask;
@@ -857,46 +766,6 @@ export class ProjectSession extends DurableObject<Env> {
     await this.#publishProject("environments");
   }
 
-  async #getLockedEnvContext(
-    conversationId: ConversationId,
-  ): Promise<LockedEnvPromptContext | undefined> {
-    const id = Number(conversationId);
-    const cached = this.#envContextCache.get(id);
-    if (cached !== undefined) {
-      return cached ?? undefined;
-    }
-    const stored = await this.ctx.storage.get<LockedEnvPromptContext>(
-      `${CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX}${id}`,
-    );
-    this.#envContextCache.set(id, stored ?? null);
-    return stored;
-  }
-
-  async #setLockedEnvContext(
-    conversationId: ConversationId,
-    snapshot: LockedEnvPromptContext,
-  ): Promise<void> {
-    const id = Number(conversationId);
-    await this.ctx.storage.put(`${CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX}${id}`, snapshot);
-    this.#envContextCache.set(id, snapshot);
-  }
-
-  async #copyLockedEnvContext(sourceId: ConversationId, targetId: ConversationId): Promise<void> {
-    const snapshot = await this.#getLockedEnvContext(sourceId);
-    if (snapshot !== undefined) {
-      await this.#setLockedEnvContext(targetId, snapshot);
-    }
-  }
-
-  async #deleteLockedEnvContexts(conversationIds: readonly number[]): Promise<void> {
-    if (conversationIds.length === 0) return;
-    const keys = conversationIds.map((id) => `${CONVERSATION_ENV_CONTEXT_STORAGE_PREFIX}${id}`);
-    await this.ctx.storage.delete(keys);
-    for (const id of conversationIds) {
-      this.#envContextCache.delete(id);
-    }
-  }
-
   #resolveEffectiveDefaultEnvGrantId(availableGrantIds?: ReadonlySet<string>): string {
     const stored = this.#settings.defaultEnvGrantId;
     if (stored === undefined) {
@@ -908,35 +777,24 @@ export class ProjectSession extends DurableObject<Env> {
     return BUILTIN_SANDBOX_ENV_ID;
   }
 
-  async #resolveRequestedEnvGrant(grantId: string): Promise<{
-    readonly id: string;
-    readonly defaultCwd: string;
-    readonly hasPowerShell: boolean;
-  }> {
-    if (isBuiltinSandboxEnvId(grantId)) {
-      return {
-        id: BUILTIN_SANDBOX_ENV_ID,
-        defaultCwd: BUILTIN_SANDBOX_DEFAULT_CWD,
-        hasPowerShell: false,
-      };
-    }
-    const projectId = this.#projectId;
-    if (projectId === undefined) {
-      throw new Error("项目未初始化，无法绑定执行环境。");
-    }
-    const grant = await getProjectEnvGrant.run(this.env.DB, {
-      id: grantId,
-      project_id: projectId,
-    });
-    if (grant === null) {
-      throw new Error("所选执行环境不存在或已被撤销，请重新选择。");
-    }
-    const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
-    return {
-      id: grant.id,
-      defaultCwd: grant.default_cwd,
-      hasPowerShell: hostOs === "windows",
-    };
+  async #resolveLocation(grantId: string, cwd?: string | null) {
+    const context = withAbortSignal(
+      AbortSignal.timeout(SHARED_FILE_OPEN_TIMEOUT_MS),
+      BACKGROUND_CONTEXT,
+    );
+    const target = await this.#envManager.resolveDetailedEnvByGrant(
+      grantId,
+      cwd?.trim() || undefined,
+      context,
+    );
+    // Keep the built-in sandbox lazy until a custom location needs validation.
+    if (isBuiltinSandboxEnvId(grantId) && target.cwd === BUILTIN_SANDBOX_DEFAULT_CWD)
+      return { id: grantId, cwd: target.cwd, hasPowerShell: false };
+    const placed = await target.env.canonicalPath(target.cwd, context);
+    if (!placed.ok) throw new Error("工作目录不存在或不可访问。");
+    const info = await target.env.fileInfo(placed.value, context);
+    if (!info.ok || info.value.kind !== "directory") throw new Error("请选择有效的工作目录。");
+    return { id: grantId, cwd: placed.value, hasPowerShell: target.remoteInfo.os === "windows" };
   }
 
   async getSettings(projectId?: string): Promise<ProjectSettingsSnapshot> {
@@ -1341,180 +1199,14 @@ export class ProjectSession extends DurableObject<Env> {
     };
   }
 
-  async uploadEnvFile(
-    options: UploadEnvFileOptions,
-    body: ReadableStream<Uint8Array>,
-  ): Promise<UploadEnvFileOutcome> {
+  async uploadEnvFile(options: UploadEnvFileOptions, body: ReadableStream<Uint8Array>) {
     await this.#ensureProjectId(options.projectId);
-
-    if (options.contentLength !== undefined && options.contentLength > MAX_ENV_UPLOAD_BYTES) {
-      await body.cancel().catch(() => undefined);
-      return { ok: false, status: 413, error: "文件大小超过 100 MiB 限制。" };
-    }
-
-    let grantId: string;
-    let cwd: string | undefined;
-    if (options.conversationId !== undefined) {
-      const cid = options.conversationId as ConversationId;
-      try {
-        await this.#requireConversation(cid);
-      } catch {
-        await body.cancel().catch(() => undefined);
-        return { ok: false, status: 404, error: "对话不存在。" };
-      }
-      const bound = await this.#harness.commit(async (tx) => {
-        const [envDoc, agentDoc] = await Promise.all([
-          tx.doc(ConversationEnvDoc, cid),
-          tx.doc(AgentDoc, cid),
-        ]);
-        return { grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agentDoc.cwd };
-      }, BACKGROUND_CONTEXT);
-      grantId = bound.grantId;
-      cwd = bound.cwd;
-    } else {
-      grantId = options.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
-      cwd = options.envCwd ?? undefined;
-    }
-
-    const context = withAbortSignal(AbortSignal.timeout(ENV_UPLOAD_TIMEOUT_MS), BACKGROUND_CONTEXT);
-    let resolved;
-    try {
-      resolved = await this.#envManager.resolveDetailedEnvByGrant(grantId, cwd, context);
-    } catch (error) {
-      await body.cancel().catch(() => undefined);
-      const message = error instanceof Error ? error.message : "无法连接到目标执行环境。";
-      const status = message.includes("已撤销") ? 409 : 503;
-      return { ok: false, status, error: message };
-    }
-
-    const isWindows =
-      resolved.remoteInfo.os === "windows" || resolved.remoteInfo.separator === "\\";
-    const sanitized = sanitizeUploadFilename(options.filename, isWindows);
-    if (sanitized === null) {
-      await body.cancel().catch(() => undefined);
-      return { ok: false, status: 400, error: "文件名不合法，不能包含路径分隔符或控制字符。" };
-    }
-
-    const { stem, ext } = splitFilenameParts(sanitized);
-    const queueKey = `${resolved.grantId}\0${resolved.cwd}`;
-
-    let savedFilename: string;
-    try {
-      savedFilename = await this.#envUploadNameQueue.run(queueKey, async () => {
-        for (let attempt = 0; attempt <= ENV_UPLOAD_MAX_DEDUP_ATTEMPTS; attempt += 1) {
-          const candidate =
-            attempt === 0
-              ? formatUploadFilename(stem, ext)
-              : attempt < ENV_UPLOAD_MAX_DEDUP_ATTEMPTS
-                ? formatUploadFilename(stem, ext, String(attempt))
-                : formatUploadFilename(stem, ext, crypto.randomUUID().slice(0, 8));
-          const exists = await resolved.env.exists(candidate, context);
-          if (!exists.ok) {
-            throw new Error(exists.error.message || "无法检查目标目录中的文件。");
-          }
-          if (!exists.value) {
-            const created = await resolved.env.writeFile(candidate, new Uint8Array(0), context);
-            if (!created.ok) {
-              throw new Error(created.error.message || "无法在执行环境中创建文件。");
-            }
-            return candidate;
-          }
-        }
-        throw new Error("同名文件数量过多，无法生成唯一文件名。");
-      });
-    } catch (error) {
-      await body.cancel().catch(() => undefined);
-      return {
-        ok: false,
-        status: 502,
-        error: error instanceof Error ? error.message : "写入执行环境失败。",
-      };
-    }
-
-    const cleanupPartial = async () => {
-      const cleanupContext = withAbortSignal(AbortSignal.timeout(10_000), BACKGROUND_CONTEXT);
-      await resolved.env
-        .remove(savedFilename, { force: true }, cleanupContext)
-        .catch(() => undefined);
-    };
-
-    const reader = body.getReader();
-    let totalBytes = 0;
-    let buffered: Uint8Array[] = [];
-    let bufferedBytes = 0;
-
-    const flushBuffered = async () => {
-      if (bufferedBytes === 0) return;
-      let payload: Uint8Array;
-      if (buffered.length === 1 && buffered[0] !== undefined) {
-        payload = buffered[0];
-      } else {
-        payload = new Uint8Array(bufferedBytes);
-        let offset = 0;
-        for (const part of buffered) {
-          payload.set(part, offset);
-          offset += part.byteLength;
-        }
-      }
-      buffered = [];
-      bufferedBytes = 0;
-      const appended = await resolved.env.appendFile(savedFilename, payload, context);
-      if (!appended.ok) {
-        throw new Error(appended.error.message || "写入文件内容失败。");
-      }
-    };
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value.byteLength === 0) continue;
-
-        totalBytes += value.byteLength;
-        if (totalBytes > MAX_ENV_UPLOAD_BYTES) {
-          await reader.cancel().catch(() => undefined);
-          await cleanupPartial();
-          return { ok: false, status: 413, error: "文件大小超过 100 MiB 限制。" };
-        }
-
-        buffered.push(value);
-        bufferedBytes += value.byteLength;
-        if (bufferedBytes >= ENV_UPLOAD_CHUNK_BYTES) {
-          await flushBuffered();
-        }
-      }
-
-      if (options.contentLength !== undefined && totalBytes !== options.contentLength) {
-        await cleanupPartial();
-        return { ok: false, status: 400, error: "文件上传未完整接收，请重试。" };
-      }
-
-      await flushBuffered();
-    } catch (error) {
-      await reader.cancel().catch(() => undefined);
-      await cleanupPartial();
-      return {
-        ok: false,
-        status: 502,
-        error: error instanceof Error ? error.message : "上传文件到执行环境失败。",
-      };
-    } finally {
-      reader.releaseLock();
-    }
-
-    const cachedSearch = this.#fileSearches.get(queueKey);
-    if (cachedSearch !== undefined) {
-      this.#closeFileSearchEntry(cachedSearch);
-    }
-
-    const resolvedPath = await resolved.env.absolutePath(savedFilename, context);
-    return {
-      ok: true,
-      filename: savedFilename,
-      path: resolvedPath.ok ? resolvedPath.value : savedFilename,
-      size: totalBytes,
-      renamed: savedFilename !== options.filename.trim(),
-    };
+    return uploadAttachment(
+      (grantId, ctx) => this.#envManager.resolveDetailedEnvByGrant(grantId, undefined, ctx),
+      this.#mediaKey,
+      options,
+      body,
+    );
   }
 
   async kickUser(userId: string): Promise<number> {
@@ -1553,7 +1245,6 @@ export class ProjectSession extends DurableObject<Env> {
     this.#closeAllFileSearches();
     this.#envMcp.close();
     this.#envManager.closeAll();
-    this.#envContextCache.clear();
     await this.#mcpClients.close();
     await this.#harness.close(BACKGROUND_CONTEXT);
     await this.#sandbox.close().catch(() => undefined);
@@ -1696,18 +1387,26 @@ export class ProjectSession extends DurableObject<Env> {
     }
   }
 
-  #assertModelSupportsImages(model: ModelRef | undefined, count: number): void {
-    if (model === undefined) {
-      throw new Error("请先选择一个支持图像输入的模型后再发送图片。");
-    }
-    const resolved = this.#models.getModel(model.provider, model.modelId);
-    if (resolved === undefined || !resolved.input.includes("image")) {
-      throw new Error("当前模型不支持图像输入，请切换到支持图像的模型后再发送图片。");
-    }
-    const limit = maxPromptImages(resolved.inputLimits?.images);
-    if (limit !== undefined && count > limit) {
+  async #prepareInput(
+    author: Author,
+    text: string,
+    attachments: AttachmentRef[],
+    model?: ModelRef,
+  ) {
+    if (!attachments.length) return attributedInput(author, text, []);
+    const resolved = model && this.#models.getModel(model.provider, model.modelId);
+    const expansion = await expandAttachments(
+      attachments,
+      this.#mediaKey,
+      resolved,
+      this.#images,
+      async (grantId, ctx) =>
+        (await this.#envManager.resolveDetailedEnvByGrant(grantId, undefined, ctx)).env,
+    );
+    const limit = maxPromptImages(resolved?.inputLimits?.images);
+    if (limit !== undefined && expansion.images.length > limit)
       throw new Error(`当前模型最多支持${limit}张图片，请减少图片数量或切换模型。`);
-    }
+    return attributedInput(author, text, attachments, expansion);
   }
 
   async #resolveConversationEffectiveModel(
@@ -1722,6 +1421,76 @@ export class ProjectSession extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  async #createRoot(input: Extract<ClientCommand, { type: "prompt.submit" | "bash.exec" }>) {
+    if (input.model !== undefined) {
+      this.#assertAllowedModel(input.model);
+    }
+    const effectiveModel = input.model ?? this.#settings.defaultModel;
+
+    const requestedGrantId = input.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
+    const resolvedEnvGrant = await this.#resolveLocation(requestedGrantId, input.envCwd);
+    const { cwd: resolvedCwd, hasPowerShell: resolvedPowerShell } = resolvedEnvGrant;
+
+    const result = await this.#harness.commit(async (tx) => {
+      const doc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
+      const existing = doc.receipt;
+      if (existing !== undefined) {
+        return { conversationId: existing.conversationId, created: false };
+      }
+      const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
+      const clampedThinking = this.#clampThinkingLevelForModel(
+        effectiveModel,
+        input.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
+      );
+      await configure(tx, conv.id, {
+        model: input.model,
+        thinkingLevel:
+          input.model === undefined && input.thinkingLevel === undefined
+            ? undefined
+            : clampedThinking,
+        extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
+        cwd: resolvedCwd,
+      });
+      const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
+      envDoc.grantId = resolvedEnvGrant.id;
+      doc.receipt = {
+        command: input.type,
+        conversationId: conv.id,
+      };
+      return { conversationId: conv.id, created: true };
+    }, BACKGROUND_CONTEXT);
+    return {
+      created: result.created,
+      conversation: await this.#requireConversation(result.conversationId),
+    };
+  }
+
+  async #binding(id: ConversationId) {
+    const bound = await this.#harness.commit(async (tx) => {
+      const env = await tx.doc(ConversationEnvDoc, id);
+      const agent = await tx.doc(AgentDoc, id);
+      return {
+        grantId: env.grantId ?? BUILTIN_SANDBOX_ENV_ID,
+        cwd: agent.cwd,
+        hasPowerShell: hasAgentExtension(agent.extensions, POWERSHELL_TOOL_EXTENSION_NAME),
+      };
+    }, BACKGROUND_CONTEXT);
+    if (isBuiltinSandboxEnvId(bound.grantId))
+      return { ...bound, cwd: bound.cwd ?? BUILTIN_SANDBOX_DEFAULT_CWD, grant: undefined };
+    const projectId = this.#projectId;
+    const grant =
+      projectId === undefined
+        ? null
+        : await getProjectEnvGrant.run(this.env.DB, {
+            id: bound.grantId,
+            project_id: projectId,
+          });
+    if (grant === null) {
+      throw new Error("该对话绑定的执行环境已被撤销，请切换或分叉至其他环境。");
+    }
+    return { ...bound, cwd: bound.cwd ?? grant.default_cwd, grant };
+  }
+
   async #submitPromptInternal(
     author: Author,
     input: Extract<ClientCommand, { type: "prompt.submit" }>,
@@ -1730,123 +1499,74 @@ export class ProjectSession extends DurableObject<Env> {
     readonly created: boolean;
     readonly submissionId: SubmissionId;
   }> {
-    const images = input.images ?? [];
+    const attachments = input.attachments ?? [];
     const text = input.content ?? "";
-    if (text.length === 0 && images.length === 0) {
-      throw new Error("请输入消息内容或添加至少一张图片。");
-    }
+    const model =
+      input.conversationId === undefined
+        ? (input.model ?? this.#settings.defaultModel)
+        : attachments.length
+          ? await this.#resolveConversationEffectiveModel(input.conversationId as ConversationId)
+          : undefined;
+    const prepared = await this.#prepareInput(author, text, attachments, model);
 
-    let conversation: Conversation;
-    let created = false;
-    if (input.conversationId === undefined) {
-      if (input.model !== undefined) {
-        this.#assertAllowedModel(input.model);
-      }
-      const effectiveModel = input.model ?? this.#settings.defaultModel;
-      if (images.length > 0) {
-        this.#assertModelSupportsImages(effectiveModel, images.length);
-      }
+    const { conversation, created } =
+      input.conversationId === undefined
+        ? await this.#createRoot(input)
+        : {
+            conversation: await this.#requireConversation(input.conversationId as ConversationId),
+            created: false,
+          };
 
-      const requestedGrantId = input.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
-      const resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
-      const resolvedCwd = input.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
-      const resolvedPowerShell = resolvedEnvGrant.hasPowerShell;
-
-      const result = await this.#harness.commit(async (tx) => {
-        const doc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
-        const existing = doc.receipt;
-        if (existing !== undefined) {
-          return { conversationId: existing.conversationId, created: false };
-        }
-        const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
-        const clampedThinking = this.#clampThinkingLevelForModel(
-          effectiveModel,
-          input.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
-        );
-        await configure(tx, conv.id, {
-          model: input.model,
-          thinkingLevel:
-            input.model === undefined && input.thinkingLevel === undefined
-              ? undefined
-              : clampedThinking,
-          extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
-          cwd: resolvedCwd,
-        });
-        const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
-        envDoc.grantId = resolvedEnvGrant.id;
-        doc.receipt = {
-          command: "prompt.submit",
-          conversationId: conv.id,
-        };
-        return { conversationId: conv.id, created: true };
-      }, BACKGROUND_CONTEXT);
-      created = result.created;
-      conversation = await this.#requireConversation(result.conversationId);
-    } else {
-      conversation = await this.#requireConversation(input.conversationId as ConversationId);
-      const boundState = await this.#harness.commit(async (tx) => {
-        const envDoc = await tx.doc(ConversationEnvDoc, conversation.id);
-        const agent = await tx.doc(AgentDoc, conversation.id);
-        return {
-          grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID,
-          hasPowerShellExtension: hasAgentExtension(
-            agent.extensions,
-            POWERSHELL_TOOL_EXTENSION_NAME,
-          ),
-        };
-      }, BACKGROUND_CONTEXT);
-      if (!isBuiltinSandboxEnvId(boundState.grantId)) {
-        const projectId = this.#projectId;
-        const grant =
-          projectId === undefined
-            ? null
-            : await getProjectEnvGrant.run(this.env.DB, {
-                id: boundState.grantId,
-                project_id: projectId,
-              });
-        if (grant === null) {
-          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉至云端沙盒。");
-        }
-        const hostOs = await this.#envManager.resolveHostOsForGrant(grant);
-        if (hostOs !== undefined) {
-          const wantPowerShell = hostOs === "windows";
-          if (wantPowerShell !== boundState.hasPowerShellExtension) {
-            await this.#harness.commit(async (tx) => {
-              await configure(tx, conversation.id, {
-                extensions: wantPowerShell ? { add: [this.#powershellToolExtension] } : null,
-              });
-            }, BACKGROUND_CONTEXT);
+    const submit = async () => {
+      if (!created) {
+        const bound = await this.#binding(conversation.id);
+        if (bound.grant) {
+          const hostOs = await this.#envManager.resolveHostOsForGrant(bound.grant);
+          if (hostOs !== undefined) {
+            const wantPowerShell = hostOs === "windows";
+            if (wantPowerShell !== bound.hasPowerShell) {
+              await this.#harness.commit(async (tx) => {
+                await configure(tx, conversation.id, {
+                  extensions: wantPowerShell ? { add: [this.#powershellToolExtension] } : null,
+                });
+              }, BACKGROUND_CONTEXT);
+            }
           }
         }
       }
-      if (images.length > 0) {
-        const effectiveModel = await this.#resolveConversationEffectiveModel(conversation.id);
-        this.#assertModelSupportsImages(effectiveModel, images.length);
+      if (created) {
+        const chars = [...(text.trim() || attachments[0]?.filename || "").replace(/\s+/g, " ")];
+        if (chars.length > 0) {
+          const title =
+            chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
+          await this.#setConversationTitle(conversation.id, title);
+        }
+        await this.#publishProject("topology");
       }
-    }
 
-    if (created) {
-      const chars = [...text.trim().replace(/\s+/g, " ")];
-      if (chars.length > 0) {
-        const title =
-          chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
-        await this.#setConversationTitle(conversation.id, title);
-      }
-      await this.#publishProject("topology");
-    }
+      await this.#arm({ ...this.#harness.wake(), active: true });
+      const submission = await conversation.submit(
+        {
+          type: "input",
+          ...prepared,
+          requestId: input.requestId,
+          whenBusy: input.whenBusy,
+        },
+        BACKGROUND_CONTEXT,
+      );
 
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const submission = await conversation.submit(
-      {
-        type: "input",
-        ...attributedInput(author, text, images),
-        requestId: input.requestId,
-        whenBusy: input.whenBusy,
-      },
-      BACKGROUND_CONTEXT,
-    );
+      return { conversationId: conversation.id, created, submissionId: submission.id };
+    };
+    return input.conversationId === undefined ? this.#admitNew(conversation.id, submit) : submit();
+  }
 
-    return { conversationId: conversation.id, created, submissionId: submission.id };
+  // Publication makes a new conversation addressable by other sockets before its initial input is placed.
+  #admitNew<T>(id: ConversationId, operation: () => Promise<T>) {
+    return this.#admissions.run(id, async () => {
+      const env = await this.#harness.snapshot(ConversationEnvDoc, id, BACKGROUND_CONTEXT);
+      assertRevision(env?.revision, 0);
+      return operation();
+    });
   }
 
   async #forkConversationInternal(
@@ -1859,18 +1579,27 @@ export class ProjectSession extends DurableObject<Env> {
     readonly submissionId?: SubmissionId;
   }> {
     await this.#requireConversation(sourceId);
-    const images = input.initialImages ?? [];
+    // An explicit destination also permits recovery from a revoked source.
+    if (!input.envGrantId) await this.#binding(sourceId);
     const initialText = input.initialPrompt ?? "";
-    const hasInitialInput = initialText.length > 0 || images.length > 0;
-
-    if (images.length > 0) {
-      const effectiveModel = await this.#resolveConversationEffectiveModel(sourceId);
-      this.#assertModelSupportsImages(effectiveModel, images.length);
-    }
+    const attachments = input.attachments ?? [];
+    const prepared =
+      initialText || attachments.length
+        ? await this.#prepareInput(
+            author,
+            initialText,
+            attachments,
+            await this.#resolveConversationEffectiveModel(sourceId),
+          )
+        : undefined;
+    const target = input.envGrantId
+      ? await this.#resolveLocation(input.envGrantId, input.envCwd)
+      : undefined;
 
     const forkResult = await this.#harness.commit(async (tx) => {
       const receiptDoc = await tx.doc(ConversationCommandReceipts, input.requestId, null);
       if (receiptDoc.receipt !== undefined) {
+        if (receiptDoc.receipt.sourceId !== sourceId) throw new Error("分叉请求与原对话不匹配。");
         return {
           conversationId: receiptDoc.receipt.conversationId,
           created: false,
@@ -1952,48 +1681,33 @@ export class ProjectSession extends DurableObject<Env> {
 
       const sourceAgent = await tx.doc(AgentDoc, sourceId);
       const sourceEnv = await tx.doc(ConversationEnvDoc, sourceId);
-      const copiedModel = sourceAgent.model;
-      const copiedThinking = sourceAgent.thinkingLevel;
-      const copiedGrantId = input.resetEnv
-        ? BUILTIN_SANDBOX_ENV_ID
-        : (sourceEnv.grantId ?? BUILTIN_SANDBOX_ENV_ID);
-      const copiedCwd = input.resetEnv
-        ? BUILTIN_SANDBOX_DEFAULT_CWD
-        : (sourceAgent.cwd ??
-          (isBuiltinSandboxEnvId(copiedGrantId) ? BUILTIN_SANDBOX_DEFAULT_CWD : undefined));
-      const copiedHasPowerShell =
-        !input.resetEnv &&
-        hasAgentExtension(sourceAgent.extensions, POWERSHELL_TOOL_EXTENSION_NAME);
-
-      let forkedRecord: ConversationRecord;
-      if (targetAt !== undefined) {
-        forkedRecord = await tx.forkConversation(targetParentId, targetAt, {
-          ownership: { kind: "ownerless" },
-        });
-        if (input.resetEnv) {
-          const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
-          forkedEnv.grantId = BUILTIN_SANDBOX_ENV_ID;
-          await configure(tx, forkedRecord.id, {
-            extensions: null,
-            cwd: BUILTIN_SANDBOX_DEFAULT_CWD,
-          });
-        }
-      } else {
-        forkedRecord = await tx.createConversation({
-          ownership: { kind: "ownerless" },
-        });
-        await configure(tx, forkedRecord.id, {
-          model: copiedModel,
-          thinkingLevel: copiedThinking,
-          extensions: copiedHasPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
-          cwd: copiedCwd,
-        });
-        const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
-        forkedEnv.grantId = copiedGrantId;
-      }
+      const previous = { id: sourceEnv.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: sourceAgent.cwd };
+      const location = target ?? {
+        ...previous,
+        hasPowerShell: hasAgentExtension(sourceAgent.extensions, POWERSHELL_TOOL_EXTENSION_NAME),
+      };
+      const forkedRecord =
+        targetAt === undefined
+          ? await tx.createConversation({ ownership: { kind: "ownerless" } })
+          : await tx.forkConversation(targetParentId, targetAt, {
+              ownership: { kind: "ownerless" },
+            });
+      // The visible fork point may be owned by an ancestor on a different machine.
+      const forkedEnv = await tx.doc(ConversationEnvDoc, forkedRecord.id);
+      forkedEnv.grantId = location.id;
+      forkedEnv.revision = 0;
+      await configure(tx, forkedRecord.id, {
+        model: sourceAgent.model,
+        thinkingLevel: sourceAgent.thinkingLevel,
+        extensions: location.hasPowerShell ? { add: [this.#powershellToolExtension] } : null,
+        cwd: location.cwd ?? null,
+      });
+      if (targetAt !== undefined && target)
+        await recordMove(tx, forkedRecord.id, author, previous, target);
 
       receiptDoc.receipt = {
         command: "conversation.fork",
+        sourceId,
         conversationId: forkedRecord.id,
       };
 
@@ -2005,52 +1719,51 @@ export class ProjectSession extends DurableObject<Env> {
       };
     }, BACKGROUND_CONTEXT);
 
-    if (forkResult.created) {
-      if (!input.resetEnv) {
-        await this.#copyLockedEnvContext(sourceId, forkResult.conversationId);
-      }
-      const key = String(forkResult.conversationId);
-      const nextEntry: ConversationMetaEntry = {
-        ...this.#conversationMeta[key],
-        ...(forkResult.isStandalone ? { standalone: true } : {}),
-        ...(input.title !== undefined
-          ? { title: input.title }
-          : forkResult.isStandalone && forkResult.inheritedTitle !== undefined
-            ? { title: `${forkResult.inheritedTitle}（分支）` }
-            : {}),
-      };
-      if (nextEntry.title !== undefined || nextEntry.standalone) {
-        const nextMeta: Record<string, ConversationMetaEntry> = {
-          ...this.#conversationMeta,
-          [key]: nextEntry,
+    return this.#admitNew(forkResult.conversationId, async () => {
+      if (forkResult.created) {
+        const key = String(forkResult.conversationId);
+        const nextEntry: ConversationMetaEntry = {
+          ...this.#conversationMeta[key],
+          ...(forkResult.isStandalone ? { standalone: true } : {}),
+          ...(input.title !== undefined
+            ? { title: input.title }
+            : forkResult.isStandalone && forkResult.inheritedTitle !== undefined
+              ? { title: `${forkResult.inheritedTitle}（分支）` }
+              : {}),
         };
-        await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
-        this.#conversationMeta = nextMeta;
+        if (nextEntry.title !== undefined || nextEntry.standalone) {
+          const nextMeta: Record<string, ConversationMetaEntry> = {
+            ...this.#conversationMeta,
+            [key]: nextEntry,
+          };
+          await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
+          this.#conversationMeta = nextMeta;
+        }
+        await this.#publishProject("topology");
       }
-      await this.#publishProject("topology");
-    }
 
-    let submissionId: SubmissionId | undefined;
-    if (hasInitialInput) {
-      const forkedConversation = await this.#requireConversation(forkResult.conversationId);
-      await this.#arm({ ...this.#harness.wake(), active: true });
-      const submission = await forkedConversation.submit(
-        {
-          type: "input",
-          ...attributedInput(author, initialText, images),
-          requestId: input.requestId,
-          whenBusy: "followUp",
-        },
-        BACKGROUND_CONTEXT,
-      );
-      submissionId = submission.id;
-    }
+      let submissionId: SubmissionId | undefined;
+      if (prepared) {
+        const forkedConversation = await this.#requireConversation(forkResult.conversationId);
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        const submission = await forkedConversation.submit(
+          {
+            type: "input",
+            ...prepared,
+            requestId: input.requestId,
+            whenBusy: "followUp",
+          },
+          BACKGROUND_CONTEXT,
+        );
+        submissionId = submission.id;
+      }
 
-    return {
-      conversationId: forkResult.conversationId,
-      created: forkResult.created,
-      submissionId,
-    };
+      return {
+        conversationId: forkResult.conversationId,
+        created: forkResult.created,
+        submissionId,
+      };
+    });
   }
 
   #clampThinkingLevelForModel(
@@ -2087,7 +1800,28 @@ export class ProjectSession extends DurableObject<Env> {
     }
 
     try {
-      await this.#handleCommand(socket, command);
+      // Only serialize admission, never wait for the lifetime of a run.
+      const id =
+        "conversationId" in command
+          ? (command.conversationId as ConversationId | undefined)
+          : undefined;
+      if (
+        id !== undefined &&
+        (command.type === "conversation.compact" ||
+          command.type === "conversation.model" ||
+          command.type === "conversation.env" ||
+          command.type === "prompt.submit" ||
+          command.type === "conversation.fork" ||
+          command.type === "bash.exec")
+      ) {
+        await this.#admissions.run(id, async () => {
+          if (command.type !== "conversation.compact" && command.type !== "conversation.model") {
+            const env = await this.#harness.snapshot(ConversationEnvDoc, id, BACKGROUND_CONTEXT);
+            assertRevision(env?.revision, command.envRevision);
+          }
+          await this.#handleCommand(socket, command);
+        });
+      } else await this.#handleCommand(socket, command);
     } catch (error) {
       reportError("Session command failed", error, { command: command.type });
       this.#sendCommandError(socket, command, error);
@@ -2186,7 +1920,6 @@ export class ProjectSession extends DurableObject<Env> {
 
         await this.ctx.storage.put(CONVERSATION_META_STORAGE_KEY, nextMeta);
         this.#conversationMeta = nextMeta;
-        await this.#deleteLockedEnvContexts(idsToDelete);
 
         for (const conn of this.#connections()) {
           const connState = connectionState(conn);
@@ -2335,29 +2068,27 @@ export class ProjectSession extends DurableObject<Env> {
         await this.#requireConversation(id);
         await this.#restoreViews(id);
 
-        const resolvedGrant = await this.#resolveRequestedEnvGrant(command.envGrantId);
-        const resolvedCwd = command.envCwd?.trim() || resolvedGrant.defaultCwd.trim() || undefined;
-        const resolvedPowerShell = resolvedGrant.hasPowerShell;
-
-        await this.#harness.commit(async (tx) => {
-          const latest = await tx.latestEntryId(id);
-          const inbox = await tx.doc(InboxDoc, id);
-          if (latest !== undefined || inbox.items.length > 0) {
-            throw new Error("对话已开始，执行环境已锁定。如需切换环境，请新建或分叉对话。");
-          }
-          const envDoc = await tx.doc(ConversationEnvDoc, id);
-          envDoc.grantId = resolvedGrant.id;
+        const target = await this.#resolveLocation(command.envGrantId, command.envCwd);
+        const revision = await this.#harness.commit(async (tx) => {
+          const env = await tx.doc(ConversationEnvDoc, id);
+          const agent = await tx.doc(AgentDoc, id);
+          const from = { id: env.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agent.cwd };
+          await assertMovable(tx, id, this.#activeUserBash.has(id));
+          env.grantId = target.id;
+          env.revision = (env.revision ?? 0) + 1;
+          const prompt = await tx.doc(EnvPromptDoc, id);
+          delete prompt.snapshot;
           await configure(tx, id, {
-            extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : null,
-            cwd: resolvedCwd ?? null,
+            cwd: target.cwd,
+            extensions: target.hasPowerShell ? { add: [this.#powershellToolExtension] } : null,
           });
+          await recordMove(tx, id, author, from, target);
+          return env.revision;
         }, BACKGROUND_CONTEXT);
-
         this.#envMcp.forget(id);
-        await this.#deleteLockedEnvContexts([Number(id)]);
         await this.#publishProject({
           id,
-          patch: { envGrantId: resolvedGrant.id, envCwd: resolvedCwd },
+          patch: { envGrantId: target.id, envCwd: target.cwd, envRevision: revision },
         });
         this.#send(socket, {
           type: "command.result",
@@ -2418,9 +2149,7 @@ export class ProjectSession extends DurableObject<Env> {
         );
         await this.#restoreViews(conversation.id);
 
-        const { completion } = await this.#compactionAdmissions.run(conversation.id, () =>
-          startCompaction(this.#harness, conversation),
-        );
+        const { completion } = await startCompaction(this.#harness, conversation);
         this.ctx.waitUntil(
           completion.then(
             () =>
@@ -2597,12 +2326,24 @@ export class ProjectSession extends DurableObject<Env> {
     }
 
     this.#touchFileSearchEntry(entry);
+    // FileSearch paths are relative to the indexed cwd with '/' separators on every OS.
+    const paths = resolved.remoteInfo.separator === "\\" ? win32 : posix;
     return {
-      matches: result.value.matches.map((match) => ({
-        path: match.path,
-        dir: match.dir,
-        marks: match.marks,
-      })),
+      matches: await Promise.all(
+        result.value.matches.map(async ({ path, dir, marks }) => ({
+          path,
+          dir,
+          marks,
+          attachment: dir
+            ? undefined
+            : await fileReference(
+                this.#mediaKey,
+                resolved.grantId,
+                paths.join(resolved.cwd, path),
+                path,
+              ),
+        })),
+      ),
       complete: result.value.complete,
       truncated: result.value.truncated,
     };
@@ -2651,136 +2392,67 @@ export class ProjectSession extends DurableObject<Env> {
     username: string,
     command: Extract<ClientCommand, { type: "bash.exec" }>,
   ): Promise<{ readonly conversationId: ConversationId }> {
-    let conversation: Conversation;
-    let grantId: string;
-    let initialCwd: string | undefined;
-    let created = false;
-
-    if (command.conversationId === undefined) {
-      if (command.model !== undefined) {
-        this.#assertAllowedModel(command.model);
-      }
-      const effectiveModel = command.model ?? this.#settings.defaultModel;
-      const requestedGrantId = command.envGrantId ?? this.#resolveEffectiveDefaultEnvGrantId();
-      const resolvedEnvGrant = await this.#resolveRequestedEnvGrant(requestedGrantId);
-      const resolvedCwd = command.envCwd?.trim() || resolvedEnvGrant.defaultCwd.trim() || undefined;
-      const resolvedPowerShell = resolvedEnvGrant.hasPowerShell;
-
-      const result = await this.#harness.commit(async (tx) => {
-        const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-        const existing = doc.receipt;
-        if (existing !== undefined) {
-          return { conversationId: existing.conversationId, created: false };
-        }
-        const conv = await tx.createConversation({ ownership: { kind: "ownerless" } });
-        const clampedThinking = this.#clampThinkingLevelForModel(
-          effectiveModel,
-          command.thinkingLevel ?? this.#settings.defaultThinkingLevel ?? "off",
-        );
-        await configure(tx, conv.id, {
-          model: command.model,
-          thinkingLevel:
-            command.model === undefined && command.thinkingLevel === undefined
-              ? undefined
-              : clampedThinking,
-          extensions: resolvedPowerShell ? { add: [this.#powershellToolExtension] } : undefined,
-          cwd: resolvedCwd,
-        });
-        const envDoc = await tx.doc(ConversationEnvDoc, conv.id);
-        envDoc.grantId = resolvedEnvGrant.id;
-        doc.receipt = {
-          command: "bash.exec",
-          conversationId: conv.id,
-        };
-        return { conversationId: conv.id, created: true };
-      }, BACKGROUND_CONTEXT);
-      created = result.created;
-      conversation = await this.#requireConversation(result.conversationId);
-      grantId = resolvedEnvGrant.id;
-      initialCwd = resolvedCwd;
-    } else {
-      conversation = await this.#requireConversation(command.conversationId as ConversationId);
+    const { conversation, created } =
+      command.conversationId === undefined
+        ? await this.#createRoot(command)
+        : {
+            conversation: await this.#requireConversation(command.conversationId as ConversationId),
+            created: false,
+          };
+    const start = async () => {
+      const { grantId, cwd: initialCwd } = await this.#binding(conversation.id);
       if (this.#activeUserBash.has(conversation.id)) {
         throw new Error("当前对话已有命令正在执行，请等待完成或先停止。");
       }
-      const bound = await this.#harness.commit(async (tx) => {
-        const [envDoc, agentDoc] = await Promise.all([
-          tx.doc(ConversationEnvDoc, conversation.id),
-          tx.doc(AgentDoc, conversation.id),
-        ]);
-        return { grantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID, cwd: agentDoc.cwd };
-      }, BACKGROUND_CONTEXT);
-      if (!isBuiltinSandboxEnvId(bound.grantId)) {
-        const projectId = this.#projectId;
-        const grant =
-          projectId === undefined
-            ? null
-            : await getProjectEnvGrant.run(this.env.DB, {
-                id: bound.grantId,
-                project_id: projectId,
-              });
-        if (grant === null) {
-          throw new Error("该对话绑定的执行环境已被撤销，请新建对话或分叉至云端沙盒。");
-        }
-        initialCwd = bound.cwd ?? grant.default_cwd;
-      } else {
-        initialCwd = bound.cwd ?? BUILTIN_SANDBOX_DEFAULT_CWD;
+
+      if (created) {
+        const prefix = command.excludeFromContext ? "!!" : "!";
+        const compact = `${prefix}${command.command.replace(/\s+/g, " ")}`;
+        const chars = [...compact];
+        const title =
+          chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
+        await this.#setConversationTitle(conversation.id, title);
+        await this.#publishProject("topology");
       }
-      grantId = bound.grantId;
-    }
 
-    if (this.#activeUserBash.has(conversation.id)) {
-      throw new Error("当前对话已有命令正在执行，请等待完成或先停止。");
-    }
+      // Reserve before invoking an external side effect. A lost acknowledgment must not run it twice.
+      const reserved = await this.#harness.commit(async (tx) => {
+        const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
+        if (doc.receipt?.started) return false;
+        doc.receipt = { command: "bash.exec", conversationId: conversation.id, started: true };
+        return true;
+      }, BACKGROUND_CONTEXT);
+      if (!reserved) throw new Error("命令已提交，请核对执行结果。");
 
-    if (created) {
-      const prefix = command.excludeFromContext ? "!!" : "!";
-      const compact = `${prefix}${command.command.replace(/\s+/g, " ")}`;
-      const chars = [...compact];
-      const title =
-        chars.length > 20 ? `${chars.slice(0, 20).join("").trimEnd()}…` : chars.join("");
-      await this.#setConversationTitle(conversation.id, title);
-      await this.#publishProject("topology");
-    }
+      const active: ActiveUserBash = {
+        conversationId: conversation.id,
+        requestId: command.requestId,
+        command: command.command,
+        excludeFromContext: command.excludeFromContext,
+        username,
+        cwd: initialCwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
+        startedAt: Date.now(),
+        abortController: new AbortController(),
+        buffer: new OutputBuffer({
+          maxLines: USER_BASH_MAX_LINES,
+          maxBytes: USER_BASH_MAX_BYTES,
+          retain: "tail",
+        }),
+        flushTimer: null,
+        dirty: false,
+      };
 
-    // Reserve before invoking an external side effect. A lost acknowledgment must not run it twice.
-    const reserved = await this.#harness.commit(async (tx) => {
-      const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
-      if (doc.receipt?.started) return false;
-      doc.receipt = { command: "bash.exec", conversationId: conversation.id, started: true };
-      return true;
-    }, BACKGROUND_CONTEXT);
-    if (!reserved) throw new Error("命令已提交，请核对执行结果。");
-    // A different socket can start a command while the reservation is committing.
-    if (this.#activeUserBash.has(conversation.id))
-      throw new Error("当前对话已有命令正在执行，请等待完成或先停止。");
-    const active: ActiveUserBash = {
-      conversationId: conversation.id,
-      requestId: command.requestId,
-      command: command.command,
-      excludeFromContext: command.excludeFromContext,
-      username,
-      cwd: initialCwd?.trim() || BUILTIN_SANDBOX_DEFAULT_CWD,
-      startedAt: Date.now(),
-      abortController: new AbortController(),
-      buffer: new OutputBuffer({
-        maxLines: USER_BASH_MAX_LINES,
-        maxBytes: USER_BASH_MAX_BYTES,
-        retain: "tail",
-      }),
-      flushTimer: null,
-      dirty: false,
+      this.#activeUserBash.set(conversation.id, active);
+      this.#broadcastToConversation(conversation.id, {
+        type: "bash.status",
+        conversationId: conversation.id,
+        active: this.#snapshotActiveUserBash(active),
+      });
+
+      this.ctx.waitUntil(this.#runUserBash(conversation, active, grantId, initialCwd));
+      return { conversationId: conversation.id };
     };
-
-    this.#activeUserBash.set(conversation.id, active);
-    this.#broadcastToConversation(conversation.id, {
-      type: "bash.status",
-      conversationId: conversation.id,
-      active: this.#snapshotActiveUserBash(active),
-    });
-
-    this.ctx.waitUntil(this.#runUserBash(conversation, active, grantId, initialCwd));
-    return { conversationId: conversation.id };
+    return command.conversationId === undefined ? this.#admitNew(conversation.id, start) : start();
   }
 
   async #runUserBash(
@@ -3033,6 +2705,7 @@ export class ProjectSession extends DurableObject<Env> {
         enriched.push({
           ...summary,
           envGrantId: envDoc.grantId ?? BUILTIN_SANDBOX_ENV_ID,
+          envRevision: envDoc.revision ?? 0,
           envCwd: agentDoc.cwd,
         });
       }

@@ -102,6 +102,7 @@ function safeCloseWebSocket(socket: WebSocket, code?: number, reason = ""): void
 }
 
 export type ConversationEnvState = {
+  revision?: number;
   grantId?: string;
 };
 

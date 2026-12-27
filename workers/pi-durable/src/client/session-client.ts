@@ -233,13 +233,21 @@ export class PiSessionClient extends EventTarget {
     else if (nav === this.#navigation && this.#state.error) this.#update({ error: null });
   }
 
+  envRevision(id: number | null | undefined) {
+    return this.#state.conversations.find((row) => row.id === id)?.envRevision ?? 0;
+  }
   forkConversation(options: Omit<Of<"conversation.fork">, "type">) {
     const nav = this.#navigation;
-    void this.submit({ type: "conversation.fork", ...options }, crypto.randomUUID()).catch(
-      (e: Error) => {
-        if (nav === this.#navigation) this.#update({ error: e.message });
+    void this.submit(
+      {
+        type: "conversation.fork",
+        envRevision: this.envRevision(options.conversationId),
+        ...options,
       },
-    );
+      crypto.randomUUID(),
+    ).catch((e: Error) => {
+      if (nav === this.#navigation) this.#update({ error: e.message });
+    });
   }
 
   renameConversation(conversationId: number, title: string) {
@@ -255,7 +263,13 @@ export class PiSessionClient extends EventTarget {
     const conversationId = this.#active();
     return (
       conversationId !== null &&
-      this.#command({ type: "conversation.env", conversationId, envGrantId, envCwd })
+      this.#command({
+        type: "conversation.env",
+        conversationId,
+        envGrantId,
+        envCwd,
+        envRevision: this.envRevision(conversationId),
+      })
     );
   }
   setModel(model: ModelRef) {

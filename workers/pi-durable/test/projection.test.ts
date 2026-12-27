@@ -10,6 +10,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { test, assert, expect, vi } from "vitest";
 
+import { attributedInput } from "@/server/inputs.ts";
+import { fileReference } from "@/server/media/attachments.ts";
 import {
   createViewProjector,
   extractEntryImage,
@@ -65,6 +67,34 @@ test("initial view, updates and pages strip model-only instructions without chan
   expect(applyImmutable(first, ops)).toEqual(next);
   expect(first.entries[0]).toBe(next.entries[0]);
   await watch.stop();
+});
+
+test("entry and inbox expose the user text and attachment reference, not expanded files", async () => {
+  const ref = await fileReference(key, "grant", "/work/code.ts", "code.ts");
+  const { entry, content } = attributedInput({ id: "a", name: "A" }, "visible", [ref], {
+    context: "PRIVATE",
+    images: [],
+  });
+  const raw = {
+    ...entry,
+    id: 1,
+    conversationId: ROOT_CONVERSATION_ID,
+    model: [{ role: "user", timestamp: 1, content }],
+  };
+  const view = await createViewProjector(
+    ROOT_CONVERSATION_ID,
+    key,
+  )({
+    entries: [raw],
+    docs: { "pi.inbox": { items: [{ id: 2, mode: "steer", entry, content }] } },
+  } as unknown as ConversationView);
+  for (const projected of [view.entries[0], view.docs["pi.inbox"]]) {
+    const json = JSON.stringify(projected);
+    expect(json).toContain("visible");
+    expect(json).toContain(ref.token);
+    expect(json).not.toContain("PRIVATE");
+  }
+  expect(JSON.stringify(raw)).toContain("PRIVATE");
 });
 
 test("entry, page and inbox indices skip empty images; nested tool metadata never carries raw bytes", async () => {

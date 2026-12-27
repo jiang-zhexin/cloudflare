@@ -8,13 +8,18 @@ import {
 } from "@earendil-works/pi-durable";
 
 import type {
+  AttachmentRef,
   ScheduleReportEntryData,
   ScheduleTriggerEntryData,
   UserBashEntryData,
 } from "./protocol.ts";
 
 export type Author = { id: string; name: string };
-export const AppUserEntry = defineEntry<{ author: Author }>("app.user");
+type AppInput = { author: Author; attachments?: AttachmentRef[] };
+export const AppUserEntry = defineEntry<AppInput>("app.user");
+export const EnvironmentEntry = defineEntry<{ author: Author; from: string; to: string }>(
+  "app.environment",
+);
 export const ScheduleReportEntry = defineEntry<ScheduleReportEntryData>("app.schedule-report");
 export const ScheduleTriggerEntry = defineEntry<ScheduleTriggerEntryData>("app.schedule-trigger");
 export const UserBashEntry = defineEntry<UserBashEntryData>("app.user-bash");
@@ -67,6 +72,7 @@ export function userMessage(entry: Entry | undefined, content: UserMessage["cont
   const body = typeof content === "string" ? content : author ? content.slice(1) : content;
   return {
     author,
+    attachments: author && entry ? (entry.data as AppInput).attachments : undefined,
     images: typeof body === "string" ? [] : body.filter((block) => block.type === "image"),
     speaker: author?.name ?? "用户",
     text: contentText(body),
